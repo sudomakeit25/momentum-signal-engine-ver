@@ -10,6 +10,11 @@
   odds of a 10% close from the open are MAP_OPEN_ALERT_RATIO times what the
   map gave at the previous close (so it reflects the opening gap, not just a
   volatile stretch), with that stock's track record for those odds.
+- Deep dip: with the digest, when a stock closes 12% or 16% below its
+  10-session high, once per dip (again only if it deepens past 16%), with
+  what followed such dips in that stock's own history, including its worst
+  year. Each is also logged to the Scorecard ("deep_dip_12" / "deep_dip_16")
+  so the alert itself is measured.
 - Price levels: levels the owner sets on the Notifications page, checked
   every minute in regular hours (Alpaca's calendar, so half-days end early)
   from real-time IEX 1-minute bars; one alert per level, the first time it
@@ -57,6 +62,9 @@ LEVEL_MIN_GAP = 0.001             # and at least 0.1% away from it
 VOL_QUIET_DAYS = 7
 MIN_OPEN_ODDS = 0.05
 DIGEST_LEVELS = (10.0, 5.0, -5.0, -10.0)
+DIP_LEVELS = (16.0, 12.0)        # percent below the 10-session high, deepest first
+DIP_LOOKBACK = 10                # sessions, including the latest
+DIP_MIN_YEAR = 5                 # dip days in a year before that year can be "the worst"
 SMS_MAX = 155
 SMS_TEXTS = 3                     # dispatcher.MAP_SMS_PER_ALERT
 
@@ -202,7 +210,107 @@ def stock_info(sym: str, as_of: date) -> dict | None:
         earnings = pm._earnings(sym, as_of)
     except Exception:
         earnings = None
-    return {"symbol": sym, "map": m, "session": session, "levels": levels, "earnings": earnings}
+    return {"symbol": sym, "map": m, "session": session, "levels": levels, "earnings": earnings,
+            "dip": dip_status(d), "bars": d}
+
+
+# ---------------------------------------------------------------- deep dips
+
+def dip_status(d) -> dict | None:
+    """How far the last close is below the highest high of the last
+    DIP_LOOKBACK sessions (the last one included), and which dip level
+    that reaches (0 when none)."""
+    if d is None or len(d) < DIP_LOOKBACK:
+        return None
+    window = d.iloc[-DIP_LOOKBACK:]
+    high = float(window["high"].max())
+    close = float(d["close"].iloc[-1])
+    below = (1 - close / high) * 100
+    return {"high": high, "high_day": window["high"].idxmax(), "close": close, "below": below,
+            "level": next((lvl for lvl in DIP_LEVELS if below >= lvl - 1e-9), 0.0)}
+
+
+def dip_history(d, level: float) -> dict:
+    """What followed past closes at least `level`% below their 10-session
+    high in this stock's own history (every row of d, all before or at the
+    last close): share higher and average move 10 and 20 sessions later,
+    against any day, and the year with the worst 10-session average."""
+    c = d["close"].astype(float)
+    hi10 = d["high"].astype(float).rolling(DIP_LOOKBACK).max()
+    mask = c <= hi10 * (1 - level / 100)
+    years = pd.Series([x.year for x in d.index], index=d.index)
+    out = {"level": level, "episodes": int((mask & ~mask.shift(1, fill_value=False)).sum()),
+           "since": d.index[0], "after": {}, "worst_year": None}
+    for n in (10, 20):
+        f = (c.shift(-n) / c - 1) * 100
+        sel, base = f[mask].dropna(), f.dropna()
+        out["after"][n] = {"n": int(sel.size), "up": float((sel > 0).mean()) if sel.size else None,
+                           "avg": float(sel.mean()) if sel.size else None,
+                           "base_up": float((base > 0).mean()) if base.size else None,
+                           "base_avg": float(base.mean()) if base.size else None}
+    f10 = ((c.shift(-10) / c - 1) * 100)[mask].dropna()
+    by_year = f10.groupby(years[f10.index]).agg(["mean", "size"])
+    by_year = by_year[by_year["size"] >= DIP_MIN_YEAR]
+    if not by_year.empty:
+        y = by_year["mean"].idxmin()
+        out["worst_year"] = (int(y), float(by_year.loc[y, "mean"]))
+    return out
+
+
+def deep_dips(stocks: list[dict], state: dict, as_of: date) -> list[dict]:
+    """Stocks whose close has reached a deeper dip level than at the last
+    digest. A stock leaves its dip once it closes above the 12% line.
+    Updates state["dip"]."""
+    dips = state.setdefault("dip", {})
+    out = []
+    for s in stocks:
+        st = s.get("dip")
+        if not st:
+            continue
+        prev = float((dips.get(s["symbol"]) or {}).get("level", 0.0))
+        if st["level"] > prev:
+            out.append({"symbol": s["symbol"], "status": st, "history": dip_history(s["bars"], st["level"])})
+        dips[s["symbol"]] = {"level": st["level"], "day": str(as_of)}
+    return out
+
+
+def format_dip(x: dict) -> tuple[str, list[str]]:
+    sym, st, h = x["symbol"], x["status"], x["history"]
+    a10, a20 = h["after"][10], h["after"][20]
+    high_day = st["high_day"]
+    tg = (f"MSE deep dip: {sym} closed at {_money(st['close'])}, {st['below']:.1f}% below its 10-session high of "
+          f"{_money(st['high'])} ({_day(high_day) if isinstance(high_day, date) else high_day}).")
+    if a10["n"]:
+        tg += (f" In {sym}'s history since {h['since'].year}, after closes {h['level']:.0f}%+ below the 10-session high "
+               f"({h['episodes']} times), it was higher 10 sessions later {_p(a10['up'])} of the time, average "
+               f"{a10['avg']:+.1f}% (any day: {_p(a10['base_up'])}, {a10['base_avg']:+.1f}%)")
+        tg += (f"; 20 sessions later {a20['avg']:+.1f}% on average (any day {a20['base_avg']:+.1f}%)."
+               if a20["n"] else ".")
+        if h["worst_year"]:
+            y, v = h["worst_year"]
+            tg += f" Worst year: {y}, when the 10-session result averaged {v:+.1f}%."
+    else:
+        tg += f" {sym} has no earlier dips this deep to compare with."
+    tg += " Logged to the Scorecard to measure going forward. Past results, not a forecast."
+    sms = f"MSE {sym} closed {st['below']:.1f}% below 10d high ({_money(st['close'])} vs {_money(st['high'])})."
+    if a10["n"]:
+        sms += f" Past {h['level']:.0f}% dips: up {_p(a10['up'])} 10d later, avg {a10['avg']:+.1f}% (any day {a10['base_avg']:+.1f}%)."
+        if h["worst_year"]:
+            sms += f" Worst {h['worst_year'][0]}: {h['worst_year'][1]:+.1f}%."
+    return tg, [sms[:SMS_MAX]]
+
+
+def _log_dips(dips: list[dict], as_of: date) -> None:
+    """Record each dip on the Scorecard at that session's close."""
+    if not dips:
+        return
+    try:
+        from src.scanner import scorecard
+        at = datetime.combine(as_of, SESSION_CLOSE, tzinfo=ET).isoformat(timespec="seconds")
+        scorecard.log_alerts([{"symbol": x["symbol"], "kind": f"deep_dip_{int(x['status']['level'])}",
+                               "direction": "up", "price": x["status"]["close"], "time": at} for x in dips])
+    except Exception as e:
+        logger.warning("Deep dips not logged to the Scorecard: %s", str(e)[:120])
 
 
 def format_digest(as_of: date, stocks: list[dict], record: dict | None) -> tuple[str, list[str]]:
@@ -355,6 +463,7 @@ def evening(now: datetime | None = None) -> str | None:
         return None                                 # no data yet; tried again next pass
     tg, sms = format_digest(as_of, stocks, map_record.report())
     shifts = vol_shifts(stocks, state, now_et.date())
+    dips = deep_dips(stocks, state, as_of)
     # Marked sent before sending: a failed save then costs at most one repeat
     # after a restart, never one every loop.
     state["digest"] = str(as_of)
@@ -366,8 +475,13 @@ def evening(now: datetime | None = None) -> str | None:
     res = _send("digest", tg, sms)
     for x in shifts:
         _send("vol_shift", *format_vol_shift(x))
+    for x in dips:
+        _send("deep_dip", *format_dip(x))
+    _log_dips(dips, as_of)
     return (f"digest for {as_of}: {len(stocks)} stocks, telegram {'sent' if res['telegram'] else 'not sent'}, "
-            f"{res['sms']} texts" + (f"; volatility shifts: {', '.join(x['symbol'] for x in shifts)}" if shifts else ""))
+            f"{res['sms']} texts" + (f"; volatility shifts: {', '.join(x['symbol'] for x in shifts)}" if shifts else "")
+            + (f"; deep dips: {', '.join(x['symbol'] + ' ' + str(int(x['status']['level'])) + '%' for x in dips)}"
+               if dips else ""))
 
 
 # ---------------------------------------------------------------- big open
