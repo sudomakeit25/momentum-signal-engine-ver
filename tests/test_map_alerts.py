@@ -724,3 +724,88 @@ class TestReviewFixes:
         monkeypatch.setattr(ma, "session_close", lambda d: datetime(2026, 11, 27, 13, 0).time())
         got = ma.session_bars(["CLSK"], at(day, 13, 30))["CLSK"]
         assert [t.strftime("%H:%M") for t in got.index] == ["12:58", "12:59"]
+
+
+class TestDeepDip:
+    def frame(self, closes, highs=None):
+        idx = [DAYS[0] + timedelta(days=i) for i in range(len(closes))]
+        highs = highs if highs is not None else closes
+        return pd.DataFrame({"open": closes, "high": highs, "low": [min(c, h) for c, h in zip(closes, highs)],
+                             "close": closes, "volume": 1}, index=idx)
+
+    @pytest.mark.parametrize("last,level", [(95.0, 0.0), (88.01, 0.0), (88.0, 12.0), (87.0, 12.0), (84.0, 16.0), (70.0, 16.0)])
+    def test_status(self, last, level):
+        closes = [90, 92, 95, 100, 97, 96, 94, 93, 91, 90, 89, last]
+        st = ma.dip_status(self.frame(closes))
+        assert st["level"] == level and st["high"] == 100 and st["below"] == pytest.approx((1 - last / 100) * 100)
+
+    def test_high_outside_the_window_is_ignored(self):
+        closes = [200] + [100] * 10 + [87]                   # the 200 is 11 sessions back
+        assert ma.dip_status(self.frame(closes))["high"] == 100
+
+    def test_too_short(self):
+        assert ma.dip_status(self.frame([10, 9, 8])) is None and ma.dip_status(None) is None
+
+    def test_history_matches_a_recount(self):
+        d = pm.clean_bars(BARS["AAA"])
+        h = ma.dip_history(d, 12.0)
+        c, hi = d["close"].to_numpy(float), d["high"].to_numpy(float)
+        dips = [i for i in range(9, len(c)) if c[i] <= max(hi[i - 9:i + 1]) * 0.88]
+        later = [(c[i + 10] / c[i] - 1) * 100 for i in dips if i + 10 < len(c)]
+        any_day = [(c[i + 10] / c[i] - 1) * 100 for i in range(len(c) - 10)]
+        a = h["after"][10]
+        assert a["n"] == len(later) and a["avg"] == pytest.approx(np.mean(later))
+        assert a["up"] == pytest.approx(np.mean([x > 0 for x in later])) and a["base_avg"] == pytest.approx(np.mean(any_day))
+        runs = sum(1 for k, i in enumerate(dips) if k == 0 or dips[k - 1] != i - 1)
+        assert h["episodes"] == runs and h["worst_year"] is not None
+
+    def test_once_per_dip_and_again_only_deeper(self):
+        state, day = {}, date(2026, 11, 20)
+
+        def stock(level):
+            return {"symbol": "TSLA", "dip": {"level": level, "close": 1, "high": 1, "below": level, "high_day": day},
+                    "bars": pm.clean_bars(BARS["AAA"])}
+
+        assert len(ma.deep_dips([stock(12.0)], state, day)) == 1
+        assert ma.deep_dips([stock(12.0)], state, day) == []          # still in the same dip
+        assert len(ma.deep_dips([stock(16.0)], state, day)) == 1      # deeper
+        assert ma.deep_dips([stock(12.0)], state, day) == []          # recovering a little is not a new dip
+        assert ma.deep_dips([stock(0.0)], state, day) == []           # out of it
+        assert len(ma.deep_dips([stock(12.0)], state, day)) == 1      # a new dip
+
+    def test_text(self):
+        d = pm.clean_bars(BARS["AAA"])
+        x = {"symbol": "TSLA", "status": ma.dip_status(d) | {"level": 12.0, "below": 12.3}, "history": ma.dip_history(d, 12.0)}
+        tg, sms = ma.format_dip(x)
+        assert "TSLA closed at" in tg and "12.3% below its 10-session high" in tg and "higher 10 sessions later" in tg
+        assert "Worst year:" in tg and tg.endswith("Past results, not a forecast.")
+        assert len(sms) == 1 and len(sms[0]) <= ma.SMS_MAX and sms[0].startswith("MSE TSLA closed 12.3% below 10d high")
+        flat = d.copy()
+        flat[["open", "high", "low", "close"]] = 10.0                     # never dipped
+        none = {"symbol": "TSLA", "status": x["status"], "history": ma.dip_history(flat, 12.0)}
+        assert "no earlier dips this deep" in ma.format_dip(none)[0]
+        # dips with 10 sessions of follow-up but not yet 20: the 20-session part is left out
+        short = {"symbol": "TSLA", "status": x["status"],
+                 "history": {**x["history"], "after": {10: x["history"]["after"][10],
+                                                       20: {"n": 0, "up": None, "avg": None, "base_up": None, "base_avg": None}}}}
+        tg2, _ = ma.format_dip(short)
+        assert "20 sessions later" not in tg2 and "higher 10 sessions later" in tg2
+
+    def test_evening_alerts_and_logs_to_the_scorecard(self, market, sent, monkeypatch):
+        from src.scanner import scorecard as sc
+        monkeypatch.setattr(sc, "_mem", None)
+        bars = BARS["AAA"].copy()
+        top = float(bars["high"].iloc[-10:].max())
+        i = len(bars) - 1
+        bars.iloc[i, bars.columns.get_loc("close")] = top * 0.85
+        bars.iloc[i, bars.columns.get_loc("low")] = top * 0.84
+        bars.iloc[i, bars.columns.get_loc("open")] = top * 0.86
+        bars.iloc[i, bars.columns.get_loc("high")] = top * 0.87
+        monkeypatch.setitem(BARS, "AAA", bars)
+        out = ma.evening(at(AS_OF, 16, 40))
+        assert "deep dips: AAA 12%" in out
+        dip_msgs = [x for x in sent if x[0] == "deep_dip"]
+        assert len(dip_msgs) == 1 and "AAA closed at" in dip_msgs[0][1]
+        recs = [r for r in sc._load() if r["kind"] == "deep_dip_12"]
+        assert len(recs) == 1 and recs[0]["symbol"] == "AAA" and recs[0]["direction"] == "up"
+        assert recs[0]["price"] == pytest.approx(top * 0.85, rel=1e-4) and recs[0]["ts"].startswith(f"{AS_OF}T16:00")
