@@ -29,6 +29,9 @@ export interface IntradayResult {
   atr_pct: number;
   rvol: number;
   spread_pct: number | null;
+  chop_score?: number | null;
+  choppy?: boolean;
+  chop_efficiency?: number | null;
   volume: number;
   avg_volume: number;
   day_high: number;

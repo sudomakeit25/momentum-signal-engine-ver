@@ -153,6 +153,30 @@ def build_trades(orders: list[dict], positions: dict[str, float] | None = None) 
     return trades, unfilled
 
 
+def add_slippage(trades: list[dict], intents: dict[str, dict]) -> None:
+    """Compare each filled entry with what the bot meant to pay (the quote
+    when it ordered, saved as the order's intent): slippage per share and as
+    a percent, positive when the fill was worse (paid more on a buy, got
+    less on a short), and in dollars on the filled shares. Trades without an
+    intent (older market orders) get None."""
+    for t in trades:
+        intent = intents.get(t.get("client_order_id") or "")
+        t["intended_price"] = t["limit_price"] = t["slippage"] = t["slippage_pct"] = t["slippage_usd"] = None
+        if not intent:
+            continue
+        t["limit_price"] = intent.get("limit")
+        quote = intent.get("quote")
+        fill = t.get("entry_price")
+        if not quote or not fill or quote <= 0:
+            continue
+        sign = 1 if t.get("side") == "buy" else -1
+        per_share = (fill - quote) * sign
+        t["intended_price"] = round(quote, 4)
+        t["slippage"] = round(per_share, 4)
+        t["slippage_pct"] = round(per_share / quote * 100, 3)
+        t["slippage_usd"] = round(per_share * float(t.get("qty") or 0), 2)
+
+
 def _done(trades: list[dict]) -> list[dict]:
     """Trades the bot fully closed at a known price. Only these count towards
     win rate and totals; a part-closed or hand-closed trade has no full result."""
@@ -182,6 +206,10 @@ def _group(trades: list[dict], key: str) -> list[dict]:
     return out
 
 
+def _avg(vals: list[float]) -> float | None:
+    return round(sum(vals) / len(vals), 3) if vals else None
+
+
 def summarize(trades: list[dict], unfilled: int = 0) -> dict:
     done = _done(trades)
     rs = [t["r_multiple"] for t in done if t["r_multiple"] is not None]
@@ -203,6 +231,10 @@ def summarize(trades: list[dict], unfilled: int = 0) -> dict:
             "win_rate": round(len(wins) / len(done) * 100, 1) if done else None,
             "pnl": round(sum(t["pnl"] for t in done), 2),
             "avg_r": round(sum(rs) / len(rs), 2) if rs else None,
+            # entries with a recorded intent: average and total slippage against the quote
+            "slipped_trades": len([t for t in trades if t.get("slippage_pct") is not None]),
+            "avg_slippage_pct": _avg([t["slippage_pct"] for t in trades if t.get("slippage_pct") is not None]),
+            "slippage_usd": round(sum(t.get("slippage_usd") or 0.0 for t in trades), 2),
             "best": pick(best),
             "worst": pick(worst),
         },
@@ -228,6 +260,7 @@ def history(days: int = 30, broker=None) -> dict:
         return {"data_ok": False, "days": days,
                 "note": "The paper account's order history could not be read. Try again shortly."}
     trades, unfilled = build_trades(orders, positions)
+    add_slippage(trades, at.load_intents())
     result = {
         "data_ok": True,
         "days": days,

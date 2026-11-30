@@ -23,6 +23,12 @@ export interface HistoryTrade {
   pnl: number | null;
   r_multiple: number | null;
   client_order_id: string;
+  // the quote when the bot ordered, its limit, and the fill against the quote
+  intended_price?: number | null;
+  limit_price?: number | null;
+  slippage?: number | null;
+  slippage_pct?: number | null;
+  slippage_usd?: number | null;
 }
 
 export interface HistoryGroup {
@@ -49,6 +55,9 @@ export interface HistoryTotals {
   win_rate: number | null;
   pnl: number;
   avg_r: number | null;
+  slipped_trades?: number;
+  avg_slippage_pct?: number | null;
+  slippage_usd?: number;
   best: { symbol: string; date: string; pnl: number } | null;
   worst: { symbol: string; date: string; pnl: number } | null;
 }
@@ -63,6 +72,25 @@ export interface AutoTradeHistory {
   by_day?: HistoryGroup[];
   by_setup?: HistoryGroup[];
   trades?: HistoryTrade[];
+}
+
+export interface ChopSkip {
+  ts: string;
+  date: string;
+  symbol: string;
+  setup: string;
+  where: "alert" | "auto-trader";
+  direction?: string;
+  score: number | null;
+  efficiency?: number | null;
+}
+
+export function useChopSkips(days: number) {
+  return useQuery({
+    queryKey: ["chop-skips", days],
+    queryFn: () => apiFetch<{ days: number; skips: ChopSkip[] }>("/chop/skips", { days: Math.min(days, 60) }),
+    refetchInterval: 60 * 1000,
+  });
 }
 
 export function useAutoTradeHistory(days: number) {

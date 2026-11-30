@@ -108,6 +108,8 @@ def log_alerts(alerts: list[dict], now: datetime | None = None) -> int:
                 "symbol": a["symbol"], "kind": a["kind"], "direction": a["direction"],
                 "price": round(float(a["price"]), 4),
                 "stop": a.get("stop"), "target": a.get("target"),
+                # the tape when the alert fired (src/scanner/chop.py), to measure whether Choppy matters
+                "chop": a.get("chop"), "choppy": a.get("choppy"),
                 "outcome": {}, "final": False,
             })
             added += 1
@@ -307,6 +309,25 @@ def summarize(records: list[dict]) -> list[dict]:
     return rows
 
 
+def summarize_by_chop(records: list[dict]) -> list[dict]:
+    """All alerts that carry a chop reading, split into Choppy and not: how
+    many, and per horizon the share that went the alert's way and the
+    average signed move. Shows whether the Choppy flag is worth acting on."""
+    rows = []
+    for flag in (False, True):
+        items = [r for r in records if r.get("choppy") is flag]
+        row: dict = {"choppy": flag, "alerts": len(items)}
+        for h in HORIZONS:
+            vals = [r["outcome"][h] for r in items if h in (r.get("outcome") or {})]
+            row[h] = {
+                "n": len(vals),
+                "win_pct": round(sum(v > 0 for v in vals) / len(vals) * 100, 0) if vals else None,
+                "avg_pct": round(sum(vals) / len(vals), 2) if vals else None,
+            }
+        rows.append(row)
+    return rows
+
+
 def report(days: int = 30, refresh: bool = True) -> dict:
     """Summary plus the most recent alerts, for the API."""
     if refresh:
@@ -322,6 +343,7 @@ def report(days: int = 30, refresh: bool = True) -> dict:
         "total_alerts": len(records),
         "first_date": min((r["date"] for r in records), default=""),
         "summary": summarize(records),
+        "by_chop": summarize_by_chop(records),
         "recent": recent,
         "horizons": {"m15": "15 min", "h1": "1 hour", "eod": "Close", "d1": "+1 day", "d5": "+5 days"},
     }

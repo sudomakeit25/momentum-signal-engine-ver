@@ -13,6 +13,8 @@ export interface SpikeEvent {
   headline?: string;
   multiple?: number;
   level?: number;
+  chop?: number;
+  choppy?: boolean;
 }
 
 export interface StretchedRow {
@@ -21,6 +23,8 @@ export interface StretchedRow {
   move_5d_pct: number;
   direction: "up" | "down";
   headline?: string;
+  chop?: number;
+  choppy?: boolean;
 }
 
 export interface SympathyRow {
@@ -124,6 +128,8 @@ export interface Scorecard {
   total_alerts: number;
   first_date: string;
   summary: ScorecardRow[];
+  // alerts split by whether the tape was Choppy when they fired
+  by_chop?: { choppy: boolean; alerts: number; m15: HorizonStat; h1: HorizonStat; eod: HorizonStat; d1: HorizonStat; d5: HorizonStat }[];
   recent: ScorecardRecord[];
   horizons: Record<string, string>;
 }

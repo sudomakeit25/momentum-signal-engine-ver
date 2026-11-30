@@ -97,6 +97,10 @@ class IntradayResult(BaseModel):
     setup_types: list[SetupType] = []
     watches: list[IntradayWatch] = []
     headline: str = ""       # most specific recent news headline, if any
+    # Tape over the last 60 minutes (src/scanner/chop.py): 0-100, Choppy at 85+
+    chop_score: int | None = None
+    choppy: bool = False
+    chop_efficiency: float | None = None
 
 
 class PositionSize(BaseModel):

@@ -131,14 +131,15 @@ class FakeBroker:
         return [dict(o, legs=[dict(l) for l in o["legs"]])
                 for o in self.orders if o["date"] >= cutoff]
 
-    def submit_bracket(self, symbol, side, qty, stop, target, client_order_id):
+    def submit_bracket(self, symbol, side, qty, stop, target, client_order_id, limit_price=None):
         self._hit("submit_bracket")
         if any(o["client_order_id"] == client_order_id for o in self.orders):
             raise RuntimeError("client_order_id must be unique")
         if symbol in self.reject:
             raise RuntimeError("insufficient buying power")
         self.submitted.append(dict(symbol=symbol, side=side, qty=qty, stop=stop,
-                                   target=target, client_order_id=client_order_id))
+                                   target=target, client_order_id=client_order_id,
+                                   limit_price=limit_price))
         leg = lambda tag: {"order_id": self._id(f"{symbol}-{tag}"), "client_order_id": "",
                            "symbol": symbol, "side": "sell" if side == "buy" else "buy",
                            "status": "new", "qty": float(qty), "filled_qty": 0.0,
@@ -146,6 +147,8 @@ class FakeBroker:
         order = {"order_id": self._id(f"{symbol}-entry"), "client_order_id": client_order_id,
                  "symbol": symbol, "side": side, "status": "filled", "qty": float(qty),
                  "filled_qty": float(qty), "ts": self._tick(), "date": self.today,
+                 "order_type": "limit" if limit_price else "market", "limit_price": limit_price,
+                 "filled_avg_price": limit_price,
                  "legs": [leg("tp"), leg("sl")]}
         self.orders.append(order)
         self._positions[symbol] = self._positions.get(symbol, 0.0) + (qty if side == "buy" else -qty)
@@ -252,7 +255,10 @@ def _cfg(**kw):
                 daily_loss_limit_usd=150.0, allow_shorts=False, min_confidence=0.6,
                 max_chase_frac=0.25, min_rr_at_quote=1.2, require_earnings_check=True,
                 require_persistent_store=False,
-                last_entry=dtime(15, 30), flatten_at=dtime(15, 45))
+                last_entry=dtime(15, 30), flatten_at=dtime(15, 45),
+                # These tests are about the bot's rules and its ledger, built around an
+                # entry at the quote; the limit buffer has its own tests (test_trading_safety.py).
+                limit_buffer_risk_frac=0.0)
     base.update(kw)
     return at.AutoTradeConfig(**base)
 
@@ -322,6 +328,13 @@ class TestEvaluate:
         d = _eval()
         assert d.trade and d.qty == 49          # $50 / (100.02 - 99.00)
         assert d.ref_price == pytest.approx(100.02)
+        assert d.limit_price == pytest.approx(100.02) and d.stop == pytest.approx(99.0) and d.note == ""
+
+    def test_default_limit_buffer_sizes_at_the_limit(self):
+        d = _eval(cfg=_cfg(limit_buffer_risk_frac=0.10))
+        # the 100.02 ask plus 10% of the 1.02 stop distance, rounded up to the cent
+        assert d.trade and d.limit_price == pytest.approx(100.13)
+        assert d.qty == 44                      # $50 / (100.13 - 99.00): the worst fill the limit allows
 
     def test_weekend(self):
         assert not _eval(now=datetime(2026, 11, 8, 11, 0, tzinfo=ET)).trade
@@ -508,10 +521,12 @@ class TestHandleNewSetups:
         assert [r["type"] for r in recs] == ["trade"]
         assert b.submitted == [dict(symbol="NVDA", side="buy", qty=49, stop=99.0,
                                     target=102.0,
-                                    client_order_id="mse-auto-2026-11-09-NVDA-higher_low")]
+                                    client_order_id="mse-auto-2026-11-09-NVDA-higher_low",
+                                    limit_price=100.02)]
         st = at.load_state()
         assert st.date == "2026-11-09" and len(st.trades) == 1
         assert st.trades[0]["risk_usd"] == pytest.approx(49 * 1.02, abs=0.01)
+        assert st.trades[0]["limit_price"] == pytest.approx(100.02)
 
     def test_short_goes_out_as_sell_bracket(self):
         b = FakeBroker(quotes=Q)
@@ -1438,6 +1453,22 @@ class TestOwnership:
         recs = _run(b, [_sig(symbol="C")], cfg=_cfg(max_open_positions=2))
         assert recs[0]["reason"] == "max open positions reached"
         b.bracket_exit("A", "tp")
+        assert _run(b, [_sig(symbol="C")], cfg=_cfg(max_open_positions=2))[0]["type"] == "trade"
+
+
+    def test_resting_entry_limits_count_toward_the_cap(self):
+        # an entry limit still waiting to fill becomes a position if it fills
+        b = FakeBroker(quotes={s: QUOTE for s in "ABC"})
+        _run(b, [_sig(symbol="A")], cfg=_cfg(max_open_positions=2))
+        b.orders.append({"order_id": "B-entry", "client_order_id": f"{at.BOT_PREFIX}{b.today}-B-higher_low",
+                         "symbol": "B", "side": "buy", "status": "new", "qty": 50.0, "filled_qty": 0.0,
+                         "ts": b._tick(), "date": b.today, "order_type": "limit", "limit_price": 100.02,
+                         "filled_avg_price": None, "legs": []})
+        at._MEM.clear()
+        recs = _run(b, [_sig(symbol="C")], cfg=_cfg(max_open_positions=2))
+        assert recs[0]["reason"] == "max open positions reached"
+        b.orders[-1]["status"] = "canceled"                       # the sweep cancelled it unfilled
+        at._MEM.clear()
         assert _run(b, [_sig(symbol="C")], cfg=_cfg(max_open_positions=2))[0]["type"] == "trade"
 
 

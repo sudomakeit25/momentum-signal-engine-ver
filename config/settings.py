@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     auto_trade_max_chase_frac: float = 0.25        # live price may drift this share of risk past entry
     auto_trade_min_rr_at_quote: float = 1.2        # reward:risk recomputed at the live quote
     auto_trade_min_stop_buffer_pct: float = 0.1    # price must be at least this % of itself away from the stop
+    # Trading safety (src/scanner/chop.py, src/trading/auto_trader.py)
+    auto_trade_skip_choppy: bool = True            # no paper entry on a Choppy tape (chop score 85+)
+    alerts_skip_choppy: bool = True                # no setup or pattern alert on a Choppy tape
+    auto_trade_limit_buffer_risk_frac: float = 0.10  # entry limit: this share of the stop distance past the quote
+    auto_trade_limit_buffer_max_pct: float = 0.30    # ... but at most this % of the price
+    auto_trade_entry_ttl_seconds: int = 180         # cancel an entry limit not filled within this long
+    auto_trade_min_stop_atr_frac: float = 0.25      # stop at least this share of the daily ATR away
+    auto_trade_low_price_usd: float = 10.0          # below this price ...
+    auto_trade_low_price_max_position_usd: float = 1500.0  # ... positions are capped at this value
     auto_trade_require_earnings_check: bool = True  # no trade if the earnings calendar could not be read
     auto_trade_require_persistent_store: bool = True  # refuse to run without Redis (pause/halt must survive restarts)
     auto_trade_resume_key: str = ""                # secret (16+ chars) needed to resume a paused bot via the API

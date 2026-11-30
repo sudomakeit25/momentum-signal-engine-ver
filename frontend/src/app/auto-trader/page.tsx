@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Bot } from "lucide-react";
 import {
   useAutoTradeHistory,
+  useChopSkips,
   type HistoryGroup,
   type HistoryTrade,
 } from "@/hooks/use-auto-trade-history";
@@ -26,6 +27,13 @@ function money(v: number | null | undefined): string {
 function r(v: number | null | undefined): string {
   if (v == null) return "--";
   return `${v > 0 ? "+" : ""}${v.toFixed(2)}R`;
+}
+
+function slip(t: { slippage?: number | null; slippage_pct?: number | null }): string {
+  if (t.slippage == null) return "--";
+  const cents = t.slippage * 100;
+  const c = Math.abs(cents) < 1 && cents !== 0 ? cents.toFixed(2) : cents.toFixed(0);
+  return `${cents > 0 ? "+" : ""}${c}¢${t.slippage_pct != null ? ` (${t.slippage_pct > 0 ? "+" : ""}${t.slippage_pct.toFixed(2)}%)` : ""}`;
 }
 
 function price(v: number | null | undefined): string {
@@ -117,6 +125,8 @@ export default function AutoTraderHistoryPage() {
   const { data, isLoading, isError } = useAutoTradeHistory(days);
   const t = data?.totals;
   const trades = data?.trades ?? [];
+  const { data: skipData } = useChopSkips(days);
+  const skips = skipData?.skips ?? [];
 
   return (
     <div className="space-y-4">
@@ -159,7 +169,7 @@ export default function AutoTraderHistoryPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             <Tile
               label={`Profit or loss, ${data.days} days`}
               value={money(t.pnl)}
@@ -186,6 +196,12 @@ export default function AutoTraderHistoryPage() {
                 t.not_filled ? `${t.not_filled} never filled` : "",
               ].filter(Boolean).join(", ") || "all closed by the bot"}
             />
+            <Tile
+              label="Fill vs quote"
+              value={t.avg_slippage_pct == null ? "--" : `${t.avg_slippage_pct > 0 ? "+" : ""}${t.avg_slippage_pct.toFixed(3)}%`}
+              cls={t.avg_slippage_pct == null ? undefined : t.avg_slippage_pct > 0 ? "text-amber-300" : "text-emerald-400"}
+              sub={t.slipped_trades ? `average over ${t.slipped_trades} entries, ${money(-(t.slippage_usd ?? 0))} in total; plus means paid more` : "recorded for limit entries"}
+            />
           </div>
 
           {(t.best || t.worst) && (
@@ -206,6 +222,45 @@ export default function AutoTraderHistoryPage() {
           </div>
 
           <div className="space-y-2">
+            <h2 className="text-sm font-semibold text-zinc-300">Skipped on Choppy tapes</h2>
+            {skips.length === 0 ? (
+              <p className="text-xs text-zinc-500">
+                None in the last {Math.min(days, 60)} days. Setups on a stock whose last hour was Choppy (chop score 85+)
+                get no alert and no paper trade; they are listed here.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>When</TableHead>
+                      <TableHead>Stock</TableHead>
+                      <TableHead>Setup</TableHead>
+                      <TableHead>Skipped</TableHead>
+                      <TableHead className="text-right">Chop score</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {skips.slice(0, 100).map((k) => (
+                      <TableRow key={`${k.ts}-${k.symbol}-${k.setup}-${k.where}`}>
+                        <TableCell className="whitespace-nowrap text-xs">
+                          {day(k.date)} <span className="text-zinc-500">{k.ts.slice(11, 16)}</span>
+                        </TableCell>
+                        <TableCell>
+                          <Link href={`/chart/${k.symbol}`} className="font-medium hover:underline">{k.symbol}</Link>
+                        </TableCell>
+                        <TableCell className="text-xs">{setupName(k.setup)}</TableCell>
+                        <TableCell className="text-xs">{k.where === "alert" ? "alert" : "paper trade"}</TableCell>
+                        <TableCell className="text-right tabular-nums text-amber-300">{k.score ?? "--"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
             <h2 className="text-sm font-semibold text-zinc-300">Every trade</h2>
             <div className="overflow-x-auto">
               <Table>
@@ -215,6 +270,7 @@ export default function AutoTraderHistoryPage() {
                     <TableHead>Trade</TableHead>
                     <TableHead>Setup</TableHead>
                     <TableHead className="text-right">Entry</TableHead>
+                    <TableHead className="text-right">Fill vs quote</TableHead>
                     <TableHead className="text-right">Stop / target</TableHead>
                     <TableHead className="text-right">Exit</TableHead>
                     <TableHead>How it ended</TableHead>
@@ -241,6 +297,15 @@ export default function AutoTraderHistoryPage() {
                         </TableCell>
                         <TableCell className="text-xs">{setupName(x.setup)}</TableCell>
                         <TableCell className="text-right tabular-nums">{price(x.entry_price)}</TableCell>
+                        <TableCell
+                          className={cn("text-right text-xs tabular-nums",
+                            x.slippage == null ? "text-zinc-600" : x.slippage > 0 ? "text-amber-300" : "text-emerald-400")}
+                          title={x.intended_price != null
+                            ? `Quote when ordered ${price(x.intended_price)}, limit ${price(x.limit_price)}, filled ${price(x.entry_price)}`
+                            : "No order intent recorded (older market order)"}
+                        >
+                          {slip(x)}
+                        </TableCell>
                         <TableCell className="text-right text-xs tabular-nums text-zinc-500">
                           {price(x.stop)} / {price(x.target)}
                         </TableCell>

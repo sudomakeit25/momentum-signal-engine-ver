@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ChopBadge } from "@/components/chop-badge";
 import { Activity } from "lucide-react";
 import {
   usePremarketGaps,
@@ -53,6 +54,7 @@ function EventCard({ e }: { e: SpikeEvent }) {
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sym symbol={e.symbol} />
+          <ChopBadge score={e.chop} choppy={e.choppy} />
           <span
             className={cn(
               "rounded border px-1.5 py-0.5 text-[10px] font-medium",
@@ -258,7 +260,10 @@ export default function SpikeWatchPage() {
                 {data.stretched.map((s) => (
                   <div key={s.symbol} className="rounded-lg border p-3">
                     <div className="flex items-center justify-between">
-                      <Sym symbol={s.symbol} />
+                      <span className="flex items-center gap-2">
+                        <Sym symbol={s.symbol} />
+                        <ChopBadge score={s.chop} choppy={s.choppy} />
+                      </span>
                       <span className={cn("text-sm", s.move_5d_pct >= 0 ? "text-emerald-400" : "text-red-400")}>
                         {pct(s.move_5d_pct)} in 5 sessions · ${s.price.toFixed(2)}
                       </span>

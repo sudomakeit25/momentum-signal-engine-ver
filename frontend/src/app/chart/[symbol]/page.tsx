@@ -9,6 +9,7 @@ import { RSIPanel } from "@/components/chart/rsi-panel";
 import { VolumePanel } from "@/components/chart/volume-panel";
 import { ChartToolbar } from "@/components/chart/chart-toolbar";
 import { StockInfoHeader } from "@/components/chart/stock-info-header";
+import { ChopLine } from "@/components/chop-badge";
 import { TechnicalAnalysisPanel } from "@/components/chart/technical-analysis-panel";
 import { RecentPerformancePanel } from "@/components/chart/recent-performance-panel";
 import { ProbabilityMapPanel } from "@/components/chart/probability-map-panel";
@@ -71,6 +72,8 @@ export default function ChartPage() {
             signals={chartData.signals}
             scanResult={scanResult}
           />
+
+          <ChopLine symbol={symbol} />
 
           <div className="rounded-lg border border-zinc-800 bg-zinc-900/30 p-2">
             <CandlestickChart

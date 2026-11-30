@@ -421,6 +421,19 @@ def scan_spikes_reversals(
 
     sympathy = find_sympathy(changes, peer_groups())
     stretched_rows.sort(key=lambda r: abs(r["move_5d_pct"]), reverse=True)
+    if open_now and intraday:
+        from src.scanner import chop as _chop
+        readings: dict[str, dict | None] = {}
+        for row in events + stretched_rows:
+            sym = row.get("symbol")
+            if sym not in readings:
+                try:
+                    readings[sym] = _chop.chop_now(intraday.get(sym), now)
+                except Exception:
+                    readings[sym] = None
+            if readings[sym]:
+                row["chop"] = readings[sym]["score"]
+                row["choppy"] = readings[sym]["choppy"]
 
     if with_news:
         from src.data.news import latest_headlines

@@ -544,9 +544,17 @@ def _intraday_scan_loop():
             # Reversals card always has data, even if every pattern was
             # already seen and not re-dispatched.
             save_intraday_latest([p.to_dict() for p in patterns])
+            # The tape of every stock this cycle (src/scanner/chop.py), from the
+            # same cached 5-minute bars: logged with each alert, and Choppy
+            # stocks get no alert.
+            from src.scanner import chop
+            from src.scanner.intraday_patterns import DEFAULT_WINDOW_MINUTES
+            # same symbols and window as the pattern scan above, so its cached bars are reused
+            chop_map = chop.for_symbols(symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)
             _score(scorecard, [
                 {"symbol": p.symbol, "kind": p.pattern_type,
-                 "direction": _pattern_direction(p.pattern_type), "price": p.trigger_price}
+                 "direction": _pattern_direction(p.pattern_type), "price": p.trigger_price,
+                 **_chop_fields(chop_map.get(p.symbol))}
                 for p in patterns
             ])
 
@@ -558,6 +566,10 @@ def _intraday_scan_loop():
             # hour, from any scanner (src/notifications/alert_rules.py). Held
             # patterns stay on the scorecard; only the alert is withheld, and
             # they are marked seen below so they do not fire later.
+            new_patterns, choppy_patterns = _drop_choppy(
+                new_patterns, lambda p: chop_map.get(p.symbol),
+                lambda p: {"symbol": p.symbol, "setup": p.pattern_type,
+                           "direction": _pattern_direction(p.pattern_type)})
             new_patterns, held = alert_rules.claim(new_patterns)
             if held:
                 logger.info(
@@ -599,7 +611,11 @@ def _intraday_scan_loop():
                     "Intraday movers: %d rows, %d setups (%d new)",
                     len(movers), len(mover_signals), len(new_setups),
                 )
-                _score(scorecard, [scorecard.from_signal(s) for s in mover_signals])
+                row_chop = {r.symbol: {"score": r.chop_score, "choppy": r.choppy,
+                                       "efficiency": r.chop_efficiency}
+                            for r in movers if r.chop_score is not None}
+                _score(scorecard, [{**scorecard.from_signal(s), **_chop_fields(row_chop.get(s.symbol))}
+                                   for s in mover_signals])
                 if new_setups:
                     # Paper auto-trader first (the quote is freshest now).
                     # No-op unless AUTO_TRADE_ENABLED is set and not paused.
@@ -617,7 +633,11 @@ def _intraday_scan_loop():
                         logger.warning("Auto-trader failed: %s", e)
                     # The alert, not the paper trade, is held back when it
                     # contradicts an alert on the same stock within the hour.
-                    to_alert, held = alert_rules.claim(new_setups)
+                    to_alert, _ = _drop_choppy(
+                        new_setups, lambda s: row_chop.get(s.symbol),
+                        lambda s: {"symbol": s.symbol, "setup": s.setup_type.value,
+                                   "direction": "up" if s.action.value == "BUY" else "down"})
+                    to_alert, held = alert_rules.claim(to_alert)
                     if held:
                         logger.info(
                             "Held back %d setups that contradict an alert within the hour: %s",
@@ -717,6 +737,35 @@ def _pattern_direction(pattern_type: str) -> str:
     return "down" if pattern_type in ("inverted_v", "breakdown") else "up"
 
 
+def _chop_fields(reading: dict | None) -> dict:
+    """The chop score and flag to log with a scorecard alert (empty when unknown)."""
+    if not reading or reading.get("score") is None:
+        return {}
+    return {"chop": reading["score"], "choppy": bool(reading.get("choppy"))}
+
+
+def _drop_choppy(items: list, reading_of, describe) -> tuple[list, list]:
+    """Split alerts into (to send, skipped because their stock's tape is
+    Choppy), log each skip, and keep everything when ALERTS_SKIP_CHOPPY is off."""
+    if not items or not settings.alerts_skip_choppy:
+        return list(items), []
+    keep, skipped = [], []
+    for it in items:
+        reading = reading_of(it)
+        (skipped if reading and reading.get("choppy") else keep).append(it)
+    if skipped:
+        from src.scanner import chop
+        rows = []
+        for it in skipped:
+            reading = reading_of(it) or {}
+            rows.append({**describe(it), "where": "alert", "score": reading.get("score"),
+                         "efficiency": reading.get("efficiency")})
+        chop.log_skips(rows)
+        logger.info("Skipped %d alerts on Choppy tapes: %s", len(skipped),
+                    ", ".join(f"{r['symbol']} {r['setup']} ({r['score']})" for r in rows))
+    return keep, skipped
+
+
 def _score(scorecard, alerts: list[dict]) -> None:
     """Log alerts to the scorecard. Measurement must never break a scan."""
     try:
@@ -746,6 +795,11 @@ def _auto_trade_guard_loop():
                 logger.info("Auto-trader closing: %s", closed)
         except Exception as e:
             logger.warning("Auto-trader guard failed: %s", e)
+        # Entry limits the price ran away from (src/trading/auto_trader.py).
+        try:
+            auto_trader.cancel_stale_entries()
+        except Exception as e:
+            logger.warning("Auto-trader entry sweep failed: %s", e)
         _stop_event.wait(30)
 
 
