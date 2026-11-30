@@ -283,6 +283,10 @@ class TestScanIntraday:
         movr = results[symbols.index("MOVR")]
         assert movr.atr_pct > 0
         assert SetupType.RANGE_BREAKOUT in movr.setup_types
+        from src.scanner import chop
+        expect = chop.chop_now(mover_5m, NOW)
+        assert movr.chop_score == expect["score"] and movr.choppy is expect["choppy"]
+        assert movr.chop_efficiency == expect["efficiency"]
 
     def test_empty_universe(self):
         from src.scanner.intraday_movers import scan_intraday

@@ -209,7 +209,10 @@ class TestWiring:
     def test_intraday_patterns_and_setups_pass_the_conflict_rule(self):
         src = self._src("_intraday_scan_loop")
         assert src.index("alert_rules.claim(new_patterns)") < src.index("dispatch_intraday_patterns(new_patterns)")
-        assert src.index("alert_rules.claim(new_setups)") < src.index("dispatch_alerts(to_alert)")
+        # setups: Choppy tapes are dropped first, then the conflict rule, then the send
+        assert (src.index("_drop_choppy(\n                        new_setups") < src.index("alert_rules.claim(to_alert)")
+                < src.index("dispatch_alerts(to_alert)"))
+        assert src.index("_drop_choppy(\n                new_patterns") < src.index("alert_rules.claim(new_patterns)")
 
     def test_the_paper_trader_still_sees_every_setup(self):
         src = self._src("_intraday_scan_loop")

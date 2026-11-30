@@ -131,6 +131,29 @@ def delete_alert_level(
     return map_alerts.remove_level(symbol, price)
 
 
+@router.get("/chop/skips")
+def chop_skips(days: int = Query(default=7, ge=1, le=60)):
+    """Alerts and paper trades skipped because the stock's tape was Choppy
+    (src/scanner/chop.py), newest first."""
+    from src.scanner import chop
+    return {"days": days, "skips": chop.recent_skips(days)}
+
+
+@router.get("/chop/{symbol}")
+def chop_reading(symbol: str):
+    """The stock's tape over the last 60 minutes of today's session:
+    efficiency, VWAP crosses, spike ratio, the 0-100 chop score and whether
+    it counts as Choppy (85 or more). Null outside the session."""
+    import re
+    from src.scanner import chop
+    sym = symbol.strip().upper()
+    if not re.match(r"^[A-Z0-9][A-Z0-9.\-]{0,9}$", sym):
+        return {"symbol": sym, "reading": None, "note": "Not a stock symbol."}
+    reading = chop.for_symbols([sym]).get(sym)
+    return {"symbol": sym, "reading": reading,
+            "note": None if reading else "Needs at least 30 minutes of today's session."}
+
+
 @router.get("/probability-map-record")
 def probability_map_record_route():
     """The probability map's live record: every tracked stock's table saved

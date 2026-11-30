@@ -115,11 +115,42 @@ class AutoTradeConfig:
     require_persistent_store: bool = True
     last_entry: dtime = dtime(15, 30)
     flatten_at: dtime = dtime(15, 45)
+    # Trading safety. A Choppy tape (src/scanner/chop.py) gets no entry.
+    skip_choppy: bool = True
+    # Entries are marketable limits: the quote plus this share of the stop
+    # distance, at most limit_buffer_max_pct of the price, so a spike that
+    # runs past the limit is not filled. Unfilled after entry_ttl_seconds,
+    # the entry is cancelled.
+    limit_buffer_risk_frac: float = 0.10
+    limit_buffer_max_pct: float = 0.30
+    entry_ttl_seconds: int = 180
+    # A stop closer than this share of the daily ATR is widened to it (and
+    # the position shrunk so a stop-out still loses about risk_per_trade_usd):
+    # a daily range spread over 78 five-minute bars moves about 0.28 of it in
+    # half an hour, so a tighter stop is inside ordinary noise.
+    min_stop_atr_frac: float = 0.25
+    # Below low_price_usd a position is worth at most this.
+    low_price_usd: float = 10.0
+    low_price_max_position_usd: float = 1500.0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.min_stop_buffer_pct):
             self.min_stop_buffer_pct = 0.1
         self.min_stop_buffer_pct = min(max(self.min_stop_buffer_pct, 0.0), 2.0)
+        def clamp(name: str, lo: float, hi: float, default: float) -> None:
+            v = getattr(self, name)
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = default
+            setattr(self, name, default if not math.isfinite(v) else min(max(v, lo), hi))
+        clamp("limit_buffer_risk_frac", 0.0, 0.5, 0.10)
+        clamp("limit_buffer_max_pct", 0.01, 2.0, 0.30)
+        clamp("min_stop_atr_frac", 0.0, 1.0, 0.25)
+        clamp("low_price_usd", 0.0, 1000.0, 10.0)
+        clamp("low_price_max_position_usd", 0.0, 1e7, 1500.0)
+        clamp("entry_ttl_seconds", 30, 1800, 180)
+        self.entry_ttl_seconds = int(self.entry_ttl_seconds)
         # The close must be reachable: before the bell, and not before the
         # last entry (otherwise a late entry would never be flattened).
         if not (dtime(9, 35) < self.flatten_at < SESSION_CLOSE):
@@ -167,6 +198,13 @@ def get_config() -> AutoTradeConfig:
         require_persistent_store=bool(s.auto_trade_require_persistent_store),
         last_entry=_parse_hhmm(s.auto_trade_last_entry_et, dtime(15, 30), "last entry"),
         flatten_at=_parse_hhmm(s.auto_trade_flatten_et, dtime(15, 45), "flatten"),
+        skip_choppy=bool(s.auto_trade_skip_choppy),
+        limit_buffer_risk_frac=float(s.auto_trade_limit_buffer_risk_frac),
+        limit_buffer_max_pct=float(s.auto_trade_limit_buffer_max_pct),
+        entry_ttl_seconds=int(s.auto_trade_entry_ttl_seconds),
+        min_stop_atr_frac=float(s.auto_trade_min_stop_atr_frac),
+        low_price_usd=float(s.auto_trade_low_price_usd),
+        low_price_max_position_usd=float(s.auto_trade_low_price_max_position_usd),
     )
 
 
@@ -193,8 +231,9 @@ class Broker(Protocol):
     def account_orders(self, since: datetime) -> list[dict]: ...
     def submit_bracket(
         self, symbol: str, side: str, qty: int, stop: float, target: float,
-        client_order_id: str,
+        client_order_id: str, limit_price: float | None = None,
     ) -> dict: ...
+    def open_orders(self) -> list[dict]: ...       # the account's open orders, legs nested
     def submit_market(
         self, symbol: str, side: str, qty: float, client_order_id: str
     ) -> dict: ...
@@ -319,25 +358,37 @@ class AlpacaPaperBroker:
 
     def submit_bracket(
         self, symbol: str, side: str, qty: int, stop: float, target: float,
-        client_order_id: str,
+        client_order_id: str, limit_price: float | None = None,
     ) -> dict:
+        """A bracket entry: a marketable limit at `limit_price` when given (a
+        spike past it is not filled), otherwise a market order."""
         from alpaca.trading.enums import OrderClass, OrderSide, TimeInForce
         from alpaca.trading.requests import (
-            MarketOrderRequest, StopLossRequest, TakeProfitRequest,
+            LimitOrderRequest, MarketOrderRequest, StopLossRequest, TakeProfitRequest,
         )
-        order = self._client().submit_order(
-            MarketOrderRequest(
-                symbol=symbol,
-                qty=qty,
-                side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
-                time_in_force=TimeInForce.DAY,
-                order_class=OrderClass.BRACKET,
-                take_profit=TakeProfitRequest(limit_price=round(target, 2)),
-                stop_loss=StopLossRequest(stop_price=round(stop, 2)),
-                client_order_id=client_order_id,
-            )
+        common = dict(
+            symbol=symbol,
+            qty=qty,
+            side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
+            time_in_force=TimeInForce.DAY,
+            order_class=OrderClass.BRACKET,
+            # Nearest exchange tick (hundredths of a cent below $1). evaluate()
+            # already puts the stop on it, so the stop sent is the one the
+            # position was sized on; 2 decimals would move a sub-dollar stop.
+            take_profit=TakeProfitRequest(limit_price=_tick_nearest(target)),
+            stop_loss=StopLossRequest(stop_price=_tick_nearest(stop)),
+            client_order_id=client_order_id,
         )
+        request = (LimitOrderRequest(limit_price=_tick_round(limit_price, up=side == "buy"), **common)
+                   if limit_price else MarketOrderRequest(**common))
+        order = self._client().submit_order(request)
         return {"order_id": str(order.id), "status": order.status.value}
+
+    def open_orders(self) -> list[dict]:
+        from alpaca.trading.enums import QueryOrderStatus
+        from alpaca.trading.requests import GetOrdersRequest
+        orders = self._client().get_orders(GetOrdersRequest(status=QueryOrderStatus.OPEN, nested=True, limit=500))
+        return [_order_dict(o) for o in orders]
 
     def submit_market(
         self, symbol: str, side: str, qty: float, client_order_id: str
@@ -642,6 +693,39 @@ class Decision:
     qty: int = 0
     ref_price: float = 0.0
     halt: bool = False   # this reason should stop the bot for the rest of the day
+    limit_price: float = 0.0   # the entry limit
+    stop: float = 0.0          # the stop to use (the signal's, or wider: see min_stop_atr_frac)
+    note: str = ""             # what was adjusted, for the trade record
+
+
+def _tick_round(price: float, up: bool) -> float:
+    """A price on the exchange tick: cents from $1, hundredths of a cent below."""
+    tick = 0.01 if price >= 1 else 0.0001
+    q = price / tick
+    return round((math.ceil(q - 1e-9) if up else math.floor(q + 1e-9)) * tick, 4)
+
+
+def _tick_nearest(price: float) -> float:
+    tick = 0.01 if price >= 1 else 0.0001
+    return round(round(price / tick) * tick, 4)
+
+
+def entry_limit(ref: float, risk_now: float, entry: float, risk_signal: float, is_buy: bool,
+                cfg: AutoTradeConfig) -> float:
+    """The entry limit: the quote plus a buffer of limit_buffer_risk_frac of the
+    stop distance (at least a tick, at most limit_buffer_max_pct of the price;
+    a fraction of 0 means a limit at the quote itself, still marketable),
+    never further than the chase allowance past the signal's entry, and never
+    less marketable than the quote itself."""
+    buffer = min(cfg.limit_buffer_risk_frac * risk_now, ref * cfg.limit_buffer_max_pct / 100)
+    if cfg.limit_buffer_risk_frac > 0:                  # with a buffer at all, at least one tick
+        buffer = max(buffer, 0.01 if ref >= 1 else 0.0001)
+    chase = cfg.max_chase_frac * risk_signal
+    if is_buy:
+        limit = max(min(ref + buffer, entry + chase), ref)
+    else:
+        limit = min(max(ref - buffer, entry - chase), ref)
+    return _tick_round(limit, up=is_buy)
 
 
 def _now_et(now: datetime | None) -> datetime:
@@ -664,18 +748,26 @@ def in_entry_window(
     return True
 
 
+def max_position_value(price: float, cfg: AutoTradeConfig) -> float:
+    """The position-value cap: lower for low-priced stocks."""
+    if cfg.low_price_usd and price < cfg.low_price_usd:
+        return min(cfg.max_position_usd, cfg.low_price_max_position_usd)
+    return cfg.max_position_usd
+
+
 def size_position(
     entry: float, stop: float, cfg: AutoTradeConfig, buying_power: float
 ) -> int:
     """Whole shares such that a stop-out loses about `risk_per_trade_usd`,
-    capped by the position-value limit and available buying power."""
+    capped by the position-value limit (lower below low_price_usd) and
+    available buying power."""
     if not all(math.isfinite(v) for v in (entry, stop, buying_power)):
         return 0
     risk_per_share = abs(entry - stop)
     if entry <= 0 or risk_per_share <= 0:
         return 0
     by_risk = cfg.risk_per_trade_usd / risk_per_share
-    by_value = cfg.max_position_usd / entry
+    by_value = max_position_value(entry, cfg) / entry
     by_power = max(buying_power, 0.0) / entry
     qty = math.floor(min(by_risk, by_value, by_power))
     return max(qty, 0)
@@ -722,6 +814,8 @@ def evaluate(
         return Decision(False, "earnings within a day")
     if cfg.require_earnings_check and (row is None or not row.earnings_known):
         return Decision(False, "earnings status unknown")
+    if cfg.skip_choppy and row is not None and getattr(row, "choppy", False):
+        return Decision(False, f"choppy tape (chop score {getattr(row, 'chop_score', None)})")
 
     sym = signal.symbol
     if sym in counts.symbols:
@@ -755,14 +849,44 @@ def evaluate(
         return Decision(False, "quote is at or beyond stop/target")
     if risk_now < ref * cfg.min_stop_buffer_pct / 100:
         return Decision(False, f"price too close to the stop to trust the quote ({ref:.2f}, stop {stop:.2f})")
-    if reward_now / risk_now < cfg.min_rr_at_quote:
-        return Decision(False, f"reward:risk at quote {reward_now / risk_now:.2f} too low")
 
-    qty = size_position(ref, stop, cfg, buying_power)
+    # Only a setup that is still valid against its own stop gets a wider one.
+    note = ""
+    atr_pct = getattr(row, "atr_pct", None) if row is not None else None
+    if atr_pct and math.isfinite(atr_pct) and atr_pct > 0 and cfg.min_stop_atr_frac > 0:
+        min_width = ref * atr_pct / 100 * cfg.min_stop_atr_frac
+        if risk_now < min_width:
+            wider = _tick_round(ref - min_width if is_buy else ref + min_width, up=not is_buy)
+            note = (f"stop widened from {stop:.2f} to {wider:.2f} "
+                    f"({cfg.min_stop_atr_frac:g} x the daily ATR of {atr_pct:.1f}%)")
+            stop = wider
+    # On the exchange's tick (cents from $1, hundredths of a cent below),
+    # rounded wider, so the order sent carries exactly the stop the position
+    # is sized on and the dollar risk holds after rounding.
+    stop = _tick_round(stop, up=not is_buy)
+    risk_now = (ref - stop) if is_buy else (stop - ref)
+    if reward_now / risk_now < cfg.min_rr_at_quote:
+        return Decision(False, f"reward:risk at quote {reward_now / risk_now:.2f} too low"
+                        + (f" ({note})" if note else ""))
+
+    limit = entry_limit(ref, risk_now, entry, risk_signal, is_buy, cfg)
+    # The take-profit must stay at least a tick beyond the entry limit or the
+    # bracket is rejected (possible only with a large buffer and a low
+    # minimum reward:risk).
+    room = 0.01 if ref >= 1 else 0.0001
+    if is_buy and limit > target - room:
+        limit = _tick_round(target - room, up=False)
+    elif not is_buy and limit < target + room:
+        limit = _tick_round(target + room, up=True)
+    if (is_buy and limit < ref) or (not is_buy and limit > ref):
+        return Decision(False, "no room between the quote and the target")
+    qty = size_position(limit, stop, cfg, buying_power)
+    # A short's limit sits below the bid; cap the value at the higher price.
+    qty = min(qty, math.floor(max_position_value(ref, cfg) / max(limit, ref)))
     if qty < 1:
         return Decision(False, "position size rounds to zero")
 
-    return Decision(True, "ok", qty=qty, ref_price=ref)
+    return Decision(True, "ok", qty=qty, ref_price=ref, limit_price=limit, stop=stop, note=note)
 
 
 # ------------------------------------------------------------------ actions
@@ -789,6 +913,147 @@ def _skip(state: DayState, signal: Signal, reason: str, now: datetime) -> dict:
     }
     state.skips.append(rec)
     return {"type": "skip", **rec}
+
+
+INTENTS_KEY = "mse:autotrade:intents"
+INTENTS_MAX = 500
+
+
+def save_intent(coid: str, intent: dict) -> None:
+    """What the bot meant to pay for an entry (the quote, the limit, the
+    stop), so the trade history can compare it with the actual fill. Kept
+    for the newest INTENTS_MAX entries. Never raises."""
+    try:
+        raw = _store_get(INTENTS_KEY)
+        intents = json.loads(raw) if raw else {}
+        intents[coid] = intent
+        if len(intents) > INTENTS_MAX:
+            for k in sorted(intents, key=lambda k: intents[k].get("time", ""))[:len(intents) - INTENTS_MAX]:
+                intents.pop(k, None)
+        _store_set(INTENTS_KEY, json.dumps(intents), attempts=2)
+    except Exception as e:
+        logger.warning("Auto-trader: entry intent not saved for %s: %s", coid, e)
+
+
+def load_intents() -> dict[str, dict]:
+    try:
+        raw = _store_get(INTENTS_KEY)
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return {}
+
+
+_ENTRY_OPEN = {"new", "accepted", "pending_new", "partially_filled", "accepted_for_bidding"}
+
+
+PARTIAL_FILL_WAIT = 60     # seconds a partly filled entry (its shares without a stop) may wait
+_partials_to_close: dict[str, dict] = {}     # client order id -> entry whose close failed
+
+
+def cancel_stale_entries(broker: Broker | None = None, cfg: AutoTradeConfig | None = None,
+                         now: datetime | None = None) -> list[str]:
+    """Cancel the bot's entry limits that have waited longer than
+    entry_ttl_seconds without filling: the spike they were meant for has
+    gone past.
+
+    A partly filled entry is different: a bracket's stop and target only
+    become active once the whole entry has filled, and cancelling the entry
+    cancels them too. So after PARTIAL_FILL_WAIT the rest is cancelled and
+    the shares already bought are closed at market, the way the end-of-day
+    close does it. If the rest fills before the cancel lands, the bracket is
+    whole and its legs protect it, so nothing is closed. A close that fails
+    is retried every tick; after a restart maybe_flatten() finds such shares
+    from the broker's records.
+
+    Runs whether or not the bot is switched on, like maybe_flatten(): an
+    order the bot already placed is still its job. Makes one broker call per
+    tick in market hours. Returns descriptions of what was done."""
+    cfg = cfg or get_config()
+    n = _now_et(now)
+    from src.notifications import alert_rules
+    if not alert_rules.market_open(n):
+        return []
+    broker = broker or AlpacaPaperBroker()
+    if not broker.is_paper():
+        return []
+    try:
+        orders = broker.open_orders()
+    except Exception as e:
+        logger.warning("Auto-trader: open orders unavailable for the entry sweep: %s", e)
+        return []
+    done = []
+    for coid, o in list(_partials_to_close.items()):          # closes that failed earlier
+        outcome = _close_partial(broker, o, n)
+        if outcome != "retry":
+            _partials_to_close.pop(coid, None)
+            done.append(f"{o.get('symbol')}: " + ("closed the shares of a partly filled entry" if outcome == "closed"
+                                                   else "the entry filled in full; its stop and target are active"))
+    for o in orders:
+        coid = o.get("client_order_id") or ""
+        if not coid.startswith(BOT_PREFIX) or coid.startswith(FLAT_PREFIX):
+            continue
+        if o.get("order_type") != "limit" or o.get("status") not in _ENTRY_OPEN:
+            continue
+        filled, qty = float(o.get("filled_qty") or 0), float(o.get("qty") or 0)
+        age = n.timestamp() - float(o.get("ts") or n.timestamp())
+        wait = min(cfg.entry_ttl_seconds, PARTIAL_FILL_WAIT) if filled > 0 else cfg.entry_ttl_seconds
+        if age < wait:
+            continue
+        try:
+            broker.cancel_order(o["order_id"])
+        except Exception as e:
+            logger.warning("Auto-trader: could not cancel stale entry %s: %s", coid, e)
+            continue
+        if filled > 0:
+            outcome = _close_partial(broker, o, n)
+            if outcome == "retry":
+                _partials_to_close[coid] = o
+            what = f"entry limit {o.get('limit_price')} partly filled ({filled:g} of {qty:g} shares): " + {
+                "closed": "rest cancelled and the filled shares closed, as a part-filled bracket has no active stop",
+                "filled": "the rest filled before the cancel landed, so the bracket's stop and target are active",
+                "retry": "rest cancelled; closing the filled shares is being retried",
+            }[outcome]
+        else:
+            what = f"entry limit {o.get('limit_price')} not filled within {cfg.entry_ttl_seconds}s; cancelled"
+        add_notice(o.get("symbol", ""), what, n.date().isoformat())
+        logger.info("Auto-trader: %s %s", o.get("symbol"), what)
+        done.append(f"{o.get('symbol')}: {what}")
+    return done
+
+
+def _close_partial(broker: Broker, o: dict, n: datetime) -> str:
+    """After cancelling a partly filled entry: close the shares it bought.
+
+    Returns "closed" (a close was sent, or nothing is left to close),
+    "filled" (the rest filled before the cancel landed: the bracket is whole
+    and its live legs protect the position, so nothing is sold) or "retry"
+    (the cancel has not finished, or the close failed). Never raises."""
+    coid, sym = o.get("client_order_id") or "", o.get("symbol") or ""
+    since = n - timedelta(days=_LOOKBACK_DAYS)
+    try:
+        # the entry first: only once it is done is its final state known
+        if not _wait_cleared(broker, sym, [o["order_id"]]):
+            return "retry"
+        entry = next((e for e in broker.account_orders(since) if e.get("client_order_id") == coid), None)
+        if entry is not None and entry.get("status") == "filled":
+            return "filled"
+        # then the legs, which the cancel takes down with it
+        legs = [leg["order_id"] for leg in ((entry or o).get("legs") or []) if leg.get("order_id")]
+        if legs and not _wait_cleared(broker, sym, legs):
+            return "retry"
+        # recount from the broker now that no bot order on it can fill, so the
+        # close never sells more than the bot owns
+        fresh = _recount(broker, coid, since)
+        if fresh is None or fresh.qty <= 0:
+            return "closed"
+        suffix = coid[len(BOT_PREFIX):]
+        broker.submit_market(sym, "sell" if fresh.side == "buy" else "buy", fresh.qty,
+                             f"{FLAT_PREFIX}{suffix}-{fresh.flat_attempts + 1}")
+        logger.info("Auto-trader: closed %g %s shares of partly filled entry %s", fresh.qty, sym, coid)
+        return "closed"
+    except Exception as e:
+        logger.warning("Auto-trader: could not close partly filled entry %s: %s", coid, e)
+        return "retry"
 
 
 def _order_exists(broker: Broker, coid: str, since: datetime) -> bool:
@@ -858,10 +1123,13 @@ def handle_new_setups(
         return []
 
     todays = [e for e in _entries(orders) if e["date"] == today and _counts_as_trade(e)]
+    # An entry limit still waiting to fill becomes a position if it fills,
+    # so it takes up a slot like one.
+    resting = sum(1 for e in todays if e["status"] in _ENTRY_OPEN and float(e["filled_qty"] or 0) <= 0)
     counts = DayCounts(
         trades=len(todays),
         symbols={e["symbol"] for e in todays},
-        open_positions=sum(1 for h in holdings if h.qty > 0),
+        open_positions=sum(1 for h in holdings if h.qty > 0) + resting,
     )
     rows = rows or {}
     records: list[dict] = []
@@ -902,6 +1170,13 @@ def handle_new_setups(
                 logger.error("Auto-trader: loss halt could not be saved durably")
         if not decision.trade:
             records.append(_skip(state, signal, decision.reason, n))
+            if decision.reason.startswith("choppy tape"):
+                from src.scanner import chop
+                row = rows.get(sym)
+                chop.log_skips([{"symbol": sym, "setup": signal.setup_type.value, "where": "auto-trader",
+                                 "direction": "up" if signal.action == SignalAction.BUY else "down",
+                                 "score": getattr(row, "chop_score", None),
+                                 "efficiency": getattr(row, "chop_efficiency", None)}], now=n)
             continue
 
         side = "buy" if signal.action == SignalAction.BUY else "sell"
@@ -909,7 +1184,8 @@ def handle_new_setups(
         order_id, status = "", ""
         try:
             result = broker.submit_bracket(
-                sym, side, decision.qty, signal.stop_loss, signal.target, coid
+                sym, side, decision.qty, decision.stop or signal.stop_loss, signal.target, coid,
+                limit_price=decision.limit_price or None,
             )
             order_id, status = result.get("order_id", ""), result.get("status", "")
         except Exception as e:
@@ -930,10 +1206,15 @@ def handle_new_setups(
             "side": side,
             "qty": decision.qty,
             "signal_entry": signal.entry,
-            "quote_at_order": round(decision.ref_price, 2),
-            "stop": signal.stop_loss,
+            "quote_at_order": round(decision.ref_price, 4),
+            "limit_price": decision.limit_price or None,
+            "stop": decision.stop or signal.stop_loss,
+            "signal_stop": signal.stop_loss,
             "target": signal.target,
-            "risk_usd": round(abs(decision.ref_price - signal.stop_loss) * decision.qty, 2),
+            # if filled at the limit (the worst fill the order allows) and then stopped out
+            "risk_usd": round(abs((decision.limit_price or decision.ref_price)
+                                  - (decision.stop or signal.stop_loss)) * decision.qty, 2),
+            "note": decision.note,
             "order_id": order_id,
             "client_order_id": coid,
             "status": status,
@@ -941,6 +1222,10 @@ def handle_new_setups(
         state.trades.append(trade)
         # Record immediately: a crash later in the batch must not lose this.
         save_state(state)
+        save_intent(coid, {"quote": round(decision.ref_price, 4), "limit": decision.limit_price or None,
+                           "signal_entry": signal.entry, "stop": decision.stop or signal.stop_loss,
+                           "signal_stop": signal.stop_loss, "side": side, "qty": decision.qty,
+                           "time": n.isoformat(timespec="seconds"), "note": decision.note})
 
         positions[sym] = float(decision.qty if side == "buy" else -decision.qty)
         counts.trades += 1
@@ -949,8 +1234,10 @@ def handle_new_setups(
         account["buying_power"] = float(account["buying_power"]) - decision.qty * decision.ref_price
         records.append({"type": "trade", **trade})
         logger.info(
-            "Auto-trade (paper): %s %d %s stop %.2f target %.2f",
-            side.upper(), decision.qty, sym, signal.stop_loss, signal.target,
+            "Auto-trade (paper): %s %d %s limit %s stop %.2f target %.2f%s",
+            side.upper(), decision.qty, sym, decision.limit_price or "market",
+            decision.stop or signal.stop_loss, signal.target,
+            f" ({decision.note})" if decision.note else "",
         )
 
     save_state(state)
@@ -1072,9 +1359,17 @@ def maybe_flatten(
                 today,
             )
 
+    # Shares from an entry cancelled after a partial fill have no stop (its
+    # bracket legs were cancelled with it). cancel_stale_entries closes them
+    # at once; this catches what it could not, for example after a restart.
+    part_filled = {
+        e["client_order_id"] for e in _entries(orders)
+        if e["status"] in _DEAD and 0 < float(e["filled_qty"] or 0) < float(e["qty"] or 0)
+    }
     targets = [
         h for h in holdings
-        if h.qty > 0 and (due or (h.entry_date and h.entry_date < today))
+        if h.qty > 0 and (due or (h.entry_date and h.entry_date < today)
+                          or (h.entry_coid in part_filled and not h.cancel_ids))
     ]
 
     closed: list[str] = []

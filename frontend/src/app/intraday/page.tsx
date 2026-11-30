@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { ChopBadge } from "@/components/chop-badge";
 import { AlertTriangle, Zap } from "lucide-react";
 import { useIntradayMovers } from "@/hooks/use-intraday-movers";
 import { SetupTypeBadge } from "@/components/scanner/setup-type-badge";
@@ -134,6 +135,7 @@ export default function IntradayMoversPage() {
                           </div>
                         )}
                       </div>
+                      <ChopBadge score={r.chop_score} choppy={r.choppy} />
                       {r.earnings_soon && (
                         <span
                           title="Earnings within a day — be flat before the close"

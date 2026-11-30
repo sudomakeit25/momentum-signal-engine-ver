@@ -578,7 +578,12 @@ def scan_intraday(
                 + 20 * len(signals) + 8 * len(watches),
             )
 
+            from src.scanner import chop as _chop
+            c = _chop.chop_now(intraday_map.get(symbol), now) or {}
             return IntradayResult(
+                chop_score=c.get("score"),
+                choppy=bool(c.get("choppy")),
+                chop_efficiency=c.get("efficiency"),
                 symbol=symbol,
                 price=round(price, 2),
                 change_pct=round(change_pct, 2),

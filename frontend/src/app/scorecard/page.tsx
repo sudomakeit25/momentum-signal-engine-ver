@@ -145,6 +145,41 @@ export default function ScorecardPage() {
             </TableBody>
           </Table>
 
+          {data.by_chop && data.by_chop.some((r) => r.alerts > 0) && (
+            <>
+              <h2 className="pt-2 text-sm font-semibold">Choppy vs orderly tapes</h2>
+              <p className="text-xs text-zinc-500">
+                Every alert that carries a chop reading, split by whether the stock&apos;s last hour was Choppy (chop
+                score 85+) when it fired. Choppy alerts are no longer sent, but they are still logged here, so this
+                shows whether skipping them is worth it.
+              </p>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Tape</TableHead>
+                    <TableHead className="text-right">Alerts</TableHead>
+                    {HORIZONS.map((h) => (
+                      <TableHead key={h} className="text-right">{data.horizons[h]}</TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {data.by_chop.map((row) => (
+                    <TableRow key={String(row.choppy)}>
+                      <TableCell className={row.choppy ? "font-medium text-amber-300" : "font-medium"}>
+                        {row.choppy ? "Choppy" : "Orderly"}
+                      </TableCell>
+                      <TableCell className="text-right">{row.alerts}</TableCell>
+                      {HORIZONS.map((h) => (
+                        <TableCell key={h} className="text-right"><Stat s={row[h]} /></TableCell>
+                      ))}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </>
+          )}
+
           <h2 className="pt-2 text-sm font-semibold">Recent alerts</h2>
           <Table>
             <TableHeader>
