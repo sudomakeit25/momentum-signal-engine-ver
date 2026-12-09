@@ -4,6 +4,7 @@
 //   inverted_v  — % the price is below the high (negative)
 //   breakout    — share of the run-up given back, negated (0 to -15)
 //   breakdown   — share of the drop bounced back (0 to 15)
+//   gap_recovery — share of the loss from the prior close won back (50 and up)
 // Showing it as one "now x% off extreme" read like a price drop on
 // breakouts, so each type gets its own wording. Keep in step with
 // frontend/src/lib/intraday-labels.ts.
@@ -23,6 +24,8 @@ export function recoveryLabel(p: PatternLike): string {
       return `gave back ${abs}% of run`;
     case "breakdown":
       return `bounced ${abs}% of drop`;
+    case "gap_recovery":
+      return `won back ${Math.abs(pct).toFixed(0)}% of gap`;
     default:
       return `now ${pct >= 0 ? "+" : "-"}${abs}%`;
   }

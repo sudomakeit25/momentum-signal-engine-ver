@@ -18,6 +18,12 @@ describe("recoveryLabel", () => {
     expect(recoveryLabel({ pattern_type: "breakdown", recovery_pct: 12.0 })).toBe("bounced 12.0% of drop");
   });
 
+  it("gap recovery: share of the loss from the prior close won back", () => {
+    // CLSK 2026-12-03: prior close 5.81, low 5.10, 5.46 at 09:50 -> 50.7%
+    expect(recoveryLabel({ pattern_type: "gap_recovery", recovery_pct: 50.7 })).toBe("won back 51% of gap");
+    expect(recoveryLabel({ pattern_type: "gap_recovery", recovery_pct: 108.2 })).toBe("won back 108% of gap");
+  });
+
   it("V-reversal: price % above the low", () => {
     expect(recoveryLabel({ pattern_type: "v_reversal", recovery_pct: 6.48 })).toBe("+6.5% off low");
   });

@@ -109,6 +109,7 @@ def _intraday_arrow(pattern_type: str) -> str:
         "inverted_v": "Λ↓",
         "breakdown": "↓",
         "breakout": "↑",
+        "gap_recovery": "G↑",
     }.get(pattern_type, "")
 
 
@@ -129,9 +130,12 @@ def _format_intraday_body(
     lines = [header + _header_suffix.get()]
     for p in patterns[:limit]:
         glyph = _intraday_arrow(p.pattern_type)
-        lines.append(
-            f"{glyph} {p.symbol} ${p.trigger_price:.2f} ({p.move_pct:+.1f}%/{p.recovery_pct:+.1f}%)"
-        )
+        if p.pattern_type == "gap_recovery":
+            # recovery_pct is the share of the gap won back, not a price change
+            detail = f"gap {p.move_pct:+.1f}%, won back {p.recovery_pct:.0f}%"
+        else:
+            detail = f"{p.move_pct:+.1f}%/{p.recovery_pct:+.1f}%"
+        lines.append(f"{glyph} {p.symbol} ${p.trigger_price:.2f} ({detail})")
     if show_more and len(patterns) > limit:
         lines.append(f"and {len(patterns) - limit} more")
     return "\n".join(lines)
