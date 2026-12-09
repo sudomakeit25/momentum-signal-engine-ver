@@ -37,6 +37,9 @@ def _no_real_most_actives(monkeypatch):
     from src.data import most_actives
     monkeypatch.setattr(most_actives, "_fetch", lambda top: [])
     monkeypatch.setattr(most_actives, "_cache", {"at": 0.0, "symbols": [], "failed_at": 0.0})
+    # Nor the gainers and losers lists the pattern scan adds.
+    monkeypatch.setattr(most_actives, "_fetch_movers", lambda top: [])
+    monkeypatch.setattr(most_actives, "_movers_cache", {"at": 0.0, "rows": [], "failed_at": 0.0})
 
 
 @pytest.fixture(autouse=True)

@@ -183,7 +183,7 @@ class TestAlertsAndScorecard:
         from src import main
         loop = inspect.getsource(main._intraday_scan_loop)
         # the pattern scan's own fetch (same symbols, 120 minutes), so its cached bars are reused
-        assert loop.index("chop.for_symbols(symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)") < loop.index(
+        assert loop.index("chop.for_symbols(pattern_symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)") < loop.index(
             "_drop_choppy(\n                new_patterns")
         assert "**_chop_fields(chop_map.get(p.symbol))" in loop
         assert "**_chop_fields(row_chop.get(s.symbol))" in loop

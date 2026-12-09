@@ -474,7 +474,7 @@ def test_the_intraday_loop_runs_it_guarded():
     contained so the cycle keeps its other patterns."""
     from src import main
     src = inspect.getsource(main._intraday_scan_loop)
-    call = 'heavy.run("gap recoveries", scan_gap_recoveries, symbols)'
+    call = 'heavy.run("gap recoveries", scan_gap_recoveries, pattern_symbols)'
     assert call in src
     before = src[:src.index(call)]
     assert before.rstrip().endswith("patterns = patterns +") or "try:" in before[before.rindex("patterns = heavy.run"):]
