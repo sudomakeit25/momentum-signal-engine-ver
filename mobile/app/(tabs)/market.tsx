@@ -177,6 +177,8 @@ function patternGlyph(t: string): string {
       return "↓↓";
     case "breakout":
       return "↑↑";
+    case "gap_recovery":
+      return "G↑";
     default:
       return "";
   }
@@ -192,6 +194,8 @@ function patternLabel(t: string): string {
       return "Breakdown";
     case "breakout":
       return "Breakout";
+    case "gap_recovery":
+      return "Gap recovery";
     default:
       return t;
   }

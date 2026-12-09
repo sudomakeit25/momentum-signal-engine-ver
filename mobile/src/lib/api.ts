@@ -576,6 +576,7 @@ export type IntradayPattern = {
     | "inverted_v"
     | "breakdown"
     | "breakout"
+    | "gap_recovery"
     | string;
   action: "BUY" | "SELL" | string;
   trigger_price: number;

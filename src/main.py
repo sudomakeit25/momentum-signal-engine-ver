@@ -479,6 +479,7 @@ def _intraday_scan_loop():
         save_intraday_latest,
     )
     from src.scanner.intraday_patterns import scan_intraday_patterns
+    from src.scanner.gap_recovery import scan_gap_recoveries
     from src.notifications import alert_rules
     from src.scanner.intraday_movers import scan_intraday as scan_intraday_movers
     from src.scanner import scorecard, spike_reversal
@@ -535,6 +536,13 @@ def _intraday_scan_loop():
                 continue
 
             patterns = heavy.run("intraday patterns", scan_intraday_patterns, symbols)
+            # Gap-down recoveries (src/scanner/gap_recovery.py): the drop came
+            # before the open, which the 90-minute window above cannot see.
+            # A failure here must not cost the cycle its other patterns.
+            try:
+                patterns = patterns + heavy.run("gap recoveries", scan_gap_recoveries, symbols)
+            except Exception as e:
+                logger.warning("Gap recovery scan failed: %s", e)
             logger.info(
                 "Intraday scan: %d patterns from %d symbols",
                 len(patterns), len(symbols),

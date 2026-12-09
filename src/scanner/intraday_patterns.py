@@ -60,7 +60,7 @@ EXTREME_NEIGHBOUR_FRAC = 0.3
 @dataclass
 class IntradayPattern:
     symbol: str
-    pattern_type: str        # "v_reversal" | "inverted_v" | "breakdown" | "breakout"
+    pattern_type: str        # "v_reversal" | "inverted_v" | "breakdown" | "breakout" | "gap_recovery" (gap_recovery.py)
     action: str              # "BUY" | "SELL"
     trigger_price: float     # current/last close
     extreme_price: float     # the high or low that anchors the pattern
