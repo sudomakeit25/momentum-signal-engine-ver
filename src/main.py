@@ -480,6 +480,7 @@ def _intraday_scan_loop():
     )
     from src.scanner.intraday_patterns import scan_intraday_patterns
     from src.scanner.gap_recovery import scan_gap_recoveries
+    from src.scanner.pattern_universe import pattern_universe
     from src.notifications import alert_rules
     from src.scanner.intraday_movers import scan_intraday as scan_intraday_movers
     from src.scanner import scorecard, spike_reversal
@@ -535,17 +536,21 @@ def _intraday_scan_loop():
                 _stop_event.wait(_INTRADAY_INTERVAL)
                 continue
 
-            patterns = heavy.run("intraday patterns", scan_intraday_patterns, symbols)
+            # The pattern and gap scans also look at today's most traded stocks
+            # and biggest movers (src/scanner/pattern_universe.py); the screens
+            # further down keep `symbols`.
+            pattern_symbols, added = pattern_universe(symbols)
+            patterns = heavy.run("intraday patterns", scan_intraday_patterns, pattern_symbols)
             # Gap-down recoveries (src/scanner/gap_recovery.py): the drop came
             # before the open, which the 90-minute window above cannot see.
             # A failure here must not cost the cycle its other patterns.
             try:
-                patterns = patterns + heavy.run("gap recoveries", scan_gap_recoveries, symbols)
+                patterns = patterns + heavy.run("gap recoveries", scan_gap_recoveries, pattern_symbols)
             except Exception as e:
                 logger.warning("Gap recovery scan failed: %s", e)
             logger.info(
-                "Intraday scan: %d patterns from %d symbols",
-                len(patterns), len(symbols),
+                "Intraday scan: %d patterns from %d symbols (%d most traded and %d movers added today)",
+                len(patterns), len(pattern_symbols), added["most_traded"], added["movers"],
             )
 
             # Cache the full batch for the REST endpoint so the mobile
@@ -558,7 +563,7 @@ def _intraday_scan_loop():
             from src.scanner import chop
             from src.scanner.intraday_patterns import DEFAULT_WINDOW_MINUTES
             # same symbols and window as the pattern scan above, so its cached bars are reused
-            chop_map = chop.for_symbols(symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)
+            chop_map = chop.for_symbols(pattern_symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)
             _score(scorecard, [
                 {"symbol": p.symbol, "kind": p.pattern_type,
                  "direction": _pattern_direction(p.pattern_type), "price": p.trigger_price,

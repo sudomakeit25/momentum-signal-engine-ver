@@ -15,6 +15,7 @@ relative volume), so anything unsuitable drops out there.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 
@@ -69,3 +70,57 @@ def most_active(top: int | None = None, now: float | None = None) -> list[str]:
     with _lock:
         _cache.update(at=now, symbols=symbols, failed_at=0.0)
     return symbols[:top]
+
+
+# --- Today's biggest gainers and losers ---------------------------------------
+# Alpaca's other free screener list. Most of it is sub-dollar stocks, warrants
+# and rights, so callers pass a price floor; only plain tickers are kept.
+
+MOVERS_TOP = 50         # Alpaca's limit for each of the gainers and losers lists
+
+_movers_cache: dict = {"at": 0.0, "rows": [], "failed_at": 0.0}
+
+
+def _fetch_movers(top: int) -> list[tuple[str, float]]:
+    """(symbol, price) for today's top gainers, then the top losers."""
+    from alpaca.data.enums import MarketType
+    from alpaca.data.historical.screener import ScreenerClient
+    from alpaca.data.requests import MarketMoversRequest
+
+    client = ScreenerClient(settings.alpaca_api_key, settings.alpaca_secret_key)
+    res = client.get_market_movers(MarketMoversRequest(top=top, market_type=MarketType.STOCKS))
+    rows = list(getattr(res, "gainers", None) or []) + list(getattr(res, "losers", None) or [])
+    return [(r.symbol, float(r.price)) for r in rows]
+
+
+def market_movers(min_price: float = 0.0, now: float | None = None) -> list[str]:
+    """Plain tickers among today's biggest gainers and losers (up to 50 of
+    each, by percent from the prior close) priced at or above min_price.
+    Cached, and kept after a failure, like most_active(). Never raises."""
+    now = time.time() if now is None else now
+    with _lock:
+        cache = _movers_cache
+        if cache["rows"] and now - cache["at"] < TTL:
+            rows = cache["rows"]
+        elif now - cache["failed_at"] < 60:          # do not hammer a failing endpoint
+            rows = cache["rows"] if now - cache["at"] < STALE_OK else []
+        else:
+            rows = None
+    if rows is None:
+        try:
+            fetched = _fetch_movers(MOVERS_TOP)
+        except Exception as e:
+            with _lock:
+                _movers_cache["failed_at"] = now
+                rows = _movers_cache["rows"] if now - _movers_cache["at"] < STALE_OK else []
+            logger.warning("Market movers list unavailable (%s); using %d cached symbols",
+                           str(e)[:120], len(rows))
+        else:
+            rows, kept = [], set()
+            for sym, price in fetched:
+                if _plain(sym) and math.isfinite(price) and sym not in kept:
+                    kept.add(sym)
+                    rows.append((sym, price))
+            with _lock:
+                _movers_cache.update(at=now, rows=rows, failed_at=0.0)
+    return [s for s, p in rows if p >= min_price]
