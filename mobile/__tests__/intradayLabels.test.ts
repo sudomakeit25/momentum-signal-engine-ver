@@ -1,0 +1,46 @@
+import { recoveryLabel } from "../src/lib/intradayLabels";
+
+// Values are what the backend sends for each pattern type
+// (src/scanner/intraday_patterns.py), e.g. PLTR, SHOP and TXN breakouts on
+// 2026-12-09 arrived with recovery_pct -8.1, -12.3 and -8.2.
+describe("recoveryLabel", () => {
+  it("breakout: the share of the run given back, not a price change", () => {
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: -8.1 })).toBe("gave back 8.1% of run");
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: -12.34 })).toBe("gave back 12.3% of run");
+  });
+
+  it("breakout at its high: nothing given back, and no '-0.0'", () => {
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: -0 })).toBe("gave back 0.0% of run");
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: 0 })).toBe("gave back 0.0% of run");
+  });
+
+  it("breakdown: the share of the drop bounced back", () => {
+    expect(recoveryLabel({ pattern_type: "breakdown", recovery_pct: 12.0 })).toBe("bounced 12.0% of drop");
+  });
+
+  it("V-reversal: price % above the low", () => {
+    expect(recoveryLabel({ pattern_type: "v_reversal", recovery_pct: 6.48 })).toBe("+6.5% off low");
+  });
+
+  it("inverted V: price % below the high, given as a negative number", () => {
+    expect(recoveryLabel({ pattern_type: "inverted_v", recovery_pct: -2.06 })).toBe("-2.1% off high");
+  });
+
+  it("does not trust the sign it is given", () => {
+    // a sign flipped by a future backend change must not turn a pullback into a gain
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: 8.1 })).toBe("gave back 8.1% of run");
+    expect(recoveryLabel({ pattern_type: "inverted_v", recovery_pct: 2.0 })).toBe("-2.0% off high");
+    expect(recoveryLabel({ pattern_type: "v_reversal", recovery_pct: -3.0 })).toBe("+3.0% off low");
+  });
+
+  it("unknown pattern type keeps the plain signed value", () => {
+    expect(recoveryLabel({ pattern_type: "something_new", recovery_pct: -4.25 })).toBe("now -4.3%");
+    expect(recoveryLabel({ pattern_type: "something_new", recovery_pct: 1 })).toBe("now +1.0%");
+  });
+
+  it("missing or bad value shows nothing rather than NaN", () => {
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: NaN })).toBe("");
+    expect(recoveryLabel({ pattern_type: "v_reversal", recovery_pct: Infinity })).toBe("");
+    expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: undefined as unknown as number })).toBe("");
+  });
+});

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Activity } from "lucide-react";
 import { useIntradayPatterns, IntradayPattern } from "@/hooks/use-intraday-patterns";
+import { recoveryLabel } from "@/lib/intraday-labels";
 
 export function IntradayReversalsWidget() {
   const { data, isLoading } = useIntradayPatterns();
@@ -72,8 +73,7 @@ function PatternRow({ p }: { p: IntradayPattern }) {
             {p.move_pct.toFixed(1)}%
           </div>
           <div className="font-mono text-[10px] text-zinc-500">
-            now {p.recovery_pct >= 0 ? "+" : ""}
-            {p.recovery_pct.toFixed(1)}%
+            {recoveryLabel(p)}
           </div>
         </div>
       </div>
