@@ -481,7 +481,7 @@ def _intraday_scan_loop():
     from src.scanner.intraday_patterns import scan_intraday_patterns
     from src.scanner.gap_recovery import scan_gap_recoveries
     from src.scanner.pattern_universe import pattern_universe
-    from src.notifications import alert_rules
+    from src.notifications import alert_mute, alert_rules
     from src.scanner.intraday_movers import scan_intraday as scan_intraday_movers
     from src.scanner import scorecard, spike_reversal
     from src.trading import auto_trader
@@ -583,6 +583,10 @@ def _intraday_scan_loop():
                 new_patterns, lambda p: chop_map.get(p.symbol),
                 lambda p: {"symbol": p.symbol, "setup": p.pattern_type,
                            "direction": _pattern_direction(p.pattern_type)})
+            # Types the scorecard says lose, or muted by hand: scored, not sent
+            # (src/notifications/alert_mute.py).
+            new_patterns, _ = alert_mute.split(
+                new_patterns, lambda p: (p.pattern_type, _pattern_direction(p.pattern_type)))
             new_patterns, held = alert_rules.claim(new_patterns)
             if held:
                 logger.info(
@@ -650,6 +654,8 @@ def _intraday_scan_loop():
                         new_setups, lambda s: row_chop.get(s.symbol),
                         lambda s: {"symbol": s.symbol, "setup": s.setup_type.value,
                                    "direction": "up" if s.action.value == "BUY" else "down"})
+                    to_alert, _ = alert_mute.split(
+                        to_alert, lambda s: (s.setup_type.value, "up" if s.action.value == "BUY" else "down"))
                     to_alert, held = alert_rules.claim(to_alert)
                     if held:
                         logger.info(
