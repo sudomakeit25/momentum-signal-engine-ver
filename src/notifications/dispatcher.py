@@ -135,7 +135,12 @@ def _format_intraday_body(
             detail = f"gap {p.move_pct:+.1f}%, won back {p.recovery_pct:.0f}%"
         else:
             detail = f"{p.move_pct:+.1f}%/{p.recovery_pct:+.1f}%"
-        lines.append(f"{glyph} {p.symbol} ${p.trigger_price:.2f} ({detail})")
+        entry = getattr(p, "entry_price", None) or p.trigger_price
+        line = f"{glyph} {p.symbol} ${entry:.2f} ({detail})"
+        stop, target = getattr(p, "stop_price", None), getattr(p, "target_price", None)
+        if stop and target:
+            line += f" stop ${stop:.2f}, target ${target:.2f}"
+        lines.append(line)
     if show_more and len(patterns) > limit:
         lines.append(f"and {len(patterns) - limit} more")
     return "\n".join(lines)

@@ -20,7 +20,7 @@ import json
 import logging
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -35,6 +35,11 @@ _KEY = "mse:scorecard"
 _MAX_RECORDS = 4000
 _KEEP_DAYS = 90
 HORIZONS = ("m15", "h1", "eod", "d1", "d5")
+# The regular close. On early-close days (13:00, e.g. 2026-12-24) the bars from
+# 13:00 to 16:00 are after-hours and still count; there is no holiday calendar
+# here (the intraday loop's own market-hours gate has the same gap).
+SESSION_CLOSE = dtime(16, 0)
+LAST_BAR = dtime(15, 55)       # the session's last 5-minute bar starts here
 
 _lock = threading.RLock()
 _mem: list[dict] | None = None      # in-process copy; the store when Redis is absent
@@ -108,6 +113,8 @@ def log_alerts(alerts: list[dict], now: datetime | None = None) -> int:
                 "symbol": a["symbol"], "kind": a["kind"], "direction": a["direction"],
                 "price": round(float(a["price"]), 4),
                 "stop": a.get("stop"), "target": a.get("target"),
+                # the scanner's (delayed) price when the alert went out at the live price
+                "signal_price": a.get("signal_price"),
                 # the tape when the alert fired (src/scanner/chop.py), to measure whether Choppy matters
                 "chop": a.get("chop"), "choppy": a.get("choppy"),
                 "outcome": {}, "final": False,
@@ -155,7 +162,9 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
 
     if bars5 is not None and not bars5.empty:
         b = _to_et(bars5)
-        same = b[(b.index.date == day) & (b.index > when)]
+        # the regular session only: a thin after-hours print must not count
+        # as the stop or the target being reached
+        same = b[(b.index.date == day) & (b.index > when) & (b.index.time < SESSION_CLOSE)]
         if not same.empty:
             for name, minutes in (("m15", 15), ("h1", 60)):
                 if name not in out:
@@ -182,7 +191,29 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
                 # a session only counts once it has closed
                 if name not in out and j < len(closes) and days[j] < today:
                     out[name] = _signed(closes[j], entry, direction)
+    r = _r_multiple(record, out)
+    if r is not None and "r" not in out:
+        out["r"] = r
     return out
+
+
+def _r_multiple(record: dict, out: dict) -> float | None:
+    """The result in multiples of the risk (entry to stop): the reward at the
+    target if it was touched first, -1 at the stop, otherwise the move at the
+    close over the risk. None until both the first touch and the close are in."""
+    stop, target = record.get("stop"), record.get("target")
+    touch, close_move = out.get("first_touch"), out.get("eod")
+    if not stop or not target or touch is None or close_move is None:
+        return None
+    entry = float(record["price"])
+    risk = abs(entry - float(stop))
+    if risk <= 0:
+        return None
+    if touch == "stop":
+        return -1.0
+    if touch == "target":
+        return round(abs(float(target) - entry) / risk, 2)
+    return round(close_move / (risk / entry * 100), 2)
 
 
 def _first_touch(bars: pd.DataFrame, stop: float, target: float, direction: str) -> str:
@@ -215,11 +246,35 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0) -
         return 0
 
     symbols = sorted({r["symbol"] for r in pending})
-    recent = sorted({
-        r["symbol"] for r in pending
-        if (today - date.fromisoformat(r["date"])).days <= 6
-        and not {"m15", "h1"} <= set(r.get("outcome") or {})
-    })
+
+    def _needs_bars(r: dict) -> bool:
+        """Five-minute bars are needed for the 15-minute and 1-hour results,
+        and, from the day after, for which of stop and target came first
+        (and with it the result in R). Only regular-session bars count
+        (evaluate), so a result that falls after the 15:55 bar can never
+        arrive and is not fetched for: an alert after 15:00 gets no 1-hour
+        result, one after 15:40 no 15-minute result, and one at 15:55 or
+        later no first touch and no R."""
+        age = (today - date.fromisoformat(r["date"])).days
+        out = r.get("outcome") or {}
+        if age > 6:
+            return False
+        try:
+            when = datetime.fromisoformat(r["ts"]).astimezone(ET)
+        except (KeyError, TypeError, ValueError):
+            return False
+
+        def reachable(minutes: int) -> bool:
+            at = when + timedelta(minutes=minutes)
+            return at.date() == when.date() and at.time() <= LAST_BAR
+
+        wanted = {h for h, m in (("m15", 15), ("h1", 60)) if reachable(m)}
+        if not wanted <= set(out):
+            return True
+        return (age >= 1 and bool(r.get("stop") and r.get("target")) and "first_touch" not in out
+                and when.time() < LAST_BAR)
+
+    recent = sorted({r["symbol"] for r in pending if _needs_bars(r)})
     try:
         daily = client.get_multi_bars(symbols, days=40)
     except Exception as e:
@@ -297,6 +352,9 @@ def summarize(records: list[dict]) -> list[dict]:
                 "win_pct": round(sum(v > 0 for v in vals) / len(vals) * 100, 0) if vals else None,
                 "avg_pct": round(sum(vals) / len(vals), 2) if vals else None,
             }
+        rs = [r["outcome"]["r"] for r in items if "r" in (r.get("outcome") or {})]
+        row["r"] = {"n": len(rs), "avg": round(sum(rs) / len(rs), 2),
+                    "win_pct": round(sum(v > 0 for v in rs) / len(rs) * 100, 0)} if rs else None
         touches = [r["outcome"]["first_touch"] for r in items
                    if "first_touch" in (r.get("outcome") or {})]
         row["first_touch"] = {

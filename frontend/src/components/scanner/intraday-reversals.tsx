@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Activity } from "lucide-react";
 import { useIntradayPatterns, IntradayPattern } from "@/hooks/use-intraday-patterns";
-import { recoveryLabel } from "@/lib/intraday-labels";
+import { entryPrice, planLabel, recoveryLabel } from "@/lib/intraday-labels";
 
 export function IntradayReversalsWidget() {
   const { data, isLoading } = useIntradayPatterns();
@@ -61,10 +61,10 @@ function PatternRow({ p }: { p: IntradayPattern }) {
       <div className="flex items-center gap-4">
         <div className="text-right">
           <div className="font-mono text-xs text-zinc-300">
-            ${p.trigger_price.toFixed(2)}
+            ${entryPrice(p).toFixed(2)}
           </div>
           <div className="font-mono text-[10px] text-zinc-500">
-            ext ${p.extreme_price.toFixed(2)}
+            {planLabel(p) || `ext $${p.extreme_price.toFixed(2)}`}
           </div>
         </div>
         <div className="text-right">

@@ -68,6 +68,10 @@ class IntradayPattern:
     recovery_pct: float      # signed % from the extreme to current price
     volume_confirmed: bool   # recovery-side volume > drop-side volume
     detected_at: datetime    # UTC
+    # The trade plan (src/scanner/trade_plan.py), set when the alert goes out.
+    entry_price: float | None = None
+    stop_price: float | None = None
+    target_price: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -80,6 +84,9 @@ class IntradayPattern:
             "recovery_pct": round(self.recovery_pct, 2),
             "volume_confirmed": self.volume_confirmed,
             "detected_at": self.detected_at.isoformat(),
+            "entry_price": None if self.entry_price is None else round(self.entry_price, 2),
+            "stop_price": None if self.stop_price is None else round(self.stop_price, 2),
+            "target_price": None if self.target_price is None else round(self.target_price, 2),
         }
 
 
