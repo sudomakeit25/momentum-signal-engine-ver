@@ -37,6 +37,7 @@ import {
   VolumeProfileResponse,
 } from "../../src/lib/api";
 import { colors, radius, spacing } from "../../src/lib/theme";
+import { entryLabel, footerLine, money, verdictLabel } from "../../src/lib/buyCheck";
 
 type Section =
   | "Overview"
@@ -187,17 +188,26 @@ function OverviewSection({ symbol }: { symbol: string }) {
     queryFn: () => api.trends(symbol),
   });
 
-  if (analyzer.isLoading) return <Loading />;
   const a = analyzer.data;
   const t = trends.data;
 
-  if (!a || a.error) {
-    return <ErrorCard message={a?.error ?? "no data"} />;
+  // The chart and "Buy now?" do not depend on the daily analyzer: they show
+  // while it loads, and when it fails.
+  if (analyzer.isLoading || !a || a.error) {
+    return (
+      <View style={{ gap: spacing.md }}>
+        <PriceChart symbol={symbol} />
+        <BuyCheckCard symbol={symbol} />
+        {analyzer.isLoading ? <Loading /> : <ErrorCard message={a?.error ?? "no data"} />}
+      </View>
+    );
   }
 
   return (
     <View style={{ gap: spacing.md }}>
       <PriceChart symbol={symbol} />
+
+      <BuyCheckCard symbol={symbol} />
 
       <View style={styles.card}>
         <View style={styles.row}>
@@ -273,6 +283,115 @@ function OverviewSection({ symbol }: { symbol: string }) {
               • {w}
             </Text>
           ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/* --- "Buy now?" (src/scanner/buy_check.py; the web chart page has the same panel) --- */
+
+const VERDICT_COLOR: Record<string, string> = {
+  BUY: colors.bullish,
+  WAIT: colors.textMuted,
+  AVOID: colors.bearish,
+};
+
+// New York time, like the chart's bars (bars_to), whatever the phone's zone.
+function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString("en-US", {
+    hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/New_York",
+  });
+}
+
+function BuyCheckCard({ symbol }: { symbol: string }) {
+  const q = useQuery({
+    queryKey: ["buy-check", symbol],
+    queryFn: () => api.buyCheck(symbol),
+    enabled: !!symbol,
+    // The server answers from a one-minute cache; the chart's bars move every 5 minutes.
+    staleTime: 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
+  });
+  const d = q.data;
+  const label = verdictLabel(d?.verdict);
+  const color = VERDICT_COLOR[label];
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.row}>
+        <Text style={styles.cardTitle}>Buy now?</Text>
+        <Pressable onPress={() => q.refetch()} disabled={q.isFetching} hitSlop={8}>
+          <Text style={[styles.muted, { color: colors.primary }]}>
+            {q.isFetching ? "Checking..." : "Check again"}
+          </Text>
+        </Pressable>
+      </View>
+
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} style={{ marginVertical: spacing.md }} />
+      ) : !d ? (
+        <Text style={styles.muted}>The check could not be run right now.</Text>
+      ) : !d.ok ? (
+        <Text style={styles.muted}>{d.reasons?.[0] ?? "No answer for this symbol."}</Text>
+      ) : (
+        <View style={{ gap: spacing.sm, marginTop: spacing.sm }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
+            <Text
+              style={{
+                color,
+                borderColor: color,
+                borderWidth: 1,
+                borderRadius: radius.sm,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.xs,
+                fontWeight: "700",
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {label}
+            </Text>
+            <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>{d.reasons[0]}</Text>
+          </View>
+
+          {d.plan && (
+            <View style={styles.row}>
+              <View>
+                <Text style={styles.muted}>{entryLabel(d)}</Text>
+                <Text style={styles.mono}>{money(d.plan.entry)}</Text>
+              </View>
+              <View>
+                <Text style={styles.muted}>Stop</Text>
+                <Text style={[styles.mono, { color: colors.bearish }]}>{money(d.plan.stop)}</Text>
+              </View>
+              <View>
+                <Text style={styles.muted}>Target (2R)</Text>
+                <Text style={[styles.mono, { color: colors.bullish }]}>{money(d.plan.target)}</Text>
+              </View>
+            </View>
+          )}
+
+          {d.reasons.slice(1).map((r) => (
+            <Text key={r} style={styles.muted}>
+              • {r}
+            </Text>
+          ))}
+
+          {(d.track_record ?? []).length > 0 && (
+            <View style={{ gap: 2 }}>
+              <Text style={[styles.muted, { color: colors.text }]}>Track record</Text>
+              {(d.track_record ?? []).map((line) => (
+                <Text key={line} style={styles.muted}>
+                  {line}
+                </Text>
+              ))}
+            </View>
+          )}
+
+          <Text style={[styles.muted, { fontSize: 11, color: colors.textDim }]}>
+            {q.isError ? "The last check again failed; this is the previous answer. " : ""}
+            {[footerLine(d, clock), d.note].filter(Boolean).join(". ")}
+          </Text>
         </View>
       )}
     </View>
