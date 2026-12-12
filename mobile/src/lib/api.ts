@@ -4,6 +4,8 @@
 
 import Constants from "expo-constants";
 
+import type { BuyCheck } from "./buyCheck";
+
 const DEFAULT = "https://momentum-signal-engine.onrender.com";
 export const API_BASE: string =
   (Constants.expoConfig?.extra?.apiBase as string) || DEFAULT;
@@ -32,6 +34,9 @@ export const api = {
 
   analyzer: (symbol: string) =>
     request<AnalyzerResponse>(`/analyzer/${symbol}`),
+
+  buyCheck: (symbol: string) =>
+    request<BuyCheck>(`/buy-check/${encodeURIComponent(symbol)}`),
 
   trends: (symbol: string) =>
     request<TrendsResponse>(`/trends/${symbol}`),

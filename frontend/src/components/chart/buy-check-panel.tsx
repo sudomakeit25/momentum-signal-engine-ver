@@ -15,9 +15,12 @@ function money(v: number | null | undefined): string {
   return typeof v === "number" && Number.isFinite(v) ? `$${v.toFixed(2)}` : "--";
 }
 
+// New York time, like the chart's bars (bars_to), whatever the browser's zone.
 function clock(iso?: string): string {
   if (!iso) return "";
-  return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString("en-US", {
+    hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/New_York",
+  });
 }
 
 export function BuyCheckPanel({ symbol }: { symbol: string }) {
@@ -86,8 +89,8 @@ export function BuyCheckPanel({ symbol }: { symbol: string }) {
 
           <p className="text-[11px] text-zinc-600">
             {isError ? "The last check again failed; this is the previous answer. " : ""}
-            Checked {clock(data.checked_at)}
-            {data.bars_to ? `, chart bars to ${data.bars_to}` : ""}
+            Checked {clock(data.checked_at)} ET
+            {data.bars_to ? `, chart bars to ${data.bars_to} ET` : ""}
             {data.price != null
               ? `, ${data.price_source === "live" ? "live price" : data.price_source === "chart" ? "chart price" : "daily price"} ${money(data.price)}`
               : ""}

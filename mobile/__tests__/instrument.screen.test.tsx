@@ -95,8 +95,28 @@ const AGENT_RESPONSE = {
   model: "claude-opus-4-7",
 };
 
+const BUY_CHECK_BUY = {
+  ok: true,
+  symbol: "NVDA",
+  verdict: "buy",
+  reasons: ["V reversal setup now, tape not Choppy, stop $95.00", "Daily trend bullish, rated buy (grade B)"],
+  checked_at: "2026-12-14T10:47:00-05:00",
+  session_open: true,
+  bars_to: "10:30",
+  live_price: 99,
+  price: 99,
+  price_source: "live",
+  plan: { entry: 99, stop: 95, target: 107 },
+  track_record: ["V reversal alerts: right at the close 57% of 47 in 30 days"],
+  note: "A fixed rule set, not advice.",
+};
+
+let buyCheckReply: unknown = BUY_CHECK_BUY;
+let analyzerReply: unknown = ANALYZER;
+
 function routeFetch(url: string) {
-  if (url.includes("/analyzer/")) return ANALYZER;
+  if (url.includes("/buy-check/")) return buyCheckReply;
+  if (url.includes("/analyzer/")) return analyzerReply;
   if (url.includes("/trends/")) return TRENDS;
   if (url.includes("/seasonality")) return SEASONALITY;
   if (url.includes("/fundamentals")) return FUNDAMENTALS_EMPTY;
@@ -112,6 +132,8 @@ function routeFetch(url: string) {
 
 describe("InstrumentScreen", () => {
   beforeEach(() => {
+    buyCheckReply = BUY_CHECK_BUY;
+    analyzerReply = ANALYZER;
     const routerModule = require("expo-router");
     routerModule.__setSearchParams({ symbol: "NVDA" });
     (global as unknown as { fetch: jest.Mock }).fetch = jest.fn((url: string) =>
@@ -150,6 +172,37 @@ describe("InstrumentScreen", () => {
     // Strength bullets
     expect(await findByText(/EMAs stacked/i)).toBeTruthy();
     expect(await findByText(/Overbought RSI/i)).toBeTruthy();
+  });
+
+  it("Overview shows Buy now? with the plan and the track record, in New York time", async () => {
+    const { findByText, getByText } = renderWithProviders(<InstrumentScreen />);
+    expect(await findByText("Buy now?")).toBeTruthy();
+    expect(await findByText("BUY")).toBeTruthy();
+    expect(getByText("V reversal setup now, tape not Choppy, stop $95.00")).toBeTruthy();
+    expect(getByText("Entry (live)")).toBeTruthy();
+    expect(getByText("$99.00")).toBeTruthy();
+    expect(getByText("$95.00")).toBeTruthy();
+    expect(getByText("$107.00")).toBeTruthy();
+    expect(getByText(/right at the close 57% of 47/)).toBeTruthy();
+    expect(getByText(/Checked 10:47 ET, chart bars to 10:30 ET, live price \$99\.00/)).toBeTruthy();
+  });
+
+  it("Buy now? shows the reason when the symbol is not a ticker", async () => {
+    buyCheckReply = { ok: false, symbol: "NVDA", verdict: "wait", reasons: ["Not a stock ticker"] };
+    const { findByText, queryByText } = renderWithProviders(<InstrumentScreen />);
+    expect(await findByText("Not a stock ticker")).toBeTruthy();
+    expect(queryByText("Entry (live)")).toBeNull();
+  });
+
+  it("Buy now? still shows when the daily analyzer fails", async () => {
+    analyzerReply = { error: "analyzer down" };
+    buyCheckReply = { ...BUY_CHECK_BUY, verdict: "wait", plan: null, live_price: null,
+                      reasons: ["No setup on today's chart right now", "Daily analysis unavailable"] };
+    const { findByText, queryByText } = renderWithProviders(<InstrumentScreen />);
+    expect(await findByText("analyzer down")).toBeTruthy();
+    expect(await findByText("WAIT")).toBeTruthy();
+    expect(await findByText("No setup on today's chart right now")).toBeTruthy();
+    expect(queryByText("Stop")).toBeNull();
   });
 
   it("switching to Seasonality renders the year-by-month table", async () => {
