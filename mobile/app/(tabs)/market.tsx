@@ -21,7 +21,7 @@ import {
   SignalSummary,
   SqueezeCandidate,
 } from "../../src/lib/api";
-import { recoveryLabel } from "../../src/lib/intradayLabels";
+import { entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
 import { colors, radius, spacing } from "../../src/lib/theme";
 
 export default function MarketScreen() {
@@ -153,11 +153,12 @@ function IntradayCard({
                   </Text>
                   <Text style={styles.mono}>{p.symbol}</Text>
                 </View>
-                <Text style={styles.mono}>${p.trigger_price.toFixed(2)}</Text>
+                <Text style={styles.mono}>${entryPrice(p).toFixed(2)}</Text>
               </View>
               <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>
                 {patternLabel(p.pattern_type)} · move {p.move_pct >= 0 ? "+" : ""}
                 {p.move_pct.toFixed(1)}% · {recoveryLabel(p)}
+                {planLabel(p) ? ` · ${planLabel(p)}` : ""}
               </Text>
             </Pressable>
           </Link>

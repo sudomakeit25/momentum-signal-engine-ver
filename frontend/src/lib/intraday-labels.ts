@@ -29,3 +29,27 @@ export function recoveryLabel(p: PatternLike): string {
       return `now ${pct >= 0 ? "+" : "-"}${abs}%`;
   }
 }
+
+
+// The alert's trade plan (src/scanner/trade_plan.py): entry is the live
+// price when the alert went out, stop where the pattern is proven wrong,
+// target at 2R. Older patterns and ones without a plan fall back to the
+// scanner's (about 15 minutes delayed) trigger price.
+type PlanLike = {
+  trigger_price: number;
+  entry_price?: number | null;
+  stop_price?: number | null;
+  target_price?: number | null;
+};
+
+const usable = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+
+export function entryPrice(p: PlanLike): number {
+  return usable(p.entry_price) ? p.entry_price : p.trigger_price;
+}
+
+export function planLabel(p: PlanLike): string {
+  return usable(p.stop_price) && usable(p.target_price)
+    ? `stop $${p.stop_price.toFixed(2)} · target $${p.target_price.toFixed(2)}`
+    : "";
+}

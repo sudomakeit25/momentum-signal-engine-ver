@@ -481,6 +481,8 @@ def _intraday_scan_loop():
     from src.scanner.intraday_patterns import scan_intraday_patterns
     from src.scanner.gap_recovery import scan_gap_recoveries
     from src.scanner.pattern_universe import pattern_universe
+    from src.data import live_price
+    from src.scanner import trade_plan
     from src.notifications import alert_mute, alert_rules
     from src.scanner.intraday_movers import scan_intraday as scan_intraday_movers
     from src.scanner import scorecard, spike_reversal
@@ -553,6 +555,14 @@ def _intraday_scan_loop():
                 len(patterns), len(pattern_symbols), added["most_traded"], added["movers"],
             )
 
+            # A plan for each pattern from the live price: entry, a stop where
+            # the pattern is proven wrong, a target at 2R (src/scanner/trade_plan.py).
+            # Without a live price the plan starts from the bar price.
+            try:
+                trade_plan.attach(patterns, live_price.last_trades([p.symbol for p in patterns]))
+            except Exception as e:
+                logger.warning("Trade plans skipped: %s", e)
+
             # Cache the full batch for the REST endpoint so the mobile
             # Reversals card always has data, even if every pattern was
             # already seen and not re-dispatched.
@@ -566,7 +576,9 @@ def _intraday_scan_loop():
             chop_map = chop.for_symbols(pattern_symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)
             _score(scorecard, [
                 {"symbol": p.symbol, "kind": p.pattern_type,
-                 "direction": _pattern_direction(p.pattern_type), "price": p.trigger_price,
+                 "direction": _pattern_direction(p.pattern_type),
+                 "price": p.entry_price or p.trigger_price, "signal_price": p.trigger_price,
+                 "stop": p.stop_price, "target": p.target_price,
                  **_chop_fields(chop_map.get(p.symbol))}
                 for p in patterns
             ])
@@ -587,6 +599,12 @@ def _intraday_scan_loop():
             # (src/notifications/alert_mute.py).
             new_patterns, _ = alert_mute.split(
                 new_patterns, lambda p: (p.pattern_type, _pattern_direction(p.pattern_type)))
+            # A pattern whose live price is already past its stop broke before
+            # the alert could go out: scored, not sent.
+            new_patterns, broke = trade_plan.split_broken(new_patterns)
+            if broke:
+                logger.info("Not sent, broke before sending: %s",
+                            ", ".join(f"{p.symbol} {p.pattern_type} at {p.entry_price}" for p in broke))
             new_patterns, held = alert_rules.claim(new_patterns)
             if held:
                 logger.info(

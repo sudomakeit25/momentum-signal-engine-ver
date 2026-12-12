@@ -19,6 +19,9 @@ export type IntradayPattern = {
   recovery_pct: number;
   volume_confirmed: boolean;
   detected_at: string;
+  entry_price?: number | null;
+  stop_price?: number | null;
+  target_price?: number | null;
 };
 
 type Response = { patterns: IntradayPattern[] };

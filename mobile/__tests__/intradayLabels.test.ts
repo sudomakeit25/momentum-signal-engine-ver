@@ -50,3 +50,32 @@ describe("recoveryLabel", () => {
     expect(recoveryLabel({ pattern_type: "breakout", recovery_pct: undefined as unknown as number })).toBe("");
   });
 });
+
+import { entryPrice, planLabel } from "../src/lib/intradayLabels";
+
+// The trade plan the backend now sends with each pattern (src/scanner/trade_plan.py).
+describe("entryPrice and planLabel", () => {
+  it("shows the live entry and the plan", () => {
+    const p = { trigger_price: 98, entry_price: 99, stop_price: 95, target_price: 107 };
+    expect(entryPrice(p)).toBe(99);
+    expect(planLabel(p)).toBe("stop $95.00 · target $107.00");
+  });
+
+  it("falls back to the trigger price, and shows no plan, for older patterns", () => {
+    const p = { trigger_price: 98 };
+    expect(entryPrice(p)).toBe(98);
+    expect(planLabel(p)).toBe("");
+  });
+
+  it("an entry without a plan (risk too wide, or broke before sending)", () => {
+    const p = { trigger_price: 98, entry_price: 101, stop_price: null, target_price: null };
+    expect(entryPrice(p)).toBe(101);
+    expect(planLabel(p)).toBe("");
+  });
+
+  it("ignores zero, negative and non-numbers", () => {
+    expect(entryPrice({ trigger_price: 98, entry_price: 0 })).toBe(98);
+    expect(planLabel({ trigger_price: 98, stop_price: -1, target_price: 107 })).toBe("");
+    expect(planLabel({ trigger_price: 98, stop_price: Number.NaN, target_price: 107 })).toBe("");
+  });
+});
