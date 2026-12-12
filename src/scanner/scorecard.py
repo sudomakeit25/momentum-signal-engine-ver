@@ -372,6 +372,9 @@ def summarize_by_chop(records: list[dict]) -> list[dict]:
     many, and per horizon the share that went the alert's way and the
     average signed move. Shows whether the Choppy flag is worth acting on."""
     rows = []
+    # "Buy now?" verdicts (src/scanner/buy_check.py) are not alerts: a BUY is
+    # only given on a tape that is not Choppy, so they would bias the split.
+    records = [r for r in records if r.get("kind") != "buy_check"]
     for flag in (False, True):
         items = [r for r in records if r.get("choppy") is flag]
         row: dict = {"choppy": flag, "alerts": len(items)}

@@ -2961,6 +2961,16 @@ def screener_preset_run(
     return result
 
 
+@router.get("/buy-check/{symbol}")
+def buy_check_route(symbol: str):
+    """"Buy now?" for one stock: BUY, WAIT or AVOID from today's intraday
+    setup, the daily trend, the tape and the live price, with the reasons, a
+    trade plan for a BUY, and how such verdicts have done on the scorecard
+    (src/scanner/buy_check.py). BUY and AVOID verdicts are logged there."""
+    from src.scanner import buy_check
+    return buy_check.check(symbol)
+
+
 @router.get("/analyzer/{symbol}")
 def analyzer(symbol: str):
     """Consolidated analyzer report for a single symbol."""
