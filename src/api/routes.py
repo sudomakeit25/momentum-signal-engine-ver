@@ -1,8 +1,9 @@
 """FastAPI routes for the Momentum Signal Engine."""
 
+import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Header, HTTPException, Query
 
@@ -212,9 +213,27 @@ def scanner_premarket_gaps(
 @router.get("/scorecard")
 def scorecard_report(days: int = Query(default=30, ge=1, le=90)):
     """How each kind of alert actually did: share that went the alert's way
-    and average move at 15 minutes, 1 hour, the close, +1 and +5 sessions."""
+    and average move at 15 minutes, 1 hour, the close, +1 and +5 sessions;
+    and which alert types are muted (scored, not sent) and why."""
+    from src.notifications import alert_mute
     from src.scanner import scorecard
-    return scorecard.report(days=days)
+    out = scorecard.report(days=days)
+    try:
+        out["muted"] = alert_mute.describe()
+    except Exception as e:
+        out["muted"] = None
+        logging.getLogger("mse.api").warning("Muted alert list unavailable: %s", e)
+    return out
+
+
+@router.get("/scorecard/records")
+def scorecard_records(days: int = Query(default=30, ge=1, le=90)):
+    """Every scored alert of the last `days` days as stored (newest first),
+    for studying which conditions make alerts work. Read only."""
+    from src.scanner import scorecard
+    cutoff = (datetime.now(tz=scorecard.ET).date() - timedelta(days=days)).isoformat()
+    records = [r for r in scorecard._load() if r.get("date", "") >= cutoff]
+    return sorted(records, key=lambda r: r.get("ts", ""), reverse=True)
 
 
 @router.get("/intraday-screener", response_model=list[IntradayResult])
