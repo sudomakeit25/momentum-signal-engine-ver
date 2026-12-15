@@ -110,7 +110,21 @@ const PICKS = {
   note: "Buy near the close, sell at the open.",
 };
 
+const MARKET = {
+  ok: true, retry: false, building: false, through: "2026-12-11", built_at: "2026-12-14T08:00-05:00",
+  summary: { liquid: 1929, passed: 499, t2: 27, chance_t2: 44, t3: 1, chance_t3: 2.6 },
+  rows: [{ symbol: "RCL", name: "Royal Caribbean Group", adr: false, price: 316.0, dollar_volume_m: 603, sessions: 100,
+           up: 56, avg_night: 0.43, typical_night: 0.3, first_half: 0.49, second_half: 0.38, recent_sessions: 20,
+           recent_avg_night: 0.3, net100: 46.5, net20: 5.1, t: 2.57, avg_up_night: 1.2, avg_down_night: -0.9,
+           few_nights: false, fading: false },
+         { symbol: "GFI", name: "Gold Fields Ltd ADR", adr: true, price: 36.25, dollar_volume_m: 134, sessions: 100,
+           up: 56, avg_night: 0.51, typical_night: 0.49, first_half: 0.57, second_half: 0.45, recent_sessions: 20,
+           recent_avg_night: 0.9, net100: 51.5, net20: 17.3, t: 1.44, avg_up_night: 1.9, avg_down_night: -1.4,
+           few_nights: false, fading: false }],
+};
+
 function routeFetch(url: string) {
+  if (url.includes("/whole-market")) return MARKET;
   if (url.includes("/overnight-picks")) return PICKS;
   if (url.includes("/overnight-screen") && url.includes("sort=big_")) return BIG;
   if (url.includes("/overnight-screen")) return OVERNIGHT;
@@ -172,6 +186,22 @@ describe("MarketScreen", () => {
     expect(await findByText("NBIS")).toBeTruthy();
     expect(getByText("15 5% days (6 up, 9 down)")).toBeTruthy();
     expect(getByText("biggest +20.3% / -16.1% · swung 5%+ on 19")).toBeTruthy();
+  });
+
+  it("renders the whole-market card and switches its ranking", async () => {
+    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText("WHOLE MARKET · WEEKLY")).toBeTruthy();
+    expect(await findByText("1,929 stocks scanned, 499 pass · nights through Fri, Dec 11")).toBeTruthy();
+    expect(getByText("27 beat SPY by 2+ standard errors where luck alone gives about 44: no more than luck, a list to watch.")).toBeTruthy();
+    expect(getByText("RCL")).toBeTruthy();
+    expect(getByText("typical +0.30%, avg +0.43% · halves +0.49% / +0.38% · up 56/100")).toBeTruthy();
+    expect(getByText("after costs: +46.5% over 100 nights, +5.1% over the last 20 · 2.6 SE vs SPY")).toBeTruthy();
+    expect(getByText("ADR")).toBeTruthy();
+    fireEvent.press(getByText("Clearest vs SPY"));
+    await waitFor(() => {
+      const now = (global as unknown as { fetch: jest.Mock }).fetch.mock.calls.map((c) => String(c[0]));
+      expect(now.some((u) => u.includes("/whole-market") && u.includes("sort=t"))).toBe(true);
+    });
   });
 
   it("renders the overnight card and switches its ranking", async () => {

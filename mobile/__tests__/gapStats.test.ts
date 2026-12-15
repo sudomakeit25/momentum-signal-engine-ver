@@ -1,4 +1,4 @@
-import { afterCosts, avgTypical, bigDays, bigDetail, bigPickLine, costLine, leftOutLines, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
+import { afterCosts, avgTypical, chanceLine, marketFlags, marketLine, marketReturns, marketSummary, bigDays, bigDetail, bigPickLine, costLine, leftOutLines, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
 
 describe("gapStats helpers", () => {
   it("counts with a share, and nothing to count", () => {
@@ -125,5 +125,37 @@ describe("after costs", () => {
     expect(costLine({ cost_bp: 2, night_cost: 0.04 })).toBe("After costs: 2bp on each buy and sell, 0.04% a night");
     expect(costLine({ cost_bp: 0.5, night_cost: 0.01 })).toBe("After costs: 0.5bp on each buy and sell, 0.01% a night");
     expect(costLine({})).toBe("");
+  });
+});
+
+
+describe("whole market", () => {
+  const r = { symbol: "DPC", name: "DPC Holdings PLC", adr: false, price: 34.72, dollar_volume_m: 50, sessions: 100, up: 65,
+              avg_night: 0.53, typical_night: 0.5, first_half: 0.54, second_half: 0.51, recent_sessions: 20,
+              recent_avg_night: 0.2, net100: 58.1, net20: 3.6, t: 2.26, avg_up_night: 1.1, avg_down_night: -0.9,
+              few_nights: false, fading: false };
+  it("describes a stock's nights", () => {
+    expect(marketLine(r)).toBe("typical +0.50%, avg +0.53% · halves +0.54% / +0.51% · up 65/100");
+    expect(marketReturns(r)).toBe("after costs: +58.1% over 100 nights, +3.6% over the last 20 · 2.3 SE vs SPY");
+    expect(marketReturns({ ...r, t: null })).toBe("after costs: +58.1% over 100 nights, +3.6% over the last 20");
+  });
+  it("flags foreign companies, a few big nights and fading", () => {
+    expect(marketFlags(r)).toBe("");
+    expect(marketFlags({ adr: true, few_nights: true, fading: true })).toBe("ADR · few big nights · fading");
+  });
+  it("says whether more stocks beat SPY than luck would give", () => {
+    expect(chanceLine({ t2: 27, chance_t2: 44 })).toBe(
+      "27 beat SPY by 2+ standard errors where luck alone gives about 44: no more than luck, a list to watch");
+    expect(chanceLine({ t2: 60, chance_t2: 44 })).toBe(
+      "60 beat SPY by 2+ standard errors where luck alone gives about 44: more than luck alone");
+    expect(chanceLine(undefined)).toBe("");
+    expect(chanceLine({ t2: 27 })).toBe("");
+  });
+  it("summarises the scan", () => {
+    expect(marketSummary({ summary: { liquid: 1929, passed: 499 }, through: "2026-12-11" })).toBe(
+      "1,929 stocks scanned, 499 pass · nights through Fri, Dec 11");
+    expect(marketSummary({})).toBe("-- stocks scanned, -- pass");
+    expect(marketSummary({ summary: { liquid: 1800, passed: 400, batches_failed: 2 } })).toBe(
+      "1,800 stocks scanned, 400 pass · 2 batches unread");
   });
 });

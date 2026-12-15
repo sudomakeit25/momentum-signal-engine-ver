@@ -178,3 +178,73 @@ export function useOvernightPicks() {
     refetchInterval: (q) => (q.state.data?.retry ? 60 * 1000 : false),
   });
 }
+
+// GET /whole-market (src/scanner/whole_market.py): every liquid US stock's
+// nights from the close to the open, rebuilt about once a week.
+export type WholeMarketSort = "typical" | "t" | "up" | "recent" | "net100" | "avg";
+
+export interface WholeMarketRow {
+  symbol: string;
+  name: string;
+  adr: boolean;
+  price: number;
+  dollar_volume_m: number;
+  sessions: number;
+  up: number;
+  avg_night: number;
+  typical_night: number;
+  first_half: number;
+  second_half: number;
+  recent_sessions: number;
+  recent_avg_night: number;
+  net100: number;
+  net20: number;
+  t: number | null;
+  avg_up_night: number | null;
+  avg_down_night: number | null;
+  few_nights: boolean;
+  fading: boolean;
+}
+
+export interface WholeMarketSummary {
+  stocks_listed: number;
+  funds_left_out: number;
+  others_left_out: number;
+  liquid: number;
+  passed: number;
+  kept: number;
+  batches_failed: number;
+  t2: number;
+  t3: number;
+  chance_t2: number;
+  chance_t3: number;
+  spy: { avg_night: number; typical_night: number; up: number; net100: number; net20: number };
+}
+
+export interface WholeMarket {
+  ok: boolean;
+  retry?: boolean;
+  building?: boolean;
+  sort?: WholeMarketSort;
+  rules?: string;
+  note?: string;
+  built_at?: string;
+  through?: string;
+  age_days?: number | null;
+  took_seconds?: number;
+  cost_bp?: number;
+  night_cost?: number;
+  summary?: Partial<WholeMarketSummary>;
+  rows: WholeMarketRow[];
+}
+
+export function useWholeMarket(sort: WholeMarketSort, limit = 100, enabled = true) {
+  return useQuery({
+    queryKey: ["whole-market", sort, limit],
+    queryFn: () => apiFetch<WholeMarket>("/whole-market", { sort, limit }),
+    enabled,
+    staleTime: 30 * 60 * 1000,
+    // the first build takes a minute or two: ask again until it is there
+    refetchInterval: (q) => (q.state.data?.retry ? 60 * 1000 : false),
+  });
+}

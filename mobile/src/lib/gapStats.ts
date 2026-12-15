@@ -224,3 +224,101 @@ export function costLine(d: Pick<OvernightPicks, "cost_bp" | "night_cost">): str
     ? `After costs: ${d.cost_bp}bp on each buy and sell, ${d.night_cost.toFixed(2)}% a night`
     : "";
 }
+
+// GET /whole-market (src/scanner/whole_market.py): every liquid US stock's
+// nights from the close to the open, rebuilt about once a week.
+export type WholeMarketSort = "typical" | "t" | "up" | "recent" | "net100" | "avg";
+export type WholeMarketRow = {
+  symbol: string;
+  name: string;
+  adr: boolean;
+  price: number;
+  dollar_volume_m: number;
+  sessions: number;
+  up: number;
+  avg_night: number;
+  typical_night: number;
+  first_half: number;
+  second_half: number;
+  recent_sessions: number;
+  recent_avg_night: number;
+  net100: number;
+  net20: number;
+  t: number | null;
+  avg_up_night: number | null;
+  avg_down_night: number | null;
+  few_nights: boolean;
+  fading: boolean;
+};
+export type WholeMarketSummary = {
+  stocks_listed?: number;
+  liquid?: number;
+  batches_failed?: number;
+  passed?: number;
+  kept?: number;
+  t2?: number;
+  t3?: number;
+  chance_t2?: number;
+  chance_t3?: number;
+  spy?: { avg_night: number; typical_night: number; up: number; net100: number; net20: number };
+};
+export type WholeMarket = {
+  ok: boolean;
+  retry?: boolean;
+  building?: boolean;
+  note?: string;
+  rules?: string;
+  built_at?: string;
+  through?: string;
+  cost_bp?: number;
+  night_cost?: number;
+  summary?: WholeMarketSummary;
+  rows: WholeMarketRow[];
+};
+
+export const MARKET_SORT_LABEL: Record<WholeMarketSort, string> = {
+  typical: "Typical night",
+  t: "Clearest vs SPY",
+  up: "Most up nights",
+  recent: "Last 20 nights",
+  net100: "100 nights",
+  avg: "Biggest avg night",
+};
+
+// "typical +0.50%, avg +0.53% · halves +0.54% / +0.51% · up 65/100"
+export function marketLine(r: WholeMarketRow): string {
+  return (
+    `typical ${signedPct(r.typical_night, 2)}, avg ${signedPct(r.avg_night, 2)} · ` +
+    `halves ${signedPct(r.first_half, 2)} / ${signedPct(r.second_half, 2)} · up ${r.up}/${r.sessions}`
+  );
+}
+
+// "after costs: +58.1% over 100 nights, +3.6% over the last 20 · 2.3 SE vs SPY"
+export function marketReturns(r: WholeMarketRow): string {
+  const t = num(r.t) ? ` · ${r.t.toFixed(1)} SE vs SPY` : "";
+  return `after costs: ${signedPct(r.net100)} over ${r.sessions} nights, ${signedPct(r.net20)} over the last ${r.recent_sessions}${t}`;
+}
+
+// "ADR · few big nights · fading", or ""
+export function marketFlags(r: Pick<WholeMarketRow, "adr" | "few_nights" | "fading">): string {
+  return [r.adr ? "ADR" : "", r.few_nights ? "few big nights" : "", r.fading ? "fading" : ""].filter(Boolean).join(" · ");
+}
+
+// "27 beat SPY by 2+ standard errors where luck alone gives about 44: no more than luck"
+export function chanceLine(s: WholeMarketSummary | undefined): string {
+  if (!s || !num(s.t2) || !num(s.chance_t2)) return "";
+  const verdict = s.t2 <= s.chance_t2 ? "no more than luck, a list to watch" : "more than luck alone";
+  return `${s.t2} beat SPY by 2+ standard errors where luck alone gives about ${s.chance_t2}: ${verdict}`;
+}
+
+// "1,929 stocks scanned, 499 pass · nights through Fri, Dec 12" (and "· 2 batches unread")
+export function marketSummary(d: Pick<WholeMarket, "summary" | "through">): string {
+  const s = d.summary ?? {};
+  const n = (v?: number) => (num(v) ? v.toLocaleString("en-US") : "--");
+  const through = d.through ? new Date(`${d.through}T12:00:00`) : null;
+  const when = through && !Number.isNaN(through.getTime())
+    ? ` · nights through ${through.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`
+    : "";
+  const unread = num(s.batches_failed) && s.batches_failed > 0 ? ` · ${s.batches_failed} batches unread` : "";
+  return `${n(s.liquid)} stocks scanned, ${n(s.passed)} pass${when}${unread}`;
+}
