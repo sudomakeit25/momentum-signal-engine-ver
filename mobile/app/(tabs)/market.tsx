@@ -23,7 +23,17 @@ import {
   SqueezeCandidate,
 } from "../../src/lib/api";
 import { entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
-import { SORT_LABEL, bigDays, bigDetail, nightSizes, signedPct, upNights, type OvernightSort } from "../../src/lib/gapStats";
+import {
+  SORT_LABEL,
+  bigDays,
+  bigDetail,
+  nightSizes,
+  pickLine,
+  recordLine,
+  signedPct,
+  upNights,
+  type OvernightSort,
+} from "../../src/lib/gapStats";
 import { colors, radius, spacing } from "../../src/lib/theme";
 
 export default function MarketScreen() {
@@ -89,6 +99,7 @@ export default function MarketScreen() {
           data={squeeze.data ?? []}
           loading={squeeze.isLoading}
         />
+        <TonightCard />
         <OvernightCard />
         <BigMoversCard />
         <CyclicalsCard
@@ -666,6 +677,62 @@ function IpoCard({
             </View>
           ))}
         </>
+      )}
+    </View>
+  );
+}
+
+// Tonight's overnight picks (GET /overnight-picks, src/scanner/overnight_picks.py),
+// the same list Telegram gets at 15:35 New York time.
+function TonightCard() {
+  const q = useQuery({
+    queryKey: ["overnight-picks"],
+    queryFn: api.overnightPicks,
+    staleTime: 10 * 60_000,
+    refetchInterval: (query) => (query.state.data?.retry ? 60_000 : false),
+  });
+  const d = q.data;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>TONIGHT&apos;S PICKS · BUY CLOSE, SELL OPEN</Text>
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} />
+      ) : !d || !d.ok ? (
+        <Text style={styles.muted}>{d?.note ?? "Could not load tonight's picks."}</Text>
+      ) : (
+        <View style={{ gap: 4 }}>
+          {d.picks.length === 0 ? (
+            <Text style={styles.muted}>No stock clears the bar tonight.</Text>
+          ) : (
+            d.picks.map((p) => (
+              <Link key={p.symbol} href={`/instrument/${p.symbol}`} asChild>
+                <Pressable style={({ pressed }) => [{ paddingVertical: 4 }, pressed && { opacity: 0.6 }]}>
+                  <View style={styles.row}>
+                    <Text style={styles.mono}>{p.symbol}</Text>
+                    <Text style={styles.mono}>${p.last_close.toFixed(2)}</Text>
+                  </View>
+                  <Text style={[styles.muted, { fontSize: 11 }]}>
+                    {pickLine(p)} · last {p.recent_sessions}: {p.recent_up} · avg night {signedPct(p.avg_night, 2)}
+                    {p.earnings_known === false ? " · earnings date unknown" : ""}
+                  </Text>
+                </Pressable>
+              </Link>
+            ))
+          )}
+          {d.left_out.length > 0 ? (
+            <Text style={[styles.muted, { fontSize: 11 }]}>
+              Left out: {d.left_out.map((x) => `${x.symbol} (${x.why})`).join("; ")}
+            </Text>
+          ) : null}
+          {(d.notes ?? []).map((n) => (
+            <Text key={n} style={[styles.muted, { fontSize: 11, color: colors.amber }]}>
+              {n}.
+            </Text>
+          ))}
+          <Text style={[styles.muted, { fontSize: 11, color: colors.textDim }]}>
+            {recordLine(d.record)}. {d.note ?? ""}
+          </Text>
+        </View>
       )}
     </View>
   );

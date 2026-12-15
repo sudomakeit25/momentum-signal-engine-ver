@@ -34,7 +34,10 @@ ET = ZoneInfo("America/New_York")
 _KEY = "mse:scorecard"
 _MAX_RECORDS = 4000
 _KEEP_DAYS = 90
-HORIZONS = ("m15", "h1", "eod", "d1", "d5")
+HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
+# "night": the next session's open against the alert day's close, the move an
+# overnight hold makes (src/scanner/overnight_picks.py). Measured for every
+# alert; the scorecard page shows the first five.
 # The regular close. On early-close days (13:00, e.g. 2026-12-24) the bars from
 # 13:00 to 16:00 are after-hours and still count; there is no holiday calendar
 # here (the intraday loop's own market-hours gate has the same gap).
@@ -182,8 +185,11 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
             idx = idx.tz_convert("UTC")
         days = [ts.date() for ts in idx]
         closes = d["close"].astype(float).tolist()
+        opens = d["open"].astype(float).tolist() if "open" in d.columns else None
         if day in days:
             i = days.index(day)
+            if "night" not in out and opens is not None and i + 1 < len(days) and days[i + 1] <= today:
+                out["night"] = _signed(opens[i + 1], closes[i], direction)
             if day < today and "eod" not in out:
                 out["eod"] = _signed(closes[i], entry, direction)
             for name, n in (("d1", 1), ("d5", 5)):
@@ -406,5 +412,6 @@ def report(days: int = 30, refresh: bool = True) -> dict:
         "summary": summarize(records),
         "by_chop": summarize_by_chop(records),
         "recent": recent,
-        "horizons": {"m15": "15 min", "h1": "1 hour", "eod": "Close", "d1": "+1 day", "d5": "+5 days"},
+        "horizons": {"m15": "15 min", "h1": "1 hour", "eod": "Close", "d1": "+1 day", "d5": "+5 days",
+                     "night": "Next open"},
     }

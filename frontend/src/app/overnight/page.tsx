@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { MoonStar } from "lucide-react";
-import { useOvernightScreen, type OvernightSort } from "@/hooks/use-gap-stats";
+import { useOvernightPicks, useOvernightScreen, type OvernightSort } from "@/hooks/use-gap-stats";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -31,6 +31,65 @@ function tone(v: number): string {
   return v > 0 ? "text-emerald-400" : v < 0 ? "text-red-400" : "text-zinc-400";
 }
 
+function TonightsPicks() {
+  const { data, isLoading } = useOvernightPicks();
+  return (
+    <div className="space-y-2 rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-zinc-200">Tonight&apos;s picks</h2>
+        <span className="text-xs text-zinc-500">sent to Telegram at 15:35 New York time</span>
+      </div>
+      {isLoading ? (
+        <Skeleton className="h-16 w-full" />
+      ) : !data || !data.ok ? (
+        <p className="text-xs text-zinc-500">{data?.note ?? "Could not load tonight's picks."}</p>
+      ) : (
+        <>
+          {data.picks.length === 0 ? (
+            <p className="text-sm text-zinc-400">No stock clears the bar tonight.</p>
+          ) : (
+            <ol className="space-y-1 text-sm">
+              {data.picks.map((p, i) => (
+                <li key={p.symbol} className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="w-5 text-right text-zinc-500">{i + 1}.</span>
+                  <Link href={`/chart/${p.symbol}`} className="font-mono font-bold text-zinc-100 hover:underline">
+                    {p.symbol}
+                  </Link>
+                  <span className="font-mono text-zinc-300">${p.last_close.toFixed(2)}</span>
+                  <span className="text-zinc-300">
+                    up {p.up}/{p.sessions} nights (+{p.edge.toFixed(0)} on SPY)
+                  </span>
+                  <span className={p.beyond_chance ? "text-emerald-400" : "text-zinc-500"}>
+                    {p.beyond_chance ? "beyond chance" : "within chance"}
+                  </span>
+                  <span className="text-zinc-500">
+                    last {p.recent_sessions}: {p.recent_up} · avg night {pct(p.avg_night, 2)}
+                    {p.earnings_known === false ? " · earnings date unknown" : ""}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+          {data.left_out.length > 0 && (
+            <p className="text-xs text-zinc-400">
+              Left out: {data.left_out.map((x) => `${x.symbol} (${x.why})`).join("; ")}
+            </p>
+          )}
+          {(data.notes ?? []).map((n) => (
+            <p key={n} className="text-xs text-amber-400">{n}.</p>
+          ))}
+          <p className="text-xs text-zinc-500">
+            {data.record && data.record.nights > 0 && data.record.avg != null
+              ? `Picks so far: up ${data.record.up} of ${data.record.nights} nights, avg ${pct(data.record.avg, 2)}. `
+              : "No scored picks yet. "}
+            {data.rules} {data.note}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function OvernightPage() {
   const [sessions, setSessions] = useState(100);
   const [sort, setSort] = useState<OvernightSort>("opened_higher");
@@ -44,6 +103,8 @@ export default function OvernightPage() {
         <h1 className="text-lg font-bold">Overnight</h1>
         <span className="text-xs text-zinc-500">stocks that most often go up overnight, close to open</span>
       </div>
+
+      <TonightsPicks />
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-zinc-500">Sessions</span>

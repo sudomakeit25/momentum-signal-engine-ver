@@ -763,6 +763,16 @@ def _intraday_scan_loop():
                         logger.info("Big-open alerts: %s", ", ".join(sent))
             except Exception as e:
                 logger.warning("Big-open alert check failed: %s", e)
+
+            # Tonight's overnight picks to Telegram, once a day 35 minutes before
+            # the close (src/scanner/overnight_picks.py, exchange calendar).
+            try:
+                from src.scanner import overnight_picks
+                overnight_picks.warm()             # the hour before: build the screen in the background
+                if overnight_picks.due():
+                    overnight_picks.maybe_send()
+            except Exception as e:
+                logger.warning("Overnight picks failed: %s", e)
         except Exception as e:
             logger.warning("Intraday loop iteration failed: %s", e)
 
