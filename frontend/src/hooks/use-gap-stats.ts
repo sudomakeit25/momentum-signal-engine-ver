@@ -106,3 +106,44 @@ export function useOvernightScreen(sessions: number, sort: OvernightSort, limit 
     refetchInterval: (q) => (q.state.data?.retry ? 60 * 1000 : false),
   });
 }
+
+// GET /overnight-picks (src/scanner/overnight_picks.py): sent to Telegram at 15:35.
+export interface OvernightPick {
+  symbol: string;
+  up: number;
+  sessions: number;
+  up_pct: number;
+  recent_up: number;
+  recent_sessions: number;
+  edge: number;
+  beyond_chance: boolean;
+  avg_night: number;
+  avg_up_night: number | null;
+  avg_down_night: number | null;
+  last_close: number;
+  earnings_known?: boolean;
+}
+
+export interface OvernightPicks {
+  ok: boolean;
+  retry?: boolean;
+  date?: string;
+  next_session?: string;
+  spy_up_pct?: number | null;
+  spy_sessions?: number | null;
+  picks: OvernightPick[];
+  left_out: { symbol: string; why: string }[];
+  notes?: string[];
+  record?: { nights: number; up: number; avg: number | null };
+  rules?: string;
+  note?: string;
+}
+
+export function useOvernightPicks() {
+  return useQuery({
+    queryKey: ["overnight-picks"],
+    queryFn: () => apiFetch<OvernightPicks>("/overnight-picks"),
+    staleTime: 10 * 60 * 1000,
+    refetchInterval: (q) => (q.state.data?.retry ? 60 * 1000 : false),
+  });
+}

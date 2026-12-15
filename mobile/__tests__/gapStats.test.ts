@@ -1,4 +1,4 @@
-import { bigDays, bigDetail, nightSizes, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
+import { bigDays, bigDetail, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
 
 describe("gapStats helpers", () => {
   it("counts with a share, and nothing to count", () => {
@@ -53,5 +53,20 @@ describe("5% movers rows", () => {
     expect(bigDetail({ biggest_up: 20.3, biggest_down: -17.8, big_swing_days: 19 })).toBe(
       "biggest +20.3% / -17.8% · swung 5%+ on 19");
     expect(bigDetail({ biggest_up: 1, biggest_down: -1, big_swing_days: null })).toBe("biggest +1.0% / -1.0%");
+  });
+});
+
+
+describe("tonight's picks", () => {
+  const p = { symbol: "GE", up: 63, sessions: 100, up_pct: 63, recent_up: 13, recent_sessions: 20, edge: 6.2,
+              beyond_chance: false, avg_night: 0.16, last_close: 338.4 };
+  it("says how far over SPY and whether that is beyond chance", () => {
+    expect(pickLine(p)).toBe("up 63/100 nights (+6 on SPY), within chance");
+    expect(pickLine({ ...p, edge: 11, beyond_chance: true })).toBe("up 63/100 nights (+11 on SPY), beyond chance");
+  });
+  it("gives the record so far, or says there is none", () => {
+    expect(recordLine({ nights: 4, up: 3, avg: 0.21 })).toBe("Picks so far: up 3 of 4 nights, avg +0.21%");
+    expect(recordLine({ nights: 0, up: 0, avg: null })).toBe("No scored picks yet");
+    expect(recordLine(undefined)).toBe("No scored picks yet");
   });
 });

@@ -2961,6 +2961,16 @@ def screener_preset_run(
     return result
 
 
+@router.get("/overnight-picks")
+def overnight_picks_route():
+    """Tonight's overnight picks: stocks up from the close to the open on
+    clearly more of the last 100 nights than SPY, still doing it lately, with
+    what was left out (earnings, ex-dividend) and how earlier picks did
+    (src/scanner/overnight_picks.py). Sent to Telegram once a day at 15:35."""
+    from src.scanner import overnight_picks
+    return overnight_picks.tonight()
+
+
 @router.get("/overnight-screen")
 def overnight_screen_route(
     sessions: int = Query(default=20),

@@ -314,7 +314,7 @@ def _refresh_in_background(today) -> None:
         logger.warning("Overnight screen: background refresh not started: %s", str(e)[:120])
 
 
-def _cached_or_build(today) -> dict:
+def _cached_or_build(today, patient: bool = False) -> dict:
     """Today's rows. A cached build from today is answered at once, and when it
     is older than SCREEN_CACHE_SECONDS it is rebuilt in the background. Only a
     request with nothing from today waits, for one build at a time, through the
@@ -329,13 +329,16 @@ def _cached_or_build(today) -> dict:
         if time.time() - hit[0] >= SCREEN_CACHE_SECONDS:
             _refresh_in_background(today)
         return hit[1]
-    if not _fetch_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not _fetch_lock.acquire(timeout=heavy.WAIT_LIMIT if patient else max(0.0, deadline - time.monotonic())):
         raise heavy.Busy("overnight screen")
     try:
         hit = _screen_cache.get("all")                 # built while we waited?
         if hit and hit[2] == today:
             return hit[1]
-        every = heavy.try_run("overnight screen", max(0.0, deadline - time.monotonic()), _build_all, today)
+        if patient:                                    # a background job: wait its turn behind other scans
+            every = heavy.run("overnight screen", _build_all, today)
+        else:
+            every = heavy.try_run("overnight screen", max(0.0, deadline - time.monotonic()), _build_all, today)
         _screen_cache["all"] = (time.time(), every, today)
         return every
     finally:
@@ -343,7 +346,7 @@ def _cached_or_build(today) -> dict:
 
 
 def overnight_screen(sessions: int = 20, sort: str = "opened_higher", limit: int = 50,
-                     now: datetime | None = None) -> dict:
+                     now: datetime | None = None, patient: bool = False) -> dict:
     """The ranked screen. Never raises. All windows come from one fetch
     (_cached_or_build): requests that arrive while it is being fetched wait for
     it instead of fetching again (the mobile Market tab asks for two windows at
@@ -357,7 +360,7 @@ def overnight_screen(sessions: int = 20, sort: str = "opened_higher", limit: int
         if now is not None:
             every = _build_all(today)
         else:
-            every = _cached_or_build(today)
+            every = _cached_or_build(today, patient=patient)
     except heavy.Busy:
         return {"ok": False, "retry": True, "rows": [],
                 "note": "The server is busy with a scan; try again in a minute"}

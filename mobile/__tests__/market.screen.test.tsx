@@ -93,7 +93,18 @@ const BIG = {
   ],
 };
 
+const PICKS = {
+  ok: true,
+  picks: [{ symbol: "GE", up: 63, sessions: 100, up_pct: 63, recent_up: 13, recent_sessions: 20, edge: 6.2,
+            beyond_chance: false, avg_night: 0.16, last_close: 338.4, earnings_known: false }],
+  left_out: [{ symbol: "KO", why: "goes ex-dividend $0.53 at the next open" }],
+  notes: ["Earnings dates could not be checked"],
+  record: { nights: 4, up: 3, avg: 0.21 },
+  note: "Buy near the close, sell at the open.",
+};
+
 function routeFetch(url: string) {
+  if (url.includes("/overnight-picks")) return PICKS;
   if (url.includes("/overnight-screen") && url.includes("sort=big_")) return BIG;
   if (url.includes("/overnight-screen")) return OVERNIGHT;
   if (url.includes("/breadth")) return BREADTH;
@@ -133,6 +144,17 @@ describe("MarketScreen", () => {
     expect(await findByText("85")).toBeTruthy(); // rounded squeeze score
   });
 
+  it("renders tonight's picks", async () => {
+    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/TONIGHT'S PICKS/)).toBeTruthy();
+    expect(await findByText("$338.40")).toBeTruthy();
+    expect(getByText(/up 63\/100 nights \(\+6 on SPY\), within chance · last 20: 13 · avg night \+0\.16%/)).toBeTruthy();
+    expect(getByText(/Left out: KO \(goes ex-dividend \$0\.53 at the next open\)/)).toBeTruthy();
+    expect(getByText(/Picks so far: up 3 of 4 nights, avg \+0\.21%/)).toBeTruthy();
+    expect(getByText(/earnings date unknown/)).toBeTruthy();
+    expect(getByText("Earnings dates could not be checked.")).toBeTruthy();
+  });
+
   it("renders the 5% movers card", async () => {
     const { findByText, getByText } = renderWithProviders(<MarketScreen />);
     expect(await findByText("5% MOVERS · LAST MONTH")).toBeTruthy();
@@ -142,9 +164,9 @@ describe("MarketScreen", () => {
   });
 
   it("renders the overnight card and switches its ranking", async () => {
-    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    const { findByText, getByText, findAllByText } = renderWithProviders(<MarketScreen />);
     expect(await findByText(/UP OVERNIGHT · LAST 100 NIGHTS/)).toBeTruthy();
-    expect(await findByText("GE")).toBeTruthy();
+    expect(await findAllByText("GE")).toHaveLength(2); // tonight's picks and the ranking
     expect(getByText("up 63% (63/100)")).toBeTruthy();
     expect(getByText(/avg up night \+0\.78%, avg down night -0\.87% · overnight \+18\.6% vs day -14\.3% · up\s+then down 30x/)).toBeTruthy();
     expect(getByText("Yardstick: SPY went up 56% (56/100) of nights.")).toBeTruthy();

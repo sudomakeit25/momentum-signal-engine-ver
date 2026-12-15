@@ -150,7 +150,8 @@ class TestEvaluate:
         d = daily([(days[0], 102.0), (days[1], 99.0), (days[2], 99.5), (days[3], 100.0),
                    (days[4], 104.0), (days[5], 106.0), (days[6], 107.0)])
         out = sc.evaluate(record(), five_min(MON, closes), d, LATER)
-        assert out == {"m15": 1.0, "h1": 3.0, "eod": 2.0, "d1": -1.0, "d5": 6.0}
+        # night: the next open (99, these bars open at their close) against the day's close (102)
+        assert out == {"m15": 1.0, "h1": 3.0, "eod": 2.0, "d1": -1.0, "d5": 6.0, "night": -2.94}
 
     def test_short_alerts_are_signed_so_a_fall_is_positive(self):
         closes = [100.0] * 9 + [98.0] + [98.0] * 14
@@ -251,7 +252,7 @@ class TestRefresh:
         now = datetime(2026, 11, 20, 12, 0, tzinfo=ET)
         assert sc.refresh_outcomes(now=now) == 1
         r = sc._load()[0]
-        assert r["outcome"] == {"eod": 0.0, "d1": 1.0, "d5": 5.0} and r["final"] is True
+        assert r["outcome"] == {"eod": 0.0, "d1": 1.0, "d5": 5.0, "night": 1.0} and r["final"] is True
         assert sc.refresh_outcomes(now=now) == 0          # nothing pending any more
 
     def test_recent_alerts_fetch_intraday_bars_and_old_ones_do_not(self, monkeypatch):
@@ -380,3 +381,26 @@ class TestSummary:
         c = TestClient(app)
         assert set(c.get("/scorecard").json()) >= {"summary", "recent", "total_alerts"}
         assert c.get("/scorecard?days=0").status_code == 422
+
+
+
+class TestNight:
+    """The next session's open against the alert day's close."""
+
+    def test_measured_once_the_next_session_has_opened(self):
+        days = weekdays(MON, 2)
+        d = daily([(days[0], 100.0), (days[1], 103.0)])
+        d.iloc[1, d.columns.get_loc("open")] = 101.0
+        assert "night" not in sc.evaluate(record(), None, d.iloc[:1], today=days[0])
+        assert sc.evaluate(record(), None, d, today=days[1])["night"] == 1.0
+        assert sc.evaluate(record(direction="down"), None, d, today=days[1])["night"] == -1.0
+
+    def test_not_measured_without_opens(self):
+        days = weekdays(MON, 2)
+        d = daily([(days[0], 100.0), (days[1], 103.0)]).drop(columns=["open"])
+        assert "night" not in sc.evaluate(record(), None, d, today=days[1])
+
+    def test_summary_reports_it(self):
+        recs = [{"kind": "overnight_pick", "direction": "up", "outcome": {"night": v}} for v in (0.5, -0.2, 0.3)]
+        row = sc.summarize(recs)[0]
+        assert row["night"] == {"n": 3, "win_pct": 67.0, "avg_pct": 0.2}

@@ -124,3 +124,38 @@ export function upNights(r: Pick<OvernightRow, "opened_higher" | "opened_higher_
 export function nightSizes(r: Pick<OvernightRow, "avg_up_night" | "avg_down_night">): string {
   return `avg up night ${signedPct(r.avg_up_night ?? null, 2)}, avg down night ${signedPct(r.avg_down_night ?? null, 2)}`;
 }
+
+// GET /overnight-picks (src/scanner/overnight_picks.py): sent to Telegram at 15:35.
+export type OvernightPick = {
+  symbol: string;
+  up: number;
+  sessions: number;
+  up_pct: number;
+  recent_up: number;
+  recent_sessions: number;
+  edge: number;
+  beyond_chance: boolean;
+  avg_night: number;
+  last_close: number;
+  earnings_known?: boolean;
+};
+export type OvernightPicks = {
+  ok: boolean;
+  retry?: boolean;
+  picks: OvernightPick[];
+  left_out: { symbol: string; why: string }[];
+  notes?: string[];
+  record?: { nights: number; up: number; avg: number | null };
+  note?: string;
+};
+
+// "up 63/100 nights (+6 on SPY), within chance"
+export function pickLine(p: OvernightPick): string {
+  return `up ${p.up}/${p.sessions} nights (+${Math.round(p.edge)} on SPY), ${p.beyond_chance ? "beyond" : "within"} chance`;
+}
+
+export function recordLine(r: OvernightPicks["record"]): string {
+  return r && r.nights > 0 && r.avg != null
+    ? `Picks so far: up ${r.up} of ${r.nights} nights, avg ${signedPct(r.avg, 2)}`
+    : "No scored picks yet";
+}

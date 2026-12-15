@@ -521,6 +521,21 @@ def dispatch_map_alert(kind: str, telegram_body: str, sms_bodies: list[str]) -> 
     return results
 
 
+def dispatch_overnight_picks(body: str) -> bool:
+    """Send tonight's overnight picks (src/scanner/overnight_picks.py) to
+    Telegram. Follows the Notifications page's auto-alert switch; repeats of
+    the same text within 30 minutes are dropped. Never raises."""
+    try:
+        config = load_config()
+        if not config.auto_alerts_enabled:
+            logger.info("Auto alerts are off; overnight picks not sent")
+            return False
+        return _send_telegram("overnight_picks", body)
+    except Exception as e:
+        logger.warning("Overnight picks alert failed: %s", type(e).__name__)
+        return False
+
+
 def dispatch_intraday_watches(watches: list) -> dict:
     """Route forming-setup watches (box forming, VWAP tag) to SMS + push.
 
