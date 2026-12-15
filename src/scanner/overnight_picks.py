@@ -12,13 +12,33 @@ stock is picked when, over completed sessions:
 - it trades at MIN_PRICE or more.
 Ranked by how far its 100-night rate is above SPY's, at most MAX_PICKS.
 
-Left out, and named in the message: stocks reporting earnings on any day
-from today to the next session's open (on a Friday that includes Monday
-morning; the gap is about the report, not the habit) and stocks going
-ex-dividend at the next session (the open drops by the dividend); ones whose
-earnings date is unknown, or could not be checked, are flagged. Over 100
-nights about 10 points either way is within chance, so each pick says
-whether its edge is beyond that.
+A second list, "biggest average nights", catches stocks whose edge is the
+size of their overnight moves rather than how often they rise (NET to
+2026-12-14: up on only 53 of 100 nights, fewer than SPY, but +2.25% on an
+average up night against -1.63% down, +46% overnight against -18.6% in the
+day): average close-to-open move over the last 100 nights above SPY's, still
+positive over the last 20, MIN_PRICE or more, not already shown on (or left
+out of) the first list, so a first-list candidate past its cap can still make
+it; ranked by that average, at most BIG_MAX. Bigger moves both ways,
+so riskier. Each also shows its typical night (the average without the
+biggest and smallest 5% of nights) and is flagged when that is under half its
+average: then a few big nights, often earnings reactions the picks would skip,
+make most of it (NET: +0.43% average, +0.13% typical). It is "beyond chance"
+when, night by night against SPY on the same nights, its average beats SPY's
+by BIG_T standard errors. Scored as kind "overnight_pick_big", apart from the
+first list.
+
+Left out of either list: stocks reporting earnings on any day from today to
+the next session's open (on a Friday that includes Monday morning; the gap is
+about the report, not the habit) and stocks going ex-dividend at the next
+session (the open drops by the dividend). Candidates are checked in batches
+of the list's size plus HEAD_SPARE (under the FMP fallback's 30 a call) until
+the list is full; only exclusions that would have made a list are named, with
+the list. Ones whose earnings date is unknown, or could not be checked, are
+flagged. Over 100
+nights a stock needs about 15 points over SPY to be "beyond chance": three
+standard errors rather than two, because about 190 stocks are compared and
+at two a handful would clear the bar by luck alone.
 
 Timing follows the exchange calendar (Alpaca's, cached for the day): nothing
 on holidays, and on an early close (13:00 on 2026-12-24) everything moves up
@@ -47,6 +67,11 @@ MIN_EDGE = 4.0                 # points above SPY's 100-night up rate
 RECENT_MIN_PCT = 50.0          # up on at least half of the last 20 nights
 MIN_PRICE = 5.0
 MAX_PICKS = 10
+BIG_KIND = "overnight_pick_big"
+BIG_MAX = 5
+BIG_T = 3.0                    # standard errors above SPY (paired by night) to count as beyond chance
+HEAD_SPARE = 7                 # candidates checked past each list's size, in case some report earnings
+CHANCE_SE = 3.0                # the same bar for the first list: about 190 stocks are compared
 WARM_BEFORE = timedelta(minutes=60)    # start building the screen this long before the close
 SEND_BEFORE = timedelta(minutes=35)    # send from this long before the close ...
 SEND_STOP_BEFORE = timedelta(minutes=5)  # ... until this long before it
@@ -67,8 +92,9 @@ def _et():
 
 
 def chance_band(n: int) -> float:
-    """About two standard errors of a share near one half over n nights."""
-    return 100 / math.sqrt(max(1, n))
+    """CHANCE_SE standard errors of a share near one half over n nights, in
+    points: 15 over 100 nights."""
+    return CHANCE_SE * 50 / math.sqrt(max(1, n))
 
 
 def select(rows100: list[dict], rows20: list[dict], spy100: dict | None) -> tuple[list[dict], float | None]:
@@ -98,6 +124,38 @@ def select(rows100: list[dict], rows20: list[dict], spy100: dict | None) -> tupl
             })
     out.sort(key=lambda p: (p["edge"], p["avg_night"]), reverse=True)
     return out, spy
+
+
+def select_big(rows100: list[dict], rows20: list[dict], spy100: dict | None, skip: set[str]) -> list[dict]:
+    """The biggest-average-night candidates, best first. Pure."""
+    if not spy100:
+        return []
+    spy_avg = float(spy100["overnight_avg"])
+    recent = {r["symbol"]: r for r in rows20}
+    out = []
+    for r in rows100:
+        sym = r["symbol"]
+        if sym == spy100["symbol"] or sym in skip:
+            continue
+        r20 = recent.get(sym)
+        avg = float(r["overnight_avg"])
+        if not (avg > spy_avg and r20 is not None and float(r20["overnight_avg"]) > 0
+                and float(r["last_close"]) >= MIN_PRICE):
+            continue
+        t = r.get("paired_t")
+        typical = r.get("overnight_trimmed")
+        out.append({
+            "symbol": sym, "avg_night": avg, "spy_avg_night": spy_avg, "edge": round(avg - spy_avg, 2),
+            "t": t, "beyond_chance": t is not None and round(t, 2) >= BIG_T,
+            "typical_night": typical,
+            "few_nights": typical is not None and avg > 0 and typical < avg / 2,
+            "recent_avg_night": r20["overnight_avg"], "recent_sessions": r20["sessions"],
+            "up": r["opened_higher"], "sessions": r["sessions"],
+            "avg_up_night": r.get("avg_up_night"), "avg_down_night": r.get("avg_down_night"),
+            "last_close": r["last_close"],
+        })
+    out.sort(key=lambda p: (p["avg_night"], p["t"] if p["t"] is not None else -99), reverse=True)
+    return out
 
 
 def _calendar(start: date, end: date) -> list[tuple[date, dtime]]:
@@ -192,41 +250,78 @@ def tonight(now: datetime | None = None, use_cache: bool = True, patient: bool =
             if _cache["out"] is not None and _cache["day"] == today and time.time() - _cache["at"] < CACHE_SECONDS:
                 return _cache["out"]
     from src.scanner import gap_stats
-    s100 = gap_stats.overnight_screen(sessions=100, sort="opened_higher", limit=200, now=now, patient=patient)
-    s20 = (gap_stats.overnight_screen(sessions=20, sort="opened_higher", limit=200, now=now, patient=patient)
+    # every row (limit None), so the big list can reach stocks with a low up rate
+    s100 = gap_stats.overnight_screen(sessions=100, sort="opened_higher", limit=None, now=now, patient=patient)
+    s20 = (gap_stats.overnight_screen(sessions=20, sort="opened_higher", limit=None, now=now, patient=patient)
            if s100.get("ok") else s100)
     if not s100.get("ok") or not s20.get("ok"):
         return {"ok": False, "retry": True, "date": str(today), "picks": [], "left_out": [],
                 "note": s100.get("note") or s20.get("note") or "The overnight screen is not available right now"}
     candidates, spy = select(s100["rows"], s20["rows"], s100.get("baseline"))
-    syms = [c["symbol"] for c in candidates]
-    notes = []
+    notes: list[str] = []
     next_day = session_info(today)["next_session"]
-    earnings, known = set(), set()
-    try:
-        earnings, known = _reporting_through(syms, today, next_day) if syms else (set(), set())
-    except Exception as e:
-        notes.append("Earnings dates could not be checked")         # every pick then shows "earnings date unknown"
-        logger.warning("Overnight picks: earnings check failed: %s", str(e)[:120])
-    ex_div: dict[str, float] = {}
-    try:
-        ex_div = _ex_dividend(syms, next_day) if syms else {}
-    except Exception as e:
-        notes.append("Ex-dividend dates could not be checked")
-        logger.warning("Overnight picks: dividend check failed: %s", str(e)[:120])
-    picks, left_out = [], []
-    for c in candidates:
-        if c["symbol"] in earnings:
-            left_out.append({"symbol": c["symbol"], "why": "reports earnings before the next open"})
-        elif c["symbol"] in ex_div:
-            left_out.append({"symbol": c["symbol"], "why": f"goes ex-dividend ${ex_div[c['symbol']]:.2f} at the next open"})
-        elif len(picks) < MAX_PICKS:
-            picks.append({**c, "earnings_known": c["symbol"] in known})
+    left_out: list[dict] = []
+
+    def checked(syms: list[str]) -> tuple[set[str], set[str], dict[str, float]]:
+        """(reporting before the next open, earnings status known, ex-dividend
+        at the next open) for these symbols; a failed check adds one note."""
+        earnings, known, ex_div = set(), set(), {}
+        if not syms:
+            return earnings, known, ex_div
+        try:
+            earnings, known = _reporting_through(syms, today, next_day)
+        except Exception as e:
+            if "Earnings dates could not be checked" not in notes:     # every pick then shows "earnings date unknown"
+                notes.append("Earnings dates could not be checked")
+            logger.warning("Overnight picks: earnings check failed: %s", str(e)[:120])
+        try:
+            ex_div = _ex_dividend(syms, next_day)
+        except Exception as e:
+            if "Ex-dividend dates could not be checked" not in notes:
+                notes.append("Ex-dividend dates could not be checked")
+            logger.warning("Overnight picks: dividend check failed: %s", str(e)[:120])
+        return earnings, known, ex_div
+
+    def keep(cands: list[dict], limit: int, which: str) -> list[dict]:
+        """Up to `limit` candidates in order, skipping earnings and ex-dividend
+        ones. Checked a batch of `limit + HEAD_SPARE` at a time (the FMP
+        fallback looks up 30 symbols a call) until the list is full or the
+        candidates run out; only exclusions that would have made the list are
+        named as left out, with the list."""
+        kept: list[dict] = []
+        step = limit + HEAD_SPARE
+        for start in range(0, len(cands), step):
+            batch = cands[start:start + step]
+            earnings, known, ex_div = checked([c["symbol"] for c in batch])
+            for c in batch:
+                if len(kept) >= limit:
+                    return kept
+                if c["symbol"] in earnings:
+                    left_out.append({"symbol": c["symbol"], "why": "reports earnings before the next open", "list": which})
+                elif c["symbol"] in ex_div:
+                    left_out.append({"symbol": c["symbol"], "list": which,
+                                     "why": f"goes ex-dividend ${ex_div[c['symbol']]:.2f} at the next open"})
+                else:
+                    kept.append({**c, "earnings_known": c["symbol"] in known})
+            if len(kept) >= limit:
+                break
+        return kept
+
+    picks = keep(candidates, MAX_PICKS, "picks")
+    # the second list skips only what the first one shows or left out, so a
+    # first-list candidate past its cap can still make the second list
+    shown = {p["symbol"] for p in picks} | {x["symbol"] for x in left_out}
+    big = keep(select_big(s100["rows"], s20["rows"], s100.get("baseline"), skip=shown), BIG_MAX, "big")
     out = {
         "ok": True, "date": str(today), "next_session": str(next_day), "spy_up_pct": spy,
         "spy_sessions": (s100.get("baseline") or {}).get("sessions"),
         "picks": picks, "left_out": left_out, "notes": notes,
         "record": record(),
+        "big": big, "spy_avg_night": (s100.get("baseline") or {}).get("overnight_avg"),
+        "spy_typical_night": (s100.get("baseline") or {}).get("overnight_trimmed"),
+        "record_big": record(BIG_KIND),
+        "rules_big": ("Biggest average nights: average close-to-open move over the last 100 nights above SPY's, "
+                      f"still positive over the last 20, ${MIN_PRICE:g} or more; bigger moves both ways."),
         "rules": (f"Up overnight on at least {MIN_EDGE:g} points more of the last 100 nights than SPY, "
                   f"on at least {RECENT_MIN_PCT:g}% of the last 20, a positive average night, ${MIN_PRICE:g} or more; "
                   "no earnings before the next open, not ex-dividend at the next open."),
@@ -238,17 +333,22 @@ def tonight(now: datetime | None = None, use_cache: bool = True, patient: bool =
     return out
 
 
-def record() -> dict:
-    """How earlier picks did overnight: {"nights", "up", "avg"} from the
-    scorecard's "night" results."""
+def record(kind: str = KIND) -> dict:
+    """How earlier picks of one list did overnight: {"nights", "up", "avg"}
+    from the scorecard's "night" results."""
     try:
         from src.scanner import scorecard
         vals = [r["outcome"]["night"] for r in scorecard._load()
-                if r.get("kind") == KIND and "night" in (r.get("outcome") or {})]
+                if r.get("kind") == kind and "night" in (r.get("outcome") or {})]
     except Exception:
         return {"nights": 0, "up": 0, "avg": None}
     return {"nights": len(vals), "up": sum(v > 0 for v in vals),
             "avg": round(sum(vals) / len(vals), 2) if vals else None}
+
+
+def _pct(v) -> str:
+    """"+1.23%", or "--" when there is no number (a stock with no down nights)."""
+    return f"{v:+.2f}%" if isinstance(v, (int, float)) else "--"
 
 
 def message(t: dict, now_et: datetime) -> str:
@@ -265,13 +365,30 @@ def message(t: dict, now_et: datetime) -> str:
         earn = "" if p.get("earnings_known", True) else " (earnings date unknown)"
         lines.append(f"{i}. {p['symbol']} ${p['last_close']:.2f}: up {p['up']}/{p['sessions']} (+{p['edge']:.0f} on SPY){flag}, "
                      f"last {p['recent_sessions']}: {p['recent_up']}, avg night {p['avg_night']:+.2f}%{earn}")
-    if t["left_out"]:
-        lines.append("Left out: " + "; ".join(f"{x['symbol']} ({x['why']})" for x in t["left_out"]))
-    for note in t.get("notes", []):
-        lines.append(note + ".")
     rec = t.get("record") or {}
     if rec.get("nights"):
         lines.append(f"Picks so far: up {rec['up']} of {rec['nights']} nights, avg {rec['avg']:+.2f}%.")
+    if t.get("big"):
+        spy_avg, spy_typ = t.get("spy_avg_night"), t.get("spy_typical_night")
+        lines.append("Biggest average nights, bigger moves both ways"
+                     + (f" (SPY avg {spy_avg:+.2f}%, typical {_pct(spy_typ)}):" if spy_avg is not None else ":"))
+        for i, p in enumerate(t["big"], 1):
+            flag = "" if p["beyond_chance"] else " (within chance)"
+            few = " (mostly a few big nights)" if p.get("few_nights") else ""
+            earn = "" if p.get("earnings_known", True) else " (earnings date unknown)"
+            lines.append(f"{i}. {p['symbol']} ${p['last_close']:.2f}: avg night {p['avg_night']:+.2f}%, "
+                         f"typical {_pct(p.get('typical_night'))}{few}{flag}, up {p['up']}/{p['sessions']}, "
+                         f"up nights {_pct(p.get('avg_up_night'))} / down {_pct(p.get('avg_down_night'))}, "
+                         f"last {p['recent_sessions']} avg {p['recent_avg_night']:+.2f}%{earn}")
+        rec_big = t.get("record_big") or {}
+        if rec_big.get("nights"):
+            lines.append(f"These picks so far: up {rec_big['up']} of {rec_big['nights']} nights, avg {rec_big['avg']:+.2f}%.")
+    for label, xs in (("Left out", [x for x in t["left_out"] if x.get("list", "picks") == "picks"]),
+                      ("Left out of the biggest average nights", [x for x in t["left_out"] if x.get("list") == "big"])):
+        if xs:
+            lines.append(f"{label}: " + "; ".join(f"{x['symbol']} ({x['why']})" for x in xs))
+    for note in t.get("notes", []):
+        lines.append(note + ".")
     lines.append(t["note"])
     return "\n".join(lines)
 
@@ -363,7 +480,8 @@ def maybe_send(now: datetime | None = None) -> bool:
     try:
         from src.data import live_price
         from src.scanner import scorecard
-        syms = [p["symbol"] for p in t["picks"]]
+        chosen = [(p, KIND) for p in t["picks"]] + [(p, BIG_KIND) for p in t.get("big", [])]
+        syms = [p["symbol"] for p, _ in chosen]
         live = live_price.last_trades(syms)
         missing = [s for s in syms if s not in live]
         try:
@@ -372,11 +490,13 @@ def maybe_send(now: datetime | None = None) -> bool:
             today_close = {}
             logger.warning("Overnight picks: today's prices unavailable: %s", str(e)[:120])
         # live, else today's bar so far, else the last completed close
-        scorecard.log_alerts([{"symbol": p["symbol"], "kind": KIND, "direction": "up",
+        scorecard.log_alerts([{"symbol": p["symbol"], "kind": kind, "direction": "up",
                                "price": live.get(p["symbol"]) or today_close.get(p["symbol"]) or p["last_close"]}
-                              for p in t["picks"]])
+                              for p, kind in chosen])
     except Exception as e:
         logger.warning("Overnight picks: not logged to the scorecard: %s", str(e)[:120])
-    logger.info("Overnight picks %s: %s", "sent" if sent else "not sent (alerts off or Telegram unavailable)",
-                ", ".join(p["symbol"] for p in t["picks"]) or "none")
+    logger.info("Overnight picks %s: %s; biggest average nights: %s",
+                "sent" if sent else "not sent (alerts off or Telegram unavailable)",
+                ", ".join(p["symbol"] for p in t["picks"]) or "none",
+                ", ".join(p["symbol"] for p in t.get("big", [])) or "none")
     return sent

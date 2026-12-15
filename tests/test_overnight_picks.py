@@ -32,10 +32,11 @@ def calendar(monkeypatch):
     monkeypatch.setattr(op, "_sessions", {})
 
 
-def row(sym, up_pct, sessions=100, avg=0.2, close=50.0, up=None):
+def row(sym, up_pct, sessions=100, avg=0.2, close=50.0, up=None, sd=1.0, typical=None, t=None):
     return {"symbol": sym, "sessions": sessions, "opened_higher": up if up is not None else round(up_pct * sessions / 100),
             "opened_higher_pct": up_pct, "overnight_avg": avg, "avg_up_night": 0.7, "avg_down_night": -0.6,
-            "last_close": close}
+            "last_close": close, "overnight_sd": sd, "overnight_trimmed": avg if typical is None else typical,
+            "paired_t": t}
 
 
 SPY = row("SPY", 56.0)
@@ -59,10 +60,11 @@ def test_edge_and_recent_boundaries():
     assert [p["symbol"] for p in picks] == ["A"]
 
 
-def test_beyond_chance_is_ten_points_over_100_nights():
-    picks, _ = op.select([SPY, row("A", 66.0), row("B", 65.9)], [row("A", 60, 20), row("B", 60, 20)], SPY)
+def test_beyond_chance_is_fifteen_points_over_100_nights():
+    """Three standard errors, not two: about 190 stocks are compared."""
+    picks, _ = op.select([SPY, row("A", 71.0), row("B", 70.9)], [row("A", 60, 20), row("B", 60, 20)], SPY)
     assert {p["symbol"]: p["beyond_chance"] for p in picks} == {"A": True, "B": False}
-    assert op.chance_band(100) == 10 and op.chance_band(20) == pytest.approx(22.36, abs=0.01)
+    assert op.chance_band(100) == 15 and op.chance_band(20) == pytest.approx(33.54, abs=0.01)
 
 
 def test_ranked_by_edge_then_average_night():
@@ -109,10 +111,12 @@ def screen(monkeypatch):
         if not st["ok"]:
             return {"ok": False, "retry": True, "rows": [], "note": "The server is busy with a scan; try again in a minute"}
         rows = st["rows100"] if sessions == 100 else st["rows20"]
-        return {"ok": True, "rows": rows, "baseline": SPY if sessions == 100 else row("SPY", 55, 20)}
+        spy = next((r for r in st["rows100"] if r["symbol"] == "SPY"), SPY)       # the test's own yardstick
+        return {"ok": True, "rows": rows, "baseline": spy if sessions == 100 else row("SPY", 55, 20)}
 
     def reporting_through(syms, today, last):
         st["earnings_through"] = (today, last)
+        st.setdefault("calls", []).append(list(syms))
         if "earnings" in st["fail"]:
             raise ConnectionError("nasdaq down")
         return {s for s in syms if s in st["earnings"]}, (set(syms) if st["known"] is None else st["known"])
@@ -126,7 +130,8 @@ def screen(monkeypatch):
     monkeypatch.setattr(gap_stats, "overnight_screen", overnight_screen)
     monkeypatch.setattr(op, "_reporting_through", reporting_through)
     monkeypatch.setattr(op, "_ex_dividend", ex_dividend)
-    monkeypatch.setattr(op, "record", lambda: {"nights": 4, "up": 3, "avg": 0.21})
+    monkeypatch.setattr(op, "record", lambda kind=op.KIND: {"nights": 4, "up": 3, "avg": 0.21} if kind == op.KIND
+                        else {"nights": 2, "up": 1, "avg": 0.4})
     monkeypatch.setattr(op, "_cache", {"at": 0.0, "day": None, "out": None})
     return st
 
@@ -137,8 +142,8 @@ def test_tonight_keeps_ten_and_leaves_out_earnings_and_dividends(screen):
     t = op.tonight(now=MON_1540)
     assert t["ok"] and t["date"] == "2026-12-14" and t["next_session"] == "2026-12-15"
     assert [p["symbol"] for p in t["picks"]] == [f"S{i:02d}" for i in range(2, 12)]
-    assert t["left_out"] == [{"symbol": "S00", "why": "reports earnings before the next open"},
-                             {"symbol": "S01", "why": "goes ex-dividend $0.53 at the next open"}]
+    assert t["left_out"] == [{"symbol": "S00", "why": "reports earnings before the next open", "list": "picks"},
+                             {"symbol": "S01", "why": "goes ex-dividend $0.53 at the next open", "list": "picks"}]
     assert screen["exdiv_on"] == date(2026, 12, 15)
     assert screen["earnings_through"] == (date(2026, 12, 14), date(2026, 12, 15))
 
@@ -186,10 +191,11 @@ def test_message(screen):
     lines = m.splitlines()
     assert lines[0] == "MSE Tonight's overnight picks (Mon Dec 14)"
     assert lines[1] == "Up most nights from close to open, last 100 nights (SPY up 56%):"
-    assert lines[2] == "1. S01 $50.00: up 70/100 (+14 on SPY), last 20: 12, avg night +0.20%"
+    assert lines[2] == "1. S01 $50.00: up 70/100 (+14 on SPY) (within chance), last 20: 12, avg night +0.20%"
     assert "(earnings date unknown)" in lines[4] and lines[4].startswith("3. S03")
     assert "Left out: S00 (reports earnings before the next open)" in m
-    assert "Picks so far: up 3 of 4 nights, avg +0.21%." in m
+    # the record sits under its own list, before what was left out
+    assert m.index("Picks so far: up 3 of 4 nights, avg +0.21%.") < m.index("Left out:")
     assert lines[-1] == "Buy near the close, sell at the open. Past frequencies, not a forecast."
 
 
@@ -434,3 +440,242 @@ def test_a_calendar_failure_is_remembered_for_a_few_minutes(monkeypatch):
     clock[0] += op.CALENDAR_RETRY_SECONDS + 1
     monkeypatch.setattr(op, "_calendar", fake_calendar)
     assert op.session_info(date(2026, 12, 14))["source"] == "calendar"
+
+
+
+# --- biggest average nights ----------------------------------------------------------------
+
+SPY_AVG = row("SPY", 56.0, avg=0.07, typical=0.05)
+
+
+def test_biggest_average_nights_catch_net():
+    """NET to 2026-12-14: up on only 53 of 100 nights, but an average night of
+    +0.43% against SPY's +0.07%, still +1.05% over the last 20; its typical
+    night, without the biggest and smallest 5%, is only +0.13%."""
+    rows100 = [SPY_AVG, row("NET", 53, avg=0.43, typical=0.13, t=1.4, close=309.43), row("GE", 63, avg=0.16),
+               row("FLAT", 60, avg=0.07), row("FADING", 55, avg=0.5), row("CHEAP", 50, avg=0.9, close=4.0),
+               row("LOUD", 52, avg=0.9, typical=0.6, t=3.2)]
+    rows20 = [row("NET", 55, 20, avg=1.05), row("GE", 65, 20, avg=0.1), row("FLAT", 60, 20, avg=0.2),
+              row("FADING", 50, 20, avg=-0.1), row("CHEAP", 50, 20, avg=0.3), row("LOUD", 50, 20, avg=0.4)]
+    big = op.select_big(rows100, rows20, SPY_AVG, skip={"GE"})
+    assert [b["symbol"] for b in big] == ["LOUD", "NET"]
+    # FLAT: not above SPY; FADING: negative over the last 20; CHEAP: under $5; GE: already on the first list
+    net, loud = big[1], big[0]
+    assert net["edge"] == 0.36 and net["typical_night"] == 0.13 and net["few_nights"] is True
+    assert net["t"] == 1.4 and net["beyond_chance"] is False
+    assert loud["few_nights"] is False and loud["beyond_chance"] is True
+    assert op.select_big(rows100, rows20, None, set()) == []
+
+
+def test_big_beyond_chance_boundary_and_few_nights_boundary():
+    """Three standard errors against SPY, night by night; a typical night of
+    exactly half the average is not flagged."""
+    rows100 = [SPY_AVG, row("A", 50, avg=0.4, t=3.0, typical=0.2), row("B", 50, avg=0.39, t=2.99, typical=0.194),
+               row("C", 50, avg=0.38, t=None)]
+    rows20 = [row(s, 50, 20, avg=0.1) for s in "ABC"]
+    got = {b["symbol"]: (b["beyond_chance"], b["few_nights"]) for b in op.select_big(rows100, rows20, SPY_AVG, set())}
+    assert got == {"A": (True, False), "B": (False, True), "C": (False, False)}       # C: no paired test possible
+
+
+def test_big_ties_are_broken_by_the_evidence():
+    rows100 = [SPY_AVG, row("A", 50, avg=0.34, t=0.8), row("B", 50, avg=0.34, t=1.6)]
+    rows20 = [row(s, 50, 20, avg=0.1) for s in "AB"]
+    assert [b["symbol"] for b in op.select_big(rows100, rows20, SPY_AVG, set())] == ["B", "A"]
+
+
+def test_tonight_has_both_lists_and_checks_both(screen):
+    screen["rows100"] = [SPY_AVG, row("GE", 63, avg=0.16), row("NET", 53, avg=0.43, sd=3.0),
+                         row("BE", 51, avg=0.9, sd=4.0), row("XOM", 52, avg=0.3)]
+    screen["rows20"] = [row("GE", 65, 20, avg=0.1), row("NET", 55, 20, avg=1.05), row("BE", 50, 20, avg=0.3),
+                        row("XOM", 50, 20, avg=0.2)]
+    screen["earnings"] = {"BE"}
+    screen["exdiv"] = {"XOM": 0.99}
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["picks"]] == ["GE"]
+    assert [p["symbol"] for p in t["big"]] == ["NET"]
+    assert {x["symbol"] for x in t["left_out"]} == {"BE", "XOM"}
+    assert t["spy_avg_night"] == 0.07 and t["record_big"] == {"nights": 2, "up": 1, "avg": 0.4}
+
+
+def test_at_most_five_biggest(screen):
+    screen["rows100"] = [SPY_AVG] + [row(f"B{i}", 50, avg=0.9 - i * 0.05) for i in range(8)]
+    screen["rows20"] = [row(f"B{i}", 50, 20, avg=0.1) for i in range(8)]
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["big"]] == [f"B{i}" for i in range(5)] and t["picks"] == []
+
+
+def test_message_has_the_second_list(screen):
+    screen["rows100"] = [SPY_AVG, row("GE", 63, avg=0.16),
+                         row("NET", 53, avg=0.43, typical=0.13, t=1.4, close=309.43)]
+    screen["rows20"] = [row("GE", 65, 20, avg=0.1), row("NET", 55, 20, avg=1.05)]
+    t = op.tonight(now=MON_1540)
+    m = op.message(t, MON_1540)
+    assert "Biggest average nights, bigger moves both ways (SPY avg +0.07%, typical +0.05%):" in m
+    assert ("1. NET $309.43: avg night +0.43%, typical +0.13% (mostly a few big nights) (within chance), "
+            "up 53/100, up nights +0.70% / down -0.60%, last 20 avg +1.05%") in m
+    assert "These picks so far: up 1 of 2 nights, avg +0.40%." in m
+    # each record under its own list
+    assert m.index("1. GE") < m.index("Picks so far") < m.index("Biggest average nights") < m.index("These picks so far")
+
+
+def test_the_second_list_is_scored_apart(sending, screen):
+    screen["rows100"] = [SPY_AVG, row("GE", 63, avg=0.16), row("NET", 53, avg=0.43, sd=3.0)]
+    screen["rows20"] = [row("GE", 65, 20, avg=0.1), row("NET", 55, 20, avg=1.05)]
+    assert op.maybe_send(MON_1540) is True
+    assert {(a["symbol"], a["kind"]) for a in sending["logged"]} == {("GE", "overnight_pick"), ("NET", "overnight_pick_big")}
+
+
+def test_record_by_list(monkeypatch):
+    from src.scanner import scorecard
+    monkeypatch.setattr(scorecard, "_load", lambda: [
+        {"kind": "overnight_pick", "outcome": {"night": 0.4}},
+        {"kind": "overnight_pick_big", "outcome": {"night": -1.0}},
+        {"kind": "overnight_pick_big", "outcome": {"night": 2.0}}])
+    assert op.record() == {"nights": 1, "up": 1, "avg": 0.4}
+    assert op.record(op.BIG_KIND) == {"nights": 2, "up": 1, "avg": 0.5}
+
+
+
+def test_a_missing_night_average_does_not_break_the_message():
+    big = {"symbol": "UP", "last_close": 20.0, "avg_night": 0.5, "beyond_chance": True, "up": 100, "sessions": 100,
+           "avg_up_night": 0.5, "avg_down_night": None, "recent_sessions": 20, "recent_avg_night": 0.4,
+           "typical_night": None, "few_nights": False}
+    t = {"picks": [], "big": [big], "spy_avg_night": 0.08, "left_out": [], "notes": [], "record": {},
+         "record_big": {}, "spy_up_pct": 56.0, "spy_sessions": 100, "note": "x"}
+    assert "up nights +0.50% / down --" in op.message(t, MON_1540)
+
+
+
+def test_only_exclusions_that_would_have_made_the_list_are_named(screen, monkeypatch):
+    monkeypatch.setattr(op, "MAX_PICKS", 3)
+    screen["earnings"] = {"S01", "S10"}          # S10 ranks past the cap
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["picks"]] == ["S00", "S02", "S03"]
+    assert [x["symbol"] for x in t["left_out"]] == ["S01"]
+
+
+def test_tonight_asks_for_every_row(screen, monkeypatch):
+    from src.scanner import gap_stats
+    limits = []
+    real = gap_stats.overnight_screen
+    monkeypatch.setattr(gap_stats, "overnight_screen", lambda **k: limits.append(k.get("limit")) or real(**k))
+    op.tonight(now=MON_1540)
+    assert limits == [None, None]
+
+
+
+def _big_screen(screen, first: int, extra: list[dict], extra20: list[dict]):
+    """`first` first-list candidates S00.. (up 70%, avg 0.2) plus `extra` rows."""
+    screen["rows100"] = [SPY_AVG] + [row(f"S{i:02d}", 70 - i * 0.1) for i in range(first)] + extra
+    screen["rows20"] = [row(f"S{i:02d}", 60, 20, avg=0.1) for i in range(first)] + extra20
+
+
+def test_a_first_list_stock_past_the_cap_can_make_the_second_list(screen):
+    _big_screen(screen, 12, [], [])
+    screen["rows100"][12] = row("S11", 68.9, avg=0.9)            # 12th on the first list, biggest average night
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["picks"]] == [f"S{i:02d}" for i in range(10)]
+    assert [b["symbol"] for b in t["big"]] == ["S11", "S10"]
+
+
+def test_an_earnings_stock_left_off_the_first_list_is_named_once(screen):
+    _big_screen(screen, 12, [], [])
+    screen["earnings"] = {"S00"}
+    screen["rows100"][1] = row("S00", 70, avg=0.9)                # would top the second list too
+    t = op.tonight(now=MON_1540)
+    assert [x["symbol"] for x in t["left_out"]] == ["S00"]
+    assert "S00" not in [b["symbol"] for b in t["big"]] + [p["symbol"] for p in t["picks"]]
+
+
+def test_each_list_is_checked_on_its_own_within_the_fallback_limit(screen):
+    """The FMP fallback looks up 30 symbols a call: with 30 first-list
+    candidates a second-list stock reporting tonight must still be checked."""
+    from src.data import earnings_calendar as ec
+    _big_screen(screen, 30, [row("REPORTS", 50, avg=0.9), row("B1", 50, avg=0.5)],
+                [row("REPORTS", 50, 20, avg=0.3), row("B1", 50, 20, avg=0.3)])
+    screen["earnings"] = {"REPORTS"}
+    t = op.tonight(now=MON_1540)
+    assert [b["symbol"] for b in t["big"]] == ["B1"] + [f"S{i:02d}" for i in range(10, 14)]
+    assert {"symbol": "REPORTS", "why": "reports earnings before the next open", "list": "big"} in t["left_out"]
+    calls = screen["calls"]
+    assert len(calls) == 2 and "REPORTS" in calls[1]
+    assert all(len(c) <= ec._MAX_FMP_FALLBACK for c in calls)
+    assert op.MAX_PICKS + op.HEAD_SPARE <= ec._MAX_FMP_FALLBACK and op.BIG_MAX + op.HEAD_SPARE <= ec._MAX_FMP_FALLBACK
+
+
+def test_only_the_head_of_each_list_is_checked(screen):
+    _big_screen(screen, 30, [], [])
+    op.tonight(now=MON_1540)
+    assert [len(c) for c in screen["calls"]] == [op.MAX_PICKS + op.HEAD_SPARE, op.BIG_MAX + op.HEAD_SPARE]
+
+
+def test_failed_checks_add_one_note_each(screen):
+    _big_screen(screen, 12, [], [])
+    screen["fail"] = {"earnings", "dividends"}
+    t = op.tonight(now=MON_1540)
+    assert t["notes"] == ["Earnings dates could not be checked", "Ex-dividend dates could not be checked"]
+    assert t["picks"] and t["big"] and not any(p["earnings_known"] for p in t["picks"] + t["big"])
+
+
+
+def test_a_list_fills_from_the_next_batch_when_many_report(screen):
+    """8 of the first 17 report earnings in a busy week: the 10th pick comes
+    from the next batch, not a short list."""
+    _big_screen(screen, 25, [], [])
+    screen["earnings"] = {f"S{i:02d}" for i in range(8)}
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["picks"]] == [f"S{i:02d}" for i in range(8, 18)]
+    assert [x["symbol"] for x in t["left_out"] if x["list"] == "picks"] == [f"S{i:02d}" for i in range(8)]
+    first_list_calls = screen["calls"][:2]
+    assert [len(c) for c in first_list_calls] == [17, 8] and first_list_calls[1][0] == "S17"
+    assert all(len(c) <= 30 for c in screen["calls"])
+
+
+def test_the_second_list_fills_from_the_next_batch_too(screen):
+    extra = [row(f"B{i:02d}", 50, avg=0.9 - i * 0.01) for i in range(15)]
+    _big_screen(screen, 3, extra, [row(f"B{i:02d}", 50, 20, avg=0.3) for i in range(15)])
+    screen["earnings"] = {f"B{i:02d}" for i in range(10)}
+    t = op.tonight(now=MON_1540)
+    assert [b["symbol"] for b in t["big"]] == ["B10", "B11", "B12", "B13", "B14"]
+    assert [x["symbol"] for x in t["left_out"] if x["list"] == "big"] == [f"B{i:02d}" for i in range(10)]
+
+
+def test_a_short_list_only_when_the_candidates_run_out(screen):
+    _big_screen(screen, 12, [], [])
+    screen["earnings"] = {f"S{i:02d}" for i in range(5)}
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["picks"]] == [f"S{i:02d}" for i in range(5, 12)]
+
+
+def test_left_out_is_named_under_its_list(screen):
+    _big_screen(screen, 3, [row("BIG", 50, avg=0.9)], [row("BIG", 50, 20, avg=0.3)])
+    screen["earnings"] = {"S00", "BIG"}
+    t = op.tonight(now=MON_1540)
+    assert t["big"] == []
+    m = op.message(t, MON_1540)
+    assert "Left out: S00 (reports earnings before the next open)" in m
+    assert "Left out of the biggest average nights: BIG (reports earnings before the next open)" in m
+    # an entry from an older build without a list counts as the first list's
+    old = {**t, "left_out": [{"symbol": "OLD", "why": "x"}]}
+    assert "Left out: OLD (x)" in op.message(old, MON_1540)
+
+
+def test_a_full_batch_does_not_check_the_next_one(screen):
+    """7 of the first 17 report: the 17th fills the list, so nothing past it
+    is looked up."""
+    _big_screen(screen, 25, [], [])
+    screen["earnings"] = {f"S{i:02d}" for i in range(7)}
+    t = op.tonight(now=MON_1540)
+    assert [p["symbol"] for p in t["picks"]] == [f"S{i:02d}" for i in range(7, 17)]
+    # one check for the first list; the second is the second list's own (S17.. are past the first list's cap)
+    assert [len(c) for c in screen["calls"]] == [17, 8] and screen["calls"][1][0] == "S17"
+    assert [b["symbol"] for b in t["big"]] == [f"S{i:02d}" for i in range(17, 22)]
+
+
+def test_an_ex_dividend_stock_is_named_under_the_second_list(screen):
+    _big_screen(screen, 3, [row("DIV", 50, avg=0.9), row("B1", 50, avg=0.5)],
+                [row("DIV", 50, 20, avg=0.3), row("B1", 50, 20, avg=0.3)])
+    screen["exdiv"] = {"DIV": 0.25}
+    t = op.tonight(now=MON_1540)
+    assert [b["symbol"] for b in t["big"]] == ["B1"]
+    assert t["left_out"] == [{"symbol": "DIV", "list": "big", "why": "goes ex-dividend $0.25 at the next open"}]

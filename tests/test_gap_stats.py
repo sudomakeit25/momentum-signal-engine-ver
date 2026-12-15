@@ -651,3 +651,84 @@ def test_only_passing_failures_ask_to_be_retried(fetch):
     assert gs.gap_stats("CLSK", now=datetime(2026, 12, 14, tzinfo=ET))["retry"] is False      # not enough history
     fetch["raise"] = True
     assert gs.gap_stats("CLSK", now=datetime(2026, 12, 14, tzinfo=ET))["retry"] is True       # could not be loaded
+
+
+
+def test_overnight_spread_and_the_average_night_ranking(monkeypatch):
+    from src.data import client
+    steady = _oc([(100, 100)] + [(100.2, 100)] * 20)                      # +0.2% every night
+    jumpy = _oc([(100, 100)] + [(103, 100), (98, 100)] * 10)               # +3% and -2% in turn: avg +0.5%
+    r = gs.screen_row("J", jumpy, TODAY, 20)
+    assert r["overnight_avg"] == pytest.approx(0.5) and r["overnight_sd"] == pytest.approx(2.565, abs=0.01)
+    assert gs.screen_row("S", steady, TODAY, 20)["overnight_sd"] == pytest.approx(0.0, abs=1e-9)
+    monkeypatch.setattr(gs, "_universe", lambda: ["S", "J"])
+    monkeypatch.setattr(client, "get_multi_bars", lambda syms, days=0, **k: {"S": steady, "J": jumpy})
+    monkeypatch.setattr(gs, "_screen_cache", {})
+    now = datetime(2026, 12, 14, 11, 0, tzinfo=ET)
+    assert [x["symbol"] for x in gs.overnight_screen(sessions=20, sort="overnight_avg", now=now)["rows"]] == ["J", "S"]
+    assert [x["symbol"] for x in gs.overnight_screen(sessions=20, sort="opened_higher", now=now)["rows"]] == ["S", "J"]
+
+
+def test_trimmed_mean_drops_the_biggest_and_smallest_five_percent():
+    vals = pd.Series([0.1] * 90 + [20.0] * 5 + [-20.0] * 5)              # 5 huge up and 5 huge down nights
+    assert gs.trimmed_mean(vals) == pytest.approx(0.1)
+    one_spike = pd.Series([0.1] * 99 + [40.0])
+    assert one_spike.mean() == pytest.approx(0.499) and gs.trimmed_mean(one_spike) == pytest.approx(0.1)
+    assert gs.trimmed_mean(pd.Series([0.0] * 19 + [10.0])) == pytest.approx(0.0)        # 20 nights: one each side
+    assert gs.trimmed_mean(pd.Series([1.0] * 9 + [10.0])) == pytest.approx(1.9)         # 10 nights: nothing dropped
+
+
+def test_paired_t_against_spy_on_the_same_nights():
+    idx = [date(2026, 12, 1) + pd.Timedelta(days=i) for i in range(10)]
+    spy = pd.Series([0.5, -0.5] * 5, index=idx)
+    same = pd.Series([0.5, -0.5] * 5, index=idx)
+    assert gs._paired_t(same, spy) is None                                # no difference at all
+    better = spy + pd.Series([0.3, 0.1] * 5, index=idx)                   # beats SPY by 0.2 on average, sd 0.105
+    assert gs._paired_t(better, spy) == pytest.approx(0.2 / (0.10541 / (10 ** 0.5)), abs=0.05)
+    assert gs._paired_t(better, None) is None
+    shifted = pd.Series(better.values, index=[d + pd.Timedelta(days=30) for d in idx])
+    assert gs._paired_t(shifted, spy) is None                             # no nights in common
+
+
+def test_rows_carry_the_typical_night_and_the_test_against_spy(monkeypatch):
+    from src.data import client
+    spy = _oc([(100, 100)] + [(100.3, 100), (99.8, 100)] * 10)
+    stock = _oc([(100, 100)] + [(100.6, 100), (99.9, 100)] * 9 + [(120, 100), (99.9, 100)])     # one +20% night
+    monkeypatch.setattr(gs, "_universe", lambda: ["STK"])
+    monkeypatch.setattr(client, "get_multi_bars", lambda syms, days=0, **k: {"STK": stock, "SPY": spy})
+    monkeypatch.setattr(gs, "_screen_cache", {})
+    out = gs.overnight_screen(sessions=20, sort="overnight_avg", now=datetime(2026, 12, 14, 11, 0, tzinfo=ET))
+    stk = out["rows"][0]
+    assert stk["symbol"] == "STK" and out["baseline"]["paired_t"] is None
+    assert stk["overnight_avg"] > 1.0 and stk["overnight_trimmed"] == pytest.approx(0.25, abs=0.01)
+    assert stk["paired_t"] is not None and stk["paired_t"] < 3
+
+
+def test_every_row_when_asked(universe):
+    now = datetime(2026, 12, 14, 11, 0, tzinfo=ET)
+    assert len(gs.overnight_screen(sessions=20, limit=None, now=now)["rows"]) == 4
+    assert len(gs.overnight_screen(sessions=20, limit=2, now=now)["rows"]) == 2
+
+
+def test_every_row_means_past_two_hundred(monkeypatch):
+    from src.data import client
+    syms = [f"S{i:03d}" for i in range(205)]
+    bars = _oc([(100, 100)] + [(101, 100)] * 20)
+    monkeypatch.setattr(gs, "_universe", lambda: list(syms))
+    monkeypatch.setattr(client, "get_multi_bars", lambda s, days=0, **k: {x: bars for x in s if x in syms})
+    monkeypatch.setattr(gs, "_screen_cache", {})
+    now = datetime(2026, 12, 14, 11, 0, tzinfo=ET)
+    assert len(gs.overnight_screen(sessions=20, limit=None, now=now)["rows"]) == 205
+    assert len(gs.overnight_screen(sessions=20, limit=1000, now=now)["rows"]) == 200
+
+
+
+def test_a_repeated_spy_date_does_not_cost_the_rows():
+    idx = [date(2026, 12, 1) + pd.Timedelta(days=i) for i in range(10)]
+    spy = pd.Series([0.5, -0.5] * 5, index=idx)
+    stock = spy + pd.Series([0.3, 0.1] * 5, index=idx)
+    doubled = pd.concat([spy, pd.Series([9.9], index=[idx[3]])])         # SPY has two bars on one date
+    assert gs._paired_t(stock, doubled) is not None
+    doubled_stock = pd.concat([stock, pd.Series([0.0], index=[idx[3]])])
+    assert gs._paired_t(doubled_stock, spy) is not None
+    assert gs._paired_t(pd.Series(["x"] * 10, index=idx), spy) is None   # anything odd: no test, no error

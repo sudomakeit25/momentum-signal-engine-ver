@@ -100,6 +100,11 @@ const PICKS = {
   left_out: [{ symbol: "KO", why: "goes ex-dividend $0.53 at the next open" }],
   notes: ["Earnings dates could not be checked"],
   record: { nights: 4, up: 3, avg: 0.21 },
+  big: [{ symbol: "NET", avg_night: 0.43, typical_night: 0.13, few_nights: true, beyond_chance: false,
+          recent_avg_night: 1.05, recent_sessions: 20, up: 53, sessions: 100, avg_up_night: 2.25,
+          avg_down_night: -1.63, last_close: 311.54 }],
+  spy_avg_night: 0.08,
+  record_big: { nights: 2, up: 1, avg: 0.4 },
   note: "Buy near the close, sell at the open.",
 };
 
@@ -153,6 +158,9 @@ describe("MarketScreen", () => {
     expect(getByText(/Picks so far: up 3 of 4 nights, avg \+0\.21%/)).toBeTruthy();
     expect(getByText(/earnings date unknown/)).toBeTruthy();
     expect(getByText("Earnings dates could not be checked.")).toBeTruthy();
+    expect(getByText(/Biggest average nights, bigger moves both ways \(SPY \+0\.08%\)/)).toBeTruthy();
+    expect(getByText(/avg night \+0\.43%, typical \+0\.13% \(mostly a few big nights\), within chance · up nights \+2\.25% \/ down -1\.63% · last 20 avg \+1\.05%/)).toBeTruthy();
+    expect(getByText("These picks so far: up 1 of 2 nights, avg +0.40%")).toBeTruthy();
   });
 
   it("renders the 5% movers card", async () => {

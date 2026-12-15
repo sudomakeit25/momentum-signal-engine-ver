@@ -2966,7 +2966,7 @@ def overnight_picks_route():
     """Tonight's overnight picks: stocks up from the close to the open on
     clearly more of the last 100 nights than SPY, still doing it lately, with
     what was left out (earnings, ex-dividend) and how earlier picks did
-    (src/scanner/overnight_picks.py). Sent to Telegram once a day at 15:35."""
+    (src/scanner/overnight_picks.py). Sent to Telegram once a day, 35 minutes before the close (15:25)."""
     from src.scanner import overnight_picks
     return overnight_picks.tonight()
 
@@ -2982,8 +2982,9 @@ def overnight_screen_route(
     0.5% overnight, its move overnight against its move during the day, and
     how often it rose overnight and fell by the close, with SPY as the
     yardstick; and its 5% days (closed 5%+ up or down, or swung 5%+ high to
-    low). Sort by opened_higher, half_net, up_half, night_minus_day,
-    up_night_down_day, big_days, big_up or big_down (src/scanner/gap_stats.py)."""
+    low). Sort by opened_higher, overnight_avg, half_net, up_half,
+    night_minus_day, up_night_down_day, big_days, big_up or big_down
+    (src/scanner/gap_stats.py)."""
     from src.scanner import gap_stats
     return gap_stats.overnight_screen(sessions=sessions, sort=sort, limit=limit)
 

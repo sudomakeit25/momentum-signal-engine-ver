@@ -18,6 +18,7 @@ export type GapStats = {
 
 export type OvernightSort =
   | "opened_higher"
+  | "overnight_avg"
   | "half_net"
   | "up_half"
   | "night_minus_day"
@@ -35,6 +36,7 @@ export type OvernightRow = {
   avg_up_night?: number | null;
   avg_down_night?: number | null;
   median_night?: number;
+  overnight_trimmed?: number;
   up_night_down_day: number;
   overnight_avg: number;
   day_avg: number;
@@ -95,6 +97,7 @@ export function todayLine(t: GapToday | null | undefined): string {
 
 export const SORT_LABEL: Record<OvernightSort, string> = {
   opened_higher: "Up most nights",
+  overnight_avg: "Biggest avg night",
   half_net: "Net 0.5% nights",
   up_half: "Up 0.5%+ nights",
   night_minus_day: "Night vs day",
@@ -125,7 +128,7 @@ export function nightSizes(r: Pick<OvernightRow, "avg_up_night" | "avg_down_nigh
   return `avg up night ${signedPct(r.avg_up_night ?? null, 2)}, avg down night ${signedPct(r.avg_down_night ?? null, 2)}`;
 }
 
-// GET /overnight-picks (src/scanner/overnight_picks.py): sent to Telegram at 15:35.
+// GET /overnight-picks (src/scanner/overnight_picks.py): sent to Telegram at 15:25.
 export type OvernightPick = {
   symbol: string;
   up: number;
@@ -139,11 +142,29 @@ export type OvernightPick = {
   last_close: number;
   earnings_known?: boolean;
 };
+export type OvernightBigPick = {
+  symbol: string;
+  avg_night: number;
+  typical_night?: number | null;
+  few_nights?: boolean;
+  beyond_chance: boolean;
+  recent_avg_night: number;
+  recent_sessions: number;
+  up: number;
+  sessions: number;
+  avg_up_night: number | null;
+  avg_down_night: number | null;
+  last_close: number;
+  earnings_known?: boolean;
+};
 export type OvernightPicks = {
   ok: boolean;
   retry?: boolean;
   picks: OvernightPick[];
-  left_out: { symbol: string; why: string }[];
+  big?: OvernightBigPick[];
+  spy_avg_night?: number | null;
+  record_big?: { nights: number; up: number; avg: number | null };
+  left_out: { symbol: string; why: string; list?: "picks" | "big" }[];
   notes?: string[];
   record?: { nights: number; up: number; avg: number | null };
   note?: string;
@@ -152,6 +173,33 @@ export type OvernightPicks = {
 // "up 63/100 nights (+6 on SPY), within chance"
 export function pickLine(p: OvernightPick): string {
   return `up ${p.up}/${p.sessions} nights (+${Math.round(p.edge)} on SPY), ${p.beyond_chance ? "beyond" : "within"} chance`;
+}
+
+// "avg night +0.43%, typical +0.13% (mostly a few big nights), within chance · up nights +2.25% / down -1.63%"
+export function bigPickLine(p: OvernightBigPick): string {
+  const few = p.few_nights ? " (mostly a few big nights)" : "";
+  return (
+    `avg night ${signedPct(p.avg_night, 2)}, typical ${signedPct(p.typical_night ?? null, 2)}${few}, ` +
+    `${p.beyond_chance ? "beyond" : "within"} chance · ` +
+    `up nights ${signedPct(p.avg_up_night, 2)} / down ${signedPct(p.avg_down_night, 2)}`
+  );
+}
+
+// "avg night +0.43%, typical +0.13%": the average, and without the biggest and smallest 5% of nights
+export function avgTypical(r: Pick<OvernightRow, "overnight_avg" | "overnight_trimmed">): string {
+  return `avg night ${signedPct(r.overnight_avg ?? null, 2)}, typical ${signedPct(r.overnight_trimmed ?? null, 2)}`;
+}
+
+// One line per list: "Left out: A (why)" and "Left out of the biggest average nights: B (why)".
+// An entry without a list (an older server) belongs to the first list.
+export function leftOutLines(xs: OvernightPicks["left_out"]): string[] {
+  const join = (ys: OvernightPicks["left_out"]) => ys.map((x) => `${x.symbol} (${x.why})`).join("; ");
+  const first = xs.filter((x) => (x.list ?? "picks") === "picks");
+  const big = xs.filter((x) => x.list === "big");
+  return [
+    ...(first.length ? [`Left out: ${join(first)}`] : []),
+    ...(big.length ? [`Left out of the biggest average nights: ${join(big)}`] : []),
+  ];
 }
 
 export function recordLine(r: OvernightPicks["record"]): string {

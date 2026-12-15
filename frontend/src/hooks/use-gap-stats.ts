@@ -44,6 +44,8 @@ export interface OvernightRow {
   avg_up_night: number | null;
   avg_down_night: number | null;
   median_night: number;
+  overnight_trimmed?: number;
+  paired_t?: number | null;
   up_night_down_day: number;
   overnight_avg: number;
   day_avg: number;
@@ -63,6 +65,7 @@ export interface OvernightRow {
 
 export type OvernightSort =
   | "opened_higher"
+  | "overnight_avg"
   | "half_net"
   | "up_half"
   | "night_minus_day"
@@ -107,7 +110,7 @@ export function useOvernightScreen(sessions: number, sort: OvernightSort, limit 
   });
 }
 
-// GET /overnight-picks (src/scanner/overnight_picks.py): sent to Telegram at 15:35.
+// GET /overnight-picks (src/scanner/overnight_picks.py): sent to Telegram at 15:25.
 export interface OvernightPick {
   symbol: string;
   up: number;
@@ -124,6 +127,25 @@ export interface OvernightPick {
   earnings_known?: boolean;
 }
 
+export interface OvernightBigPick {
+  symbol: string;
+  avg_night: number;
+  spy_avg_night: number;
+  edge: number;
+  t: number | null;
+  beyond_chance: boolean;
+  typical_night: number | null;
+  few_nights: boolean;
+  recent_avg_night: number;
+  recent_sessions: number;
+  up: number;
+  sessions: number;
+  avg_up_night: number | null;
+  avg_down_night: number | null;
+  last_close: number;
+  earnings_known?: boolean;
+}
+
 export interface OvernightPicks {
   ok: boolean;
   retry?: boolean;
@@ -132,9 +154,14 @@ export interface OvernightPicks {
   spy_up_pct?: number | null;
   spy_sessions?: number | null;
   picks: OvernightPick[];
-  left_out: { symbol: string; why: string }[];
+  left_out: { symbol: string; why: string; list?: "picks" | "big" }[];
   notes?: string[];
   record?: { nights: number; up: number; avg: number | null };
+  big?: OvernightBigPick[];
+  spy_avg_night?: number | null;
+  spy_typical_night?: number | null;
+  record_big?: { nights: number; up: number; avg: number | null };
+  rules_big?: string;
   rules?: string;
   note?: string;
 }

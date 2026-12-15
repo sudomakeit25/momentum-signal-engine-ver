@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 const SESSIONS = [20, 60, 100];
 const SORTS: { key: OvernightSort; label: string; hint: string }[] = [
   { key: "opened_higher", label: "Up most nights", hint: "how many nights it opened above the prior close, by any amount" },
+  { key: "overnight_avg", label: "Biggest avg night", hint: "the average move from the close to the next open (bigger moves both ways)" },
   { key: "night_minus_day", label: "Gains overnight, loses in the day", hint: "overnight move minus the move during the day" },
   { key: "up_night_down_day", label: "Up overnight, down by the close", hint: "sessions that opened higher and closed below the open" },
 ];
@@ -20,11 +21,12 @@ function pct(v: number, digits = 1): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(digits)}%`;
 }
 
-// About two standard errors of a share near one half over n nights: a stock's
-// up-night rate this close to the yardstick's is within chance. (Comparing two
-// stocks with each other needs about 1.4 times as much.)
+// Three standard errors of a share near one half over n nights: about 190
+// stocks are compared, so at two a handful would clear the bar by luck. A
+// stock's up-night rate this close to the yardstick's is within chance.
+// Matches chance_band in src/scanner/overnight_picks.py.
 function chanceBand(n: number): number {
-  return Math.round(2 * Math.sqrt(0.25 / Math.max(1, n)) * 100);
+  return Math.round(3 * Math.sqrt(0.25 / Math.max(1, n)) * 100);
 }
 
 function tone(v: number): string {
@@ -37,7 +39,7 @@ function TonightsPicks() {
     <div className="space-y-2 rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-zinc-200">Tonight&apos;s picks</h2>
-        <span className="text-xs text-zinc-500">sent to Telegram at 15:35 New York time</span>
+        <span className="text-xs text-zinc-500">sent to Telegram at 15:25 New York time</span>
       </div>
       {isLoading ? (
         <Skeleton className="h-16 w-full" />
@@ -70,10 +72,58 @@ function TonightsPicks() {
               ))}
             </ol>
           )}
-          {data.left_out.length > 0 && (
-            <p className="text-xs text-zinc-400">
-              Left out: {data.left_out.map((x) => `${x.symbol} (${x.why})`).join("; ")}
-            </p>
+          {(data.big ?? []).length > 0 && (
+            <div className="space-y-1 pt-2">
+              <div className="text-xs font-semibold text-zinc-300">
+                Biggest average nights, bigger moves both ways
+                {data.spy_avg_night != null
+                  ? ` (SPY avg ${pct(data.spy_avg_night, 2)}${data.spy_typical_night != null ? `, typical ${pct(data.spy_typical_night, 2)}` : ""})`
+                  : ""}
+              </div>
+              <ol className="space-y-1 text-sm">
+                {(data.big ?? []).map((p, i) => (
+                  <li key={p.symbol} className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="w-5 text-right text-zinc-500">{i + 1}.</span>
+                    <Link href={`/chart/${p.symbol}`} className="font-mono font-bold text-zinc-100 hover:underline">
+                      {p.symbol}
+                    </Link>
+                    <span className="font-mono text-zinc-300">${p.last_close.toFixed(2)}</span>
+                    <span className="text-zinc-300">
+                      avg night {pct(p.avg_night, 2)}, typical {p.typical_night == null ? "--" : pct(p.typical_night, 2)}
+                    </span>
+                    {p.few_nights && <span className="text-amber-400">mostly a few big nights</span>}
+                    <span className={p.beyond_chance ? "text-emerald-400" : "text-zinc-500"}>
+                      {p.beyond_chance ? "beyond chance" : "within chance"}
+                    </span>
+                    <span className="text-zinc-500">
+                      up {p.up}/{p.sessions} · up nights{" "}
+                      {p.avg_up_night == null ? "--" : pct(p.avg_up_night, 2)} / down{" "}
+                      {p.avg_down_night == null ? "--" : pct(p.avg_down_night, 2)} · last {p.recent_sessions} avg{" "}
+                      {pct(p.recent_avg_night, 2)}
+                      {p.earnings_known === false ? " · earnings date unknown" : ""}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              {data.record_big && data.record_big.nights > 0 && data.record_big.avg != null && (
+                <p className="text-xs text-zinc-500">
+                  These picks so far: up {data.record_big.up} of {data.record_big.nights} nights, avg{" "}
+                  {pct(data.record_big.avg, 2)}.
+                </p>
+              )}
+            </div>
+          )}
+          {(
+            [
+              ["Left out", data.left_out.filter((x) => (x.list ?? "picks") === "picks")],
+              ["Left out of the biggest average nights", data.left_out.filter((x) => x.list === "big")],
+            ] as const
+          ).map(([label, xs]) =>
+            xs.length > 0 ? (
+              <p key={label} className="text-xs text-zinc-400">
+                {label}: {xs.map((x) => `${x.symbol} (${x.why})`).join("; ")}
+              </p>
+            ) : null,
           )}
           {(data.notes ?? []).map((n) => (
             <p key={n} className="text-xs text-amber-400">{n}.</p>
@@ -143,6 +193,7 @@ export default function OvernightPage() {
               <TableRow>
                 <TableHead>Symbol</TableHead>
                 <TableHead className="text-right">Up overnight</TableHead>
+                <TableHead className="text-right">Avg night (typical)</TableHead>
                 <TableHead className="text-right">Avg night up / down</TableHead>
                 <TableHead className="text-right">Overnight</TableHead>
                 <TableHead className="text-right">During the day</TableHead>
@@ -161,6 +212,12 @@ export default function OvernightPage() {
                   <TableCell className="text-right font-mono tabular-nums">
                     <span className="font-bold text-zinc-100">{r.opened_higher_pct.toFixed(0)}%</span>{" "}
                     <span className="text-zinc-500">({r.opened_higher}/{r.sessions})</span>
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">
+                    <span className={tone(r.overnight_avg)}>{pct(r.overnight_avg, 2)}</span>{" "}
+                    <span className="text-zinc-500">
+                      ({r.overnight_trimmed == null ? "--" : pct(r.overnight_trimmed, 2)})
+                    </span>
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums">
                     <span className="text-emerald-400">{r.avg_up_night == null ? "--" : pct(r.avg_up_night, 2)}</span>
