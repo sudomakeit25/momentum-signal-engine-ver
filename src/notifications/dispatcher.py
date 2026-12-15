@@ -136,7 +136,10 @@ def _format_intraday_body(
         else:
             detail = f"{p.move_pct:+.1f}%/{p.recovery_pct:+.1f}%"
         entry = getattr(p, "entry_price", None) or p.trigger_price
-        line = f"{glyph} {p.symbol} ${entry:.2f} ({detail})"
+        # BUY or SELL: a SELL's target sits below the price and its stop above
+        action = getattr(p, "action", None)
+        side = f" {action}" if action in ("BUY", "SELL") else ""
+        line = f"{glyph} {p.symbol}{side} ${entry:.2f} ({detail})"
         stop, target = getattr(p, "stop_price", None), getattr(p, "target_price", None)
         if stop and target:
             line += f" stop ${stop:.2f}, target ${target:.2f}"

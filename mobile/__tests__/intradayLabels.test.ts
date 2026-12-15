@@ -1,4 +1,4 @@
-import { recoveryLabel } from "../src/lib/intradayLabels";
+import { actionHint, actionLabel, recoveryLabel } from "../src/lib/intradayLabels";
 
 // Values are what the backend sends for each pattern type
 // (src/scanner/intraday_patterns.py), e.g. PLTR, SHOP and TXN breakouts on
@@ -77,5 +77,23 @@ describe("entryPrice and planLabel", () => {
     expect(entryPrice({ trigger_price: 98, entry_price: 0 })).toBe(98);
     expect(planLabel({ trigger_price: 98, stop_price: -1, target_price: 107 })).toBe("");
     expect(planLabel({ trigger_price: 98, stop_price: Number.NaN, target_price: 107 })).toBe("");
+  });
+});
+
+
+describe("actionLabel", () => {
+  it("says BUY or SELL from the alert's action", () => {
+    expect(actionLabel({ action: "SELL", pattern_type: "breakdown" })).toBe("SELL");
+    expect(actionLabel({ action: "BUY", pattern_type: "v_reversal" })).toBe("BUY");
+  });
+  it("falls back on the pattern when the action is missing", () => {
+    expect(actionLabel({ pattern_type: "breakdown" })).toBe("SELL");
+    expect(actionLabel({ action: null, pattern_type: "inverted_v" })).toBe("SELL");
+    expect(actionLabel({ action: "", pattern_type: "breakout" })).toBe("BUY");
+    expect(actionLabel({ pattern_type: "gap_recovery" })).toBe("BUY");
+  });
+  it("explains why a SELL's target is below the price", () => {
+    expect(actionHint("SELL")).toMatch(/target is where it may drop to; the stop above/);
+    expect(actionHint("BUY")).toMatch(/target is above the price; the stop below/);
   });
 });

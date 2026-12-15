@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Activity } from "lucide-react";
 import { useIntradayPatterns, IntradayPattern } from "@/hooks/use-intraday-patterns";
-import { entryPrice, planLabel, recoveryLabel } from "@/lib/intraday-labels";
+import { actionHint, actionLabel, entryPrice, planLabel, recoveryLabel } from "@/lib/intraday-labels";
 
 export function IntradayReversalsWidget() {
   const { data, isLoading } = useIntradayPatterns();
@@ -38,7 +38,8 @@ export function IntradayReversalsWidget() {
 }
 
 function PatternRow({ p }: { p: IntradayPattern }) {
-  const isBuy = p.action === "BUY";
+  const action = actionLabel(p);
+  const isBuy = action === "BUY";
   const actionColor = isBuy ? "text-emerald-400" : "text-red-400";
   return (
     <Link
@@ -53,8 +54,14 @@ function PatternRow({ p }: { p: IntradayPattern }) {
           <div className="font-mono text-sm font-bold text-zinc-100">
             {p.symbol}
           </div>
-          <div className="text-[10px] uppercase tracking-wide text-zinc-500">
+          <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-zinc-500">
             {patternLabel(p.pattern_type)}
+            <span
+              title={actionHint(action)}
+              className={`rounded px-1 font-bold ${isBuy ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"}`}
+            >
+              {action}
+            </span>
           </div>
         </div>
       </div>

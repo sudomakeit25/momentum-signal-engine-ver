@@ -22,7 +22,7 @@ import {
   SignalSummary,
   SqueezeCandidate,
 } from "../../src/lib/api";
-import { entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
+import { actionLabel, entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
 import {
   SORT_LABEL,
   bigDays,
@@ -156,8 +156,8 @@ function IntradayCard({
       <Text style={styles.cardTitle}>INTRADAY REVERSALS</Text>
       {data.slice(0, 10).map((p, i) => {
         const glyph = patternGlyph(p.pattern_type);
-        const actionColor =
-          p.action === "BUY" ? colors.bullish : colors.bearish;
+        const action = actionLabel(p);
+        const actionColor = action === "BUY" ? colors.bullish : colors.bearish;
         return (
           <Link
             key={`${p.symbol}-${p.pattern_type}-${i}`}
@@ -184,7 +184,9 @@ function IntradayCard({
                 <Text style={styles.mono}>${entryPrice(p).toFixed(2)}</Text>
               </View>
               <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>
-                {patternLabel(p.pattern_type)} · move {p.move_pct >= 0 ? "+" : ""}
+                {patternLabel(p.pattern_type)} ·{" "}
+                <Text style={{ color: actionColor, fontWeight: "700" }}>{action}</Text> · move{" "}
+                {p.move_pct >= 0 ? "+" : ""}
                 {p.move_pct.toFixed(1)}% · {recoveryLabel(p)}
                 {planLabel(p) ? ` · ${planLabel(p)}` : ""}
               </Text>

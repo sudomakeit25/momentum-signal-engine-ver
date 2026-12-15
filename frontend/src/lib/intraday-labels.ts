@@ -53,3 +53,21 @@ export function planLabel(p: PlanLike): string {
     ? `stop $${p.stop_price.toFixed(2)} · target $${p.target_price.toFixed(2)}`
     : "";
 }
+
+
+// "BUY" or "SELL": which way the alert points. A SELL (breakdown, inverted V)
+// expects a fall, so its target sits below the price and its stop above.
+// From the alert's action, or its pattern when the action is missing.
+const SELL_PATTERNS = new Set(["breakdown", "inverted_v"]);
+
+export function actionLabel(p: { action?: string | null; pattern_type: string }): "BUY" | "SELL" {
+  if (p.action === "BUY" || p.action === "SELL") return p.action;
+  return SELL_PATTERNS.has(p.pattern_type) ? "SELL" : "BUY";
+}
+
+// The tag's hover text: why a SELL's target is below the price.
+export function actionHint(action: "BUY" | "SELL"): string {
+  return action === "SELL"
+    ? "Sell signal: expected to fall. The target is where it may drop to; the stop above is where the signal fails."
+    : "Buy signal: expected to rise. The target is above the price; the stop below is where the signal fails.";
+}

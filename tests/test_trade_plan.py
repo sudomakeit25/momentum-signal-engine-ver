@@ -275,10 +275,20 @@ def test_message_shows_the_live_entry_and_the_plan():
     from src.notifications import dispatcher
     p = _p("v_reversal", "BUY", 98.0, 95.0, -5.0)
     tp.attach([p], {"AMD": 99.0})
-    assert "V↑ AMD $99.00 (-5.0%/+40.0%) stop $95.00, target $107.00" in dispatcher._format_intraday_body([p])
+    assert "V↑ AMD BUY $99.00 (-5.0%/+40.0%) stop $95.00, target $107.00" in dispatcher._format_intraday_body([p])
     bare = _p("v_reversal", "BUY", 98.0, 95.0, -5.0)
-    assert "V↑ AMD $98.00 (-5.0%/+40.0%)" in dispatcher._format_intraday_body([bare])
+    assert "V↑ AMD BUY $98.00 (-5.0%/+40.0%)" in dispatcher._format_intraday_body([bare])
     assert "stop" not in dispatcher._format_intraday_body([bare])
+
+
+def test_a_sell_says_so_so_its_target_below_reads_right():
+    """A breakdown expects a fall: target below the price, stop above."""
+    from src.notifications import dispatcher
+    p = _p("breakdown", "SELL", 100.0, 103.0, -3.0, symbol="KORU")
+    tp.attach([p], {"KORU": 100.0})
+    assert "↓ KORU SELL $100.00 (-3.0%/+40.0%) stop $103.00, target $94.00" in dispatcher._format_intraday_body([p])
+    unknown = _p("breakdown", "", 100.0, 103.0, -3.0, symbol="KORU")
+    assert "↓ KORU $100.00 (" in dispatcher._format_intraday_body([unknown])        # no side when it is not known
 
 
 def test_the_loop_plans_before_it_saves_scores_and_sends():
