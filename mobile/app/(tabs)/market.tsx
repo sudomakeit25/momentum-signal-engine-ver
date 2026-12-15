@@ -29,6 +29,8 @@ import {
   bigDetail,
   bigPickLine,
   avgTypical,
+  afterCosts,
+  costLine,
   leftOutLines,
   nightSizes,
   pickLine,
@@ -716,6 +718,7 @@ function TonightCard() {
                   </View>
                   <Text style={[styles.muted, { fontSize: 11 }]}>
                     {pickLine(p)} · last {p.recent_sessions}: {p.recent_up} · avg night {signedPct(p.avg_night, 2)}
+                    {afterCosts(p.avg_after_costs)}
                     {p.earnings_known === false ? " · earnings date unknown" : ""}
                   </Text>
                 </Pressable>
@@ -758,7 +761,8 @@ function TonightCard() {
             </Text>
           ))}
           <Text style={[styles.muted, { fontSize: 11, color: colors.textDim }]}>
-            {recordLine(d.record)}. {d.note ?? ""}
+            {recordLine(d.record)}. {costLine(d) ? `${costLine(d)}. ` : ""}
+            {d.note ?? ""}
           </Text>
         </View>
       )}

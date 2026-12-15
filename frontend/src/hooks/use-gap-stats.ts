@@ -121,6 +121,7 @@ export interface OvernightPick {
   edge: number;
   beyond_chance: boolean;
   avg_night: number;
+  avg_after_costs?: number | null;
   avg_up_night: number | null;
   avg_down_night: number | null;
   last_close: number;
@@ -130,6 +131,7 @@ export interface OvernightPick {
 export interface OvernightBigPick {
   symbol: string;
   avg_night: number;
+  avg_after_costs?: number | null;
   spy_avg_night: number;
   edge: number;
   t: number | null;
@@ -156,11 +158,13 @@ export interface OvernightPicks {
   picks: OvernightPick[];
   left_out: { symbol: string; why: string; list?: "picks" | "big" }[];
   notes?: string[];
-  record?: { nights: number; up: number; avg: number | null };
+  record?: { nights: number; up: number; avg: number | null; avg_after_costs?: number | null };
   big?: OvernightBigPick[];
   spy_avg_night?: number | null;
   spy_typical_night?: number | null;
-  record_big?: { nights: number; up: number; avg: number | null };
+  record_big?: { nights: number; up: number; avg: number | null; avg_after_costs?: number | null };
+  cost_bp?: number;
+  night_cost?: number;
   rules_big?: string;
   rules?: string;
   note?: string;

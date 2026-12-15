@@ -21,6 +21,12 @@ function pct(v: number, digits = 1): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(digits)}%`;
 }
 
+// " (+0.12% after costs)": an average night less a buy at the close and a sell
+// at the open (src/scanner/overnight_picks.py); nothing from an older server.
+function afterCosts(v: number | null | undefined): string {
+  return v == null ? "" : ` (${pct(v, 2)} after costs)`;
+}
+
 // Three standard errors of a share near one half over n nights: about 190
 // stocks are compared, so at two a handful would clear the bar by luck. A
 // stock's up-night rate this close to the yardstick's is within chance.
@@ -66,6 +72,7 @@ function TonightsPicks() {
                   </span>
                   <span className="text-zinc-500">
                     last {p.recent_sessions}: {p.recent_up} · avg night {pct(p.avg_night, 2)}
+                    {afterCosts(p.avg_after_costs)}
                     {p.earnings_known === false ? " · earnings date unknown" : ""}
                   </span>
                 </li>
@@ -89,7 +96,8 @@ function TonightsPicks() {
                     </Link>
                     <span className="font-mono text-zinc-300">${p.last_close.toFixed(2)}</span>
                     <span className="text-zinc-300">
-                      avg night {pct(p.avg_night, 2)}, typical {p.typical_night == null ? "--" : pct(p.typical_night, 2)}
+                      avg night {pct(p.avg_night, 2)}
+                      {afterCosts(p.avg_after_costs)}, typical {p.typical_night == null ? "--" : pct(p.typical_night, 2)}
                     </span>
                     {p.few_nights && <span className="text-amber-400">mostly a few big nights</span>}
                     <span className={p.beyond_chance ? "text-emerald-400" : "text-zinc-500"}>
@@ -108,7 +116,8 @@ function TonightsPicks() {
               {data.record_big && data.record_big.nights > 0 && data.record_big.avg != null && (
                 <p className="text-xs text-zinc-500">
                   These picks so far: up {data.record_big.up} of {data.record_big.nights} nights, avg{" "}
-                  {pct(data.record_big.avg, 2)}.
+                  {pct(data.record_big.avg, 2)}
+                  {afterCosts(data.record_big.avg_after_costs)}.
                 </p>
               )}
             </div>
@@ -130,9 +139,13 @@ function TonightsPicks() {
           ))}
           <p className="text-xs text-zinc-500">
             {data.record && data.record.nights > 0 && data.record.avg != null
-              ? `Picks so far: up ${data.record.up} of ${data.record.nights} nights, avg ${pct(data.record.avg, 2)}. `
+              ? `Picks so far: up ${data.record.up} of ${data.record.nights} nights, avg ${pct(data.record.avg, 2)}${afterCosts(data.record.avg_after_costs)}. `
               : "No scored picks yet. "}
-            {data.rules} {data.note}
+            {data.rules}{" "}
+            {data.cost_bp != null && data.night_cost != null
+              ? `After costs: ${data.cost_bp}bp on each buy and sell, ${data.night_cost.toFixed(2)}% a night. `
+              : ""}
+            {data.note}
           </p>
         </>
       )}

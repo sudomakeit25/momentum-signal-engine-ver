@@ -70,6 +70,7 @@ MAX_PICKS = 10
 BIG_KIND = "overnight_pick_big"
 BIG_MAX = 5
 BIG_T = 3.0                    # standard errors above SPY (paired by night) to count as beyond chance
+DEFAULT_COST_BP = 2.0          # settings.overnight_cost_bp when it is missing or out of range
 HEAD_SPARE = 7                 # candidates checked past each list's size, in case some report earnings
 CHANCE_SE = 3.0                # the same bar for the first list: about 190 stocks are compared
 WARM_BEFORE = timedelta(minutes=60)    # start building the screen this long before the close
@@ -258,6 +259,7 @@ def tonight(now: datetime | None = None, use_cache: bool = True, patient: bool =
         return {"ok": False, "retry": True, "date": str(today), "picks": [], "left_out": [],
                 "note": s100.get("note") or s20.get("note") or "The overnight screen is not available right now"}
     candidates, spy = select(s100["rows"], s20["rows"], s100.get("baseline"))
+    cost = night_cost()
     notes: list[str] = []
     next_day = session_info(today)["next_session"]
     left_out: list[dict] = []
@@ -302,7 +304,8 @@ def tonight(now: datetime | None = None, use_cache: bool = True, patient: bool =
                     left_out.append({"symbol": c["symbol"], "list": which,
                                      "why": f"goes ex-dividend ${ex_div[c['symbol']]:.2f} at the next open"})
                 else:
-                    kept.append({**c, "earnings_known": c["symbol"] in known})
+                    kept.append({**c, "earnings_known": c["symbol"] in known,
+                                 "avg_after_costs": after_costs(c.get("avg_night"), cost)})
             if len(kept) >= limit:
                 break
         return kept
@@ -320,6 +323,7 @@ def tonight(now: datetime | None = None, use_cache: bool = True, patient: bool =
         "big": big, "spy_avg_night": (s100.get("baseline") or {}).get("overnight_avg"),
         "spy_typical_night": (s100.get("baseline") or {}).get("overnight_trimmed"),
         "record_big": record(BIG_KIND),
+        "cost_bp": cost_bp(), "night_cost": cost,
         "rules_big": ("Biggest average nights: average close-to-open move over the last 100 nights above SPY's, "
                       f"still positive over the last 20, ${MIN_PRICE:g} or more; bigger moves both ways."),
         "rules": (f"Up overnight on at least {MIN_EDGE:g} points more of the last 100 nights than SPY, "
@@ -333,22 +337,54 @@ def tonight(now: datetime | None = None, use_cache: bool = True, patient: bool =
     return out
 
 
+def cost_bp() -> float:
+    """Basis points paid on each buy and each sell (settings.overnight_cost_bp,
+    DEFAULT_COST_BP when missing, not a number or outside 0 to 100)."""
+    try:
+        from config.settings import settings
+        bp = float(settings.overnight_cost_bp)
+    except Exception:
+        return DEFAULT_COST_BP
+    return bp if 0 <= bp <= 100 else DEFAULT_COST_BP       # NaN fails both comparisons
+
+
+def night_cost() -> float:
+    """What one night costs, in percent: a buy at the close and a sell at the
+    open (1bp = 0.01%), so 2bp each is 0.04%."""
+    return round(2 * cost_bp() / 100, 4)
+
+
+def after_costs(avg: float | None, cost: float | None = None) -> float | None:
+    """An average night less the night's cost (subtracting is exact to well
+    under 0.01% at these sizes)."""
+    if not isinstance(avg, (int, float)):
+        return None
+    return round(avg - (night_cost() if cost is None else cost), 2)
+
+
 def record(kind: str = KIND) -> dict:
-    """How earlier picks of one list did overnight: {"nights", "up", "avg"}
-    from the scorecard's "night" results."""
+    """How earlier picks of one list did overnight: {"nights", "up", "avg",
+    "avg_after_costs"} from the scorecard's "night" results."""
     try:
         from src.scanner import scorecard
         vals = [r["outcome"]["night"] for r in scorecard._load()
                 if r.get("kind") == kind and "night" in (r.get("outcome") or {})]
     except Exception:
-        return {"nights": 0, "up": 0, "avg": None}
+        return {"nights": 0, "up": 0, "avg": None, "avg_after_costs": None}
+    mean = sum(vals) / len(vals) if vals else None
     return {"nights": len(vals), "up": sum(v > 0 for v in vals),
-            "avg": round(sum(vals) / len(vals), 2) if vals else None}
+            "avg": None if mean is None else round(mean, 2), "avg_after_costs": after_costs(mean)}
 
 
 def _pct(v) -> str:
     """"+1.23%", or "--" when there is no number (a stock with no down nights)."""
     return f"{v:+.2f}%" if isinstance(v, (int, float)) else "--"
+
+
+def _net(d: dict) -> str:
+    """" (+0.12% after costs)", or nothing for a build without the figure."""
+    v = d.get("avg_after_costs")
+    return f" ({v:+.2f}% after costs)" if isinstance(v, (int, float)) else ""
 
 
 def message(t: dict, now_et: datetime) -> str:
@@ -364,10 +400,10 @@ def message(t: dict, now_et: datetime) -> str:
         flag = "" if p["beyond_chance"] else " (within chance)"
         earn = "" if p.get("earnings_known", True) else " (earnings date unknown)"
         lines.append(f"{i}. {p['symbol']} ${p['last_close']:.2f}: up {p['up']}/{p['sessions']} (+{p['edge']:.0f} on SPY){flag}, "
-                     f"last {p['recent_sessions']}: {p['recent_up']}, avg night {p['avg_night']:+.2f}%{earn}")
+                     f"last {p['recent_sessions']}: {p['recent_up']}, avg night {p['avg_night']:+.2f}%{_net(p)}{earn}")
     rec = t.get("record") or {}
     if rec.get("nights"):
-        lines.append(f"Picks so far: up {rec['up']} of {rec['nights']} nights, avg {rec['avg']:+.2f}%.")
+        lines.append(f"Picks so far: up {rec['up']} of {rec['nights']} nights, avg {rec['avg']:+.2f}%{_net(rec)}.")
     if t.get("big"):
         spy_avg, spy_typ = t.get("spy_avg_night"), t.get("spy_typical_night")
         lines.append("Biggest average nights, bigger moves both ways"
@@ -376,20 +412,24 @@ def message(t: dict, now_et: datetime) -> str:
             flag = "" if p["beyond_chance"] else " (within chance)"
             few = " (mostly a few big nights)" if p.get("few_nights") else ""
             earn = "" if p.get("earnings_known", True) else " (earnings date unknown)"
-            lines.append(f"{i}. {p['symbol']} ${p['last_close']:.2f}: avg night {p['avg_night']:+.2f}%, "
+            lines.append(f"{i}. {p['symbol']} ${p['last_close']:.2f}: avg night {p['avg_night']:+.2f}%{_net(p)}, "
                          f"typical {_pct(p.get('typical_night'))}{few}{flag}, up {p['up']}/{p['sessions']}, "
                          f"up nights {_pct(p.get('avg_up_night'))} / down {_pct(p.get('avg_down_night'))}, "
                          f"last {p['recent_sessions']} avg {p['recent_avg_night']:+.2f}%{earn}")
         rec_big = t.get("record_big") or {}
         if rec_big.get("nights"):
-            lines.append(f"These picks so far: up {rec_big['up']} of {rec_big['nights']} nights, avg {rec_big['avg']:+.2f}%.")
+            lines.append(f"These picks so far: up {rec_big['up']} of {rec_big['nights']} nights, avg {rec_big['avg']:+.2f}%{_net(rec_big)}.")
+    for note in t.get("notes", []):
+        lines.append(note + ".")
+    if isinstance(t.get("cost_bp"), (int, float)) and isinstance(t.get("night_cost"), (int, float)):
+        lines.append(f"After costs: {t['cost_bp']:g}bp on each buy and sell, {t['night_cost']:.2f}% a night.")
+    lines.append(t["note"])
+    # last: a long message is cut from the end (Telegram's 4,000 characters),
+    # and what was left out matters least
     for label, xs in (("Left out", [x for x in t["left_out"] if x.get("list", "picks") == "picks"]),
                       ("Left out of the biggest average nights", [x for x in t["left_out"] if x.get("list") == "big"])):
         if xs:
             lines.append(f"{label}: " + "; ".join(f"{x['symbol']} ({x['why']})" for x in xs))
-    for note in t.get("notes", []):
-        lines.append(note + ".")
-    lines.append(t["note"])
     return "\n".join(lines)
 
 

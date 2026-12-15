@@ -96,10 +96,12 @@ const BIG = {
 const PICKS = {
   ok: true,
   picks: [{ symbol: "GE", up: 63, sessions: 100, up_pct: 63, recent_up: 13, recent_sessions: 20, edge: 6.2,
-            beyond_chance: false, avg_night: 0.16, last_close: 338.4, earnings_known: false }],
+            beyond_chance: false, avg_night: 0.16, avg_after_costs: 0.12, last_close: 338.4, earnings_known: false }],
   left_out: [{ symbol: "KO", why: "goes ex-dividend $0.53 at the next open" }],
   notes: ["Earnings dates could not be checked"],
-  record: { nights: 4, up: 3, avg: 0.21 },
+  record: { nights: 4, up: 3, avg: 0.21, avg_after_costs: 0.17 },
+  cost_bp: 2,
+  night_cost: 0.04,
   big: [{ symbol: "NET", avg_night: 0.43, typical_night: 0.13, few_nights: true, beyond_chance: false,
           recent_avg_night: 1.05, recent_sessions: 20, up: 53, sessions: 100, avg_up_night: 2.25,
           avg_down_night: -1.63, last_close: 311.54 }],
@@ -155,7 +157,8 @@ describe("MarketScreen", () => {
     expect(await findByText("$338.40")).toBeTruthy();
     expect(getByText(/up 63\/100 nights \(\+6 on SPY\), within chance · last 20: 13 · avg night \+0\.16%/)).toBeTruthy();
     expect(getByText(/Left out: KO \(goes ex-dividend \$0\.53 at the next open\)/)).toBeTruthy();
-    expect(getByText(/Picks so far: up 3 of 4 nights, avg \+0\.21%/)).toBeTruthy();
+    expect(getByText(/Picks so far: up 3 of 4 nights, avg \+0\.21% \(\+0\.17% after costs\)\. After costs: 2bp on each buy and sell, 0\.04% a night\./)).toBeTruthy();
+    expect(getByText(/avg night \+0\.16% \(\+0\.12% after costs\)/)).toBeTruthy();
     expect(getByText(/earnings date unknown/)).toBeTruthy();
     expect(getByText("Earnings dates could not be checked.")).toBeTruthy();
     expect(getByText(/Biggest average nights, bigger moves both ways \(SPY \+0\.08%\)/)).toBeTruthy();

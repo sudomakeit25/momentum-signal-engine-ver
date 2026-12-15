@@ -1,4 +1,4 @@
-import { avgTypical, bigDays, bigDetail, bigPickLine, leftOutLines, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
+import { afterCosts, avgTypical, bigDays, bigDetail, bigPickLine, costLine, leftOutLines, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
 
 describe("gapStats helpers", () => {
   it("counts with a share, and nothing to count", () => {
@@ -99,5 +99,31 @@ describe("left out, by list", () => {
       "Left out: A (reports earnings before the next open); C (x)",
       "Left out of the biggest average nights: B (goes ex-dividend $0.50 at the next open)",
     ]);
+  });
+});
+
+
+describe("after costs", () => {
+  it("shows an average night less the night's trading cost, or nothing from an older server", () => {
+    expect(afterCosts(0.12)).toBe(" (+0.12% after costs)");
+    expect(afterCosts(-0.02)).toBe(" (-0.02% after costs)");
+    expect(afterCosts(0)).toBe(" (+0.00% after costs)");                     // signed like the Telegram text
+    expect(afterCosts(null)).toBe("");
+    expect(afterCosts(undefined)).toBe("");
+    expect(afterCosts(Number.NaN)).toBe("");
+  });
+  it("adds it to the record and the second list's line", () => {
+    expect(recordLine({ nights: 4, up: 3, avg: 0.21, avg_after_costs: 0.17 })).toBe(
+      "Picks so far: up 3 of 4 nights, avg +0.21% (+0.17% after costs)");
+    const p = { symbol: "NET", avg_night: 0.43, avg_after_costs: 0.39, typical_night: 0.13, few_nights: true,
+                beyond_chance: false, recent_avg_night: 1.05, recent_sessions: 20, up: 53, sessions: 100,
+                avg_up_night: 2.25, avg_down_night: -1.63, last_close: 311.54 };
+    expect(bigPickLine(p)).toBe("avg night +0.43% (+0.39% after costs), typical +0.13% (mostly a few big nights), " +
+      "within chance · up nights +2.25% / down -1.63%");
+  });
+  it("names the assumed cost", () => {
+    expect(costLine({ cost_bp: 2, night_cost: 0.04 })).toBe("After costs: 2bp on each buy and sell, 0.04% a night");
+    expect(costLine({ cost_bp: 0.5, night_cost: 0.01 })).toBe("After costs: 0.5bp on each buy and sell, 0.01% a night");
+    expect(costLine({})).toBe("");
   });
 });

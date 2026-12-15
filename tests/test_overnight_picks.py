@@ -191,12 +191,16 @@ def test_message(screen):
     lines = m.splitlines()
     assert lines[0] == "MSE Tonight's overnight picks (Mon Dec 14)"
     assert lines[1] == "Up most nights from close to open, last 100 nights (SPY up 56%):"
-    assert lines[2] == "1. S01 $50.00: up 70/100 (+14 on SPY) (within chance), last 20: 12, avg night +0.20%"
+    assert lines[2] == ("1. S01 $50.00: up 70/100 (+14 on SPY) (within chance), last 20: 12, "
+                        "avg night +0.20% (+0.16% after costs)")
+
     assert "(earnings date unknown)" in lines[4] and lines[4].startswith("3. S03")
     assert "Left out: S00 (reports earnings before the next open)" in m
     # the record sits under its own list, before what was left out
     assert m.index("Picks so far: up 3 of 4 nights, avg +0.21%.") < m.index("Left out:")
-    assert lines[-1] == "Buy near the close, sell at the open. Past frequencies, not a forecast."
+    note = lines.index("Buy near the close, sell at the open. Past frequencies, not a forecast.")
+    assert lines[note - 1] == "After costs: 2bp on each buy and sell, 0.04% a night."
+    assert lines[note + 1:] and all(line.startswith("Left out") for line in lines[note + 1:])   # left out comes last
 
 
 def test_message_with_nothing_picked():
@@ -376,7 +380,7 @@ def test_record_counts_only_overnight_picks(monkeypatch):
     monkeypatch.setattr(scorecard, "_load", lambda: [
         {"kind": "overnight_pick", "outcome": {"night": 0.4}}, {"kind": "overnight_pick", "outcome": {"night": -0.2}},
         {"kind": "overnight_pick", "outcome": {}}, {"kind": "v_reversal", "outcome": {"night": 5.0}}])
-    assert op.record() == {"nights": 2, "up": 1, "avg": 0.1}
+    assert op.record() == {"nights": 2, "up": 1, "avg": 0.1, "avg_after_costs": 0.06}
 
 
 # --- wiring ---------------------------------------------------------------------------
@@ -511,7 +515,7 @@ def test_message_has_the_second_list(screen):
     t = op.tonight(now=MON_1540)
     m = op.message(t, MON_1540)
     assert "Biggest average nights, bigger moves both ways (SPY avg +0.07%, typical +0.05%):" in m
-    assert ("1. NET $309.43: avg night +0.43%, typical +0.13% (mostly a few big nights) (within chance), "
+    assert ("1. NET $309.43: avg night +0.43% (+0.39% after costs), typical +0.13% (mostly a few big nights) (within chance), "
             "up 53/100, up nights +0.70% / down -0.60%, last 20 avg +1.05%") in m
     assert "These picks so far: up 1 of 2 nights, avg +0.40%." in m
     # each record under its own list
@@ -531,8 +535,8 @@ def test_record_by_list(monkeypatch):
         {"kind": "overnight_pick", "outcome": {"night": 0.4}},
         {"kind": "overnight_pick_big", "outcome": {"night": -1.0}},
         {"kind": "overnight_pick_big", "outcome": {"night": 2.0}}])
-    assert op.record() == {"nights": 1, "up": 1, "avg": 0.4}
-    assert op.record(op.BIG_KIND) == {"nights": 2, "up": 1, "avg": 0.5}
+    assert op.record() == {"nights": 1, "up": 1, "avg": 0.4, "avg_after_costs": 0.36}
+    assert op.record(op.BIG_KIND) == {"nights": 2, "up": 1, "avg": 0.5, "avg_after_costs": 0.46}
 
 
 
@@ -679,3 +683,102 @@ def test_an_ex_dividend_stock_is_named_under_the_second_list(screen):
     t = op.tonight(now=MON_1540)
     assert [b["symbol"] for b in t["big"]] == ["B1"]
     assert t["left_out"] == [{"symbol": "DIV", "list": "big", "why": "goes ex-dividend $0.25 at the next open"}]
+
+
+
+@pytest.mark.parametrize("bp, night", [(2.0, 0.04), (0, 0.0), (5, 0.1), (0.5, 0.01), (100, 2.0),
+                                       (-1, 0.04), (100.5, 0.04), (float("nan"), 0.04), ("abc", 0.04), (None, 0.04)])
+def test_the_cost_of_a_night(monkeypatch, bp, night):
+    """Two trades a night at settings.overnight_cost_bp each; anything missing,
+    negative, over 100 or not a number falls back to 2bp."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "overnight_cost_bp", bp)
+    assert op.night_cost() == night
+    assert op.cost_bp() == (bp if night != 0.04 or bp == 2.0 else 2.0)
+
+
+def test_the_setting_is_declared():
+    from config.settings import Settings
+    assert Settings.model_fields["overnight_cost_bp"].default == 2.0
+    assert Settings(overnight_cost_bp="3.5").overnight_cost_bp == 3.5          # read from the environment as text
+
+
+def test_after_costs():
+    assert op.after_costs(0.2, 0.04) == 0.16
+    assert op.after_costs(0.02, 0.04) == -0.02                                # a small edge can lose after costs
+    assert op.after_costs(None, 0.04) is None and op.after_costs("x", 0.04) is None
+    assert op.after_costs(0.3333, 0.04) == 0.29
+    assert op.after_costs(0.2, 0.1) == 0.1                                     # the cost given, not the setting's
+
+
+def test_every_pick_and_record_carries_the_figure_at_the_set_cost(screen, monkeypatch):
+    from config.settings import settings
+    monkeypatch.setattr(settings, "overnight_cost_bp", 5)
+    _big_screen(screen, 3, [row("BIG", 50, avg=0.9)], [row("BIG", 50, 20, avg=0.3)])
+    t = op.tonight(now=MON_1540)
+    assert t["cost_bp"] == 5 and t["night_cost"] == 0.1
+    assert [(p["symbol"], p["avg_after_costs"]) for p in t["picks"]] == [("S00", 0.1), ("S01", 0.1), ("S02", 0.1)]
+    assert [(b["symbol"], b["avg_after_costs"]) for b in t["big"]] == [("BIG", 0.8)]
+    m = op.message(t, MON_1540)
+    assert "After costs: 5bp on each buy and sell, 0.10% a night." in m
+    assert "1. BIG $50.00: avg night +0.90% (+0.80% after costs), typical" in m
+    with_records = {**t, "record": {"nights": 4, "up": 3, "avg": 0.21, "avg_after_costs": 0.11},
+                    "record_big": {"nights": 2, "up": 1, "avg": 0.4, "avg_after_costs": 0.3}}
+    m = op.message(with_records, MON_1540)
+    assert "Picks so far: up 3 of 4 nights, avg +0.21% (+0.11% after costs)." in m
+    assert "These picks so far: up 1 of 2 nights, avg +0.40% (+0.30% after costs)." in m
+
+
+def test_the_record_after_costs_uses_the_unrounded_average(monkeypatch):
+    from config.settings import settings
+    from src.scanner import scorecard
+    recs = [{"kind": op.KIND, "outcome": {"night": v}} for v in (0.333, 0.333, 0.334, -0.001)]
+    monkeypatch.setattr(scorecard, "_load", lambda: recs)
+    assert op.record() == {"nights": 4, "up": 3, "avg": 0.25, "avg_after_costs": 0.21}
+    # a quarter of a basis point a trade: 0.2449 - 0.005 is 0.24; rounding first would give 0.23
+    monkeypatch.setattr(settings, "overnight_cost_bp", 0.25)
+    monkeypatch.setattr(scorecard, "_load", lambda: [{"kind": op.KIND, "outcome": {"night": 0.2449}}] * 2)
+    assert op.record() == {"nights": 2, "up": 2, "avg": 0.24, "avg_after_costs": 0.24}
+    monkeypatch.setattr(scorecard, "_load", lambda: [])
+    assert op.record() == {"nights": 0, "up": 0, "avg": None, "avg_after_costs": None}
+
+
+def test_a_build_without_the_figure_reads_as_before():
+    t = {"picks": [{"symbol": "A", "last_close": 10.0, "up": 60, "sessions": 100, "edge": 4, "beyond_chance": False,
+                    "recent_sessions": 20, "recent_up": 12, "avg_night": 0.2}],
+         "big": [], "left_out": [], "notes": [], "record": {"nights": 2, "up": 1, "avg": 0.1},
+         "spy_up_pct": 56.0, "spy_sessions": 100, "note": "x"}
+    m = op.message(t, MON_1540)
+    assert "after costs" not in m.lower() and "avg night +0.20%" in m and "avg +0.10%." in m
+
+
+
+@pytest.mark.parametrize("raw, bp", [("3.5", 3.5), ("0", 0.0), ("", 2.0), ("abc", 2.0), ("nan", 2.0),
+                                     ("inf", 2.0), ("1e400", 2.0), ("-5", 2.0), ("100.5", 2.0), (None, 2.0)])
+def test_a_bad_cost_setting_never_stops_the_server(monkeypatch, raw, bp):
+    """Settings are read when the server starts: a blank or wrong value means 2."""
+    from config.settings import Settings
+    if raw is None:
+        monkeypatch.delenv("OVERNIGHT_COST_BP", raising=False)
+    else:
+        monkeypatch.setenv("OVERNIGHT_COST_BP", raw)
+    assert Settings(_env_file=None).overnight_cost_bp == bp
+
+
+def test_a_long_message_loses_only_what_was_left_out(screen):
+    """Telegram takes 4,000 characters and the sender cuts from the end: the
+    picks, the cost and the note survive a busy earnings week."""
+    from src.notifications import telegram
+    _big_screen(screen, 70, [row(f"B{i:02d}", 50, avg=0.9 - i * 0.01) for i in range(40)],
+                [row(f"B{i:02d}", 50, 20, avg=0.3) for i in range(40)])
+    screen["earnings"] = {f"S{i:02d}" for i in range(40)} | {f"B{i:02d}" for i in range(30)}
+    t = op.tonight(now=MON_1540)
+    m = op.message(t, MON_1540)
+    assert len(m) > telegram.MAX_CHARS
+    sent = telegram._fit(m)
+    assert len(t["picks"]) == 10 and len(t["big"]) == 5
+    for p in t["picks"] + t["big"]:
+        assert f" {p['symbol']} $" in sent
+    assert "After costs: 2bp on each buy and sell, 0.04% a night." in sent
+    assert "Buy near the close, sell at the open. Past frequencies, not a forecast." in sent
+    assert sent.endswith("(more not shown)")
