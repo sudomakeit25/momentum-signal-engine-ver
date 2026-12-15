@@ -37,7 +37,14 @@ import {
   recordLine,
   signedPct,
   upNights,
+  MARKET_SORT_LABEL,
+  chanceLine,
+  marketFlags,
+  marketLine,
+  marketReturns,
+  marketSummary,
   type OvernightSort,
+  type WholeMarketSort,
 } from "../../src/lib/gapStats";
 import { colors, radius, spacing } from "../../src/lib/theme";
 
@@ -106,6 +113,7 @@ export default function MarketScreen() {
         />
         <TonightCard />
         <OvernightCard />
+        <WholeMarketCard />
         <BigMoversCard />
         <CyclicalsCard
           data={cyclicals.data?.cyclicals ?? []}
@@ -897,6 +905,87 @@ function BigMoversCard() {
                 <Text style={styles.mono}>{bigDays(r)}</Text>
               </View>
               <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>{bigDetail(r)}</Text>
+            </Pressable>
+          </Link>
+        ))
+      )}
+    </View>
+  );
+}
+
+const MARKET_SORTS: WholeMarketSort[] = ["typical", "t", "recent"];
+
+// The weekly whole-market scan (GET /whole-market): every liquid US stock
+// whose nights held up over 100 and the last 20, after costs.
+function WholeMarketCard() {
+  const [sort, setSort] = useState<WholeMarketSort>("typical");
+  const q = useQuery({
+    queryKey: ["whole-market", sort],
+    queryFn: () => api.wholeMarket(sort, 15),
+    staleTime: 30 * 60_000,
+    // the first build takes a minute or two: ask again until it is there
+    refetchInterval: (query) => (query.state.data?.retry ? 60_000 : false),
+  });
+  const d = q.data?.ok ? q.data : null;
+  const chance = chanceLine(d?.summary);
+  const luck = d?.summary && (d.summary.t2 ?? 0) <= (d.summary.chance_t2 ?? 0);
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>WHOLE MARKET · WEEKLY</Text>
+      {d ? (
+        <>
+          <Text style={[styles.muted, { fontSize: 11 }]}>{marketSummary(d)}</Text>
+          {chance ? (
+            <Text style={[styles.muted, { fontSize: 11, marginBottom: 6, color: luck ? colors.amber : colors.textMuted }]}>
+              {chance}.
+            </Text>
+          ) : null}
+        </>
+      ) : null}
+      <View style={{ flexDirection: "row", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+        {MARKET_SORTS.map((s) => (
+          <Pressable
+            key={s}
+            onPress={() => setSort(s)}
+            style={{
+              borderWidth: 1,
+              borderColor: sort === s ? colors.primary : colors.border,
+              borderRadius: radius.sm,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+            }}
+          >
+            <Text style={{ color: sort === s ? colors.primary : colors.textMuted, fontSize: 11 }}>
+              {MARKET_SORT_LABEL[s]}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} />
+      ) : !d ? (
+        <Text style={styles.muted}>{q.data?.note ?? "Could not load the whole-market scan."}</Text>
+      ) : (
+        d.rows.map((r) => (
+          <Link key={r.symbol} href={`/instrument/${r.symbol}`} asChild>
+            <Pressable
+              style={({ pressed }) => [
+                { paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle },
+                pressed && { opacity: 0.6 },
+              ]}
+            >
+              <View style={styles.row}>
+                <Text style={styles.mono}>{r.symbol}</Text>
+                <Text style={styles.mono}>${r.price.toFixed(2)}</Text>
+              </View>
+              <Text style={[styles.muted, { fontSize: 11 }]} numberOfLines={1}>
+                {r.name}
+              </Text>
+              <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>{marketLine(r)}</Text>
+              <Text style={[styles.muted, { fontSize: 11 }]}>{marketReturns(r)}</Text>
+              {marketFlags(r) ? (
+                <Text style={[styles.muted, { fontSize: 11, color: colors.amber }]}>{marketFlags(r)}</Text>
+              ) : null}
             </Pressable>
           </Link>
         ))

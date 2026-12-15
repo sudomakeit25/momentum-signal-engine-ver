@@ -509,6 +509,14 @@ def _intraday_scan_loop():
             # hours too, because the refresh loop's alerts can fire any time.
             retry_failed_telegram()
 
+            # The weekly whole-market overnight scan (src/scanner/whole_market.py):
+            # a background build when the last one is a week old, at quiet times.
+            try:
+                from src.scanner import whole_market
+                whole_market.maybe_refresh()
+            except Exception as e:
+                logger.warning("Whole-market scan check failed: %s", e)
+
             if not _is_market_hours_et():
                 _stop_event.wait(_INTRADAY_INTERVAL)
                 continue

@@ -5,7 +5,7 @@
 import Constants from "expo-constants";
 
 import type { BuyCheck } from "./buyCheck";
-import type { GapStats, OvernightPicks, OvernightScreen, OvernightSort } from "./gapStats";
+import type { GapStats, OvernightPicks, OvernightScreen, OvernightSort, WholeMarket, WholeMarketSort } from "./gapStats";
 
 const DEFAULT = "https://momentum-signal-engine.onrender.com";
 export const API_BASE: string =
@@ -46,6 +46,9 @@ export const api = {
     request<OvernightScreen>("/overnight-screen", { sessions, sort, limit }),
 
   overnightPicks: () => request<OvernightPicks>("/overnight-picks"),
+
+  wholeMarket: (sort: WholeMarketSort = "typical", limit = 15) =>
+    request<WholeMarket>("/whole-market", { sort, limit }),
 
   trends: (symbol: string) =>
     request<TrendsResponse>(`/trends/${symbol}`),

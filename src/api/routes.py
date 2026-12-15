@@ -2971,6 +2971,21 @@ def overnight_picks_route():
     return overnight_picks.tonight()
 
 
+@router.get("/whole-market")
+def whole_market_route(
+    sort: str = Query(default="typical"),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    """The weekly whole-market overnight scan: every liquid US stock whose
+    nights from the close to the open held up over the last 100 and the last
+    20, after costs, with how many beat SPY by 2 and 3 standard errors against
+    how many would by chance. Sort by typical, t, up, recent, net100 or avg
+    (src/scanner/whole_market.py). Starts a background build when the stored
+    one is a week old; "retry" says to ask again in a minute."""
+    from src.scanner import whole_market
+    return whole_market.view(sort=sort, limit=limit)
+
+
 @router.get("/overnight-screen")
 def overnight_screen_route(
     sessions: int = Query(default=20),
