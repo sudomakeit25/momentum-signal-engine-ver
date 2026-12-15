@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -12,6 +13,24 @@ class Settings(BaseSettings):
     # Cache
     cache_dir: str = ".cache"
     cache_ttl_minutes: int = 15
+
+    # Tonight's overnight picks: what one trade costs, in basis points (0.01%),
+    # on each buy at the close and each sell at the open: half the spread,
+    # slippage and fees. The picks show each average night and record after
+    # two of these. Market-on-close and market-on-open orders trade at the
+    # auction prices, so liquid stocks can cost less; thin ones more.
+    overnight_cost_bp: float = 2.0
+
+    @field_validator("overnight_cost_bp", mode="before")
+    @classmethod
+    def _cost_bp_or_default(cls, v):
+        """A blank, non-numeric or out-of-range value means the default (2),
+        never a server that fails to start."""
+        try:
+            bp = float(v)
+        except (TypeError, ValueError):
+            return 2.0
+        return bp if 0 <= bp <= 100 else 2.0              # NaN and infinity fail this too
 
     # Scanner defaults
     scan_min_price: float = 5.0

@@ -139,12 +139,14 @@ export type OvernightPick = {
   edge: number;
   beyond_chance: boolean;
   avg_night: number;
+  avg_after_costs?: number | null;
   last_close: number;
   earnings_known?: boolean;
 };
 export type OvernightBigPick = {
   symbol: string;
   avg_night: number;
+  avg_after_costs?: number | null;
   typical_night?: number | null;
   few_nights?: boolean;
   beyond_chance: boolean;
@@ -163,10 +165,12 @@ export type OvernightPicks = {
   picks: OvernightPick[];
   big?: OvernightBigPick[];
   spy_avg_night?: number | null;
-  record_big?: { nights: number; up: number; avg: number | null };
+  record_big?: { nights: number; up: number; avg: number | null; avg_after_costs?: number | null };
+  cost_bp?: number;
+  night_cost?: number;
   left_out: { symbol: string; why: string; list?: "picks" | "big" }[];
   notes?: string[];
-  record?: { nights: number; up: number; avg: number | null };
+  record?: { nights: number; up: number; avg: number | null; avg_after_costs?: number | null };
   note?: string;
 };
 
@@ -179,7 +183,7 @@ export function pickLine(p: OvernightPick): string {
 export function bigPickLine(p: OvernightBigPick): string {
   const few = p.few_nights ? " (mostly a few big nights)" : "";
   return (
-    `avg night ${signedPct(p.avg_night, 2)}, typical ${signedPct(p.typical_night ?? null, 2)}${few}, ` +
+    `avg night ${signedPct(p.avg_night, 2)}${afterCosts(p.avg_after_costs)}, typical ${signedPct(p.typical_night ?? null, 2)}${few}, ` +
     `${p.beyond_chance ? "beyond" : "within"} chance · ` +
     `up nights ${signedPct(p.avg_up_night, 2)} / down ${signedPct(p.avg_down_night, 2)}`
   );
@@ -204,6 +208,19 @@ export function leftOutLines(xs: OvernightPicks["left_out"]): string[] {
 
 export function recordLine(r: OvernightPicks["record"]): string {
   return r && r.nights > 0 && r.avg != null
-    ? `Picks so far: up ${r.up} of ${r.nights} nights, avg ${signedPct(r.avg, 2)}`
+    ? `Picks so far: up ${r.up} of ${r.nights} nights, avg ${signedPct(r.avg, 2)}${afterCosts(r.avg_after_costs)}`
     : "No scored picks yet";
+}
+
+// " (+0.12% after costs)": an average night less a buy at the close and a sell
+// at the open; nothing from an older server without the figure.
+export function afterCosts(v: number | null | undefined): string {
+  return v == null || !Number.isFinite(v) ? "" : ` (${signedPct(v, 2)} after costs)`;
+}
+
+// "After costs: 2bp on each buy and sell, 0.04% a night", or "" from an older server.
+export function costLine(d: Pick<OvernightPicks, "cost_bp" | "night_cost">): string {
+  return d.cost_bp != null && d.night_cost != null
+    ? `After costs: ${d.cost_bp}bp on each buy and sell, ${d.night_cost.toFixed(2)}% a night`
+    : "";
 }
