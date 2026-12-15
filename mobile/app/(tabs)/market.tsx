@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "expo-router";
+import { useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -22,6 +23,7 @@ import {
   SqueezeCandidate,
 } from "../../src/lib/api";
 import { entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
+import { SORT_LABEL, bigDays, bigDetail, nightSizes, signedPct, upNights, type OvernightSort } from "../../src/lib/gapStats";
 import { colors, radius, spacing } from "../../src/lib/theme";
 
 export default function MarketScreen() {
@@ -87,6 +89,8 @@ export default function MarketScreen() {
           data={squeeze.data ?? []}
           loading={squeeze.isLoading}
         />
+        <OvernightCard />
+        <BigMoversCard />
         <CyclicalsCard
           data={cyclicals.data?.cyclicals ?? []}
           loading={cyclicals.isLoading}
@@ -662,6 +666,140 @@ function IpoCard({
             </View>
           ))}
         </>
+      )}
+    </View>
+  );
+}
+
+// Stocks that most often go up overnight (any amount), over the last 100 sessions
+// (GET /overnight-screen, src/scanner/gap_stats.py; the web Overnight page has
+// the full table).
+const OVERNIGHT_SORTS: OvernightSort[] = ["opened_higher", "night_minus_day", "up_night_down_day"];
+const OVERNIGHT_SESSIONS = 100;
+
+function OvernightCard() {
+  const [sort, setSort] = useState<OvernightSort>("opened_higher");
+  const q = useQuery({
+    queryKey: ["overnight-screen", OVERNIGHT_SESSIONS, sort],
+    queryFn: () => api.overnightScreen(OVERNIGHT_SESSIONS, sort, 10),
+    staleTime: 30 * 60_000,
+    // "busy, try again in a minute" (or a failed load) is asked again a minute later
+    refetchInterval: (query) => (query.state.data?.retry ? 60_000 : false),
+  });
+  const rows = q.data?.ok ? q.data.rows : [];
+  const spy = q.data?.ok ? q.data.baseline : null;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>UP OVERNIGHT · LAST {OVERNIGHT_SESSIONS} NIGHTS</Text>
+      {spy ? (
+        <Text style={[styles.muted, { fontSize: 11, marginBottom: 6 }]}>
+          Yardstick: SPY went up {upNights(spy)} of nights.
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: "row", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+        {OVERNIGHT_SORTS.map((s) => (
+          <Pressable
+            key={s}
+            onPress={() => setSort(s)}
+            style={{
+              borderWidth: 1,
+              borderColor: sort === s ? colors.primary : colors.border,
+              borderRadius: radius.sm,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+            }}
+          >
+            <Text style={{ color: sort === s ? colors.primary : colors.textMuted, fontSize: 11 }}>
+              {SORT_LABEL[s]}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} />
+      ) : rows.length === 0 ? (
+        <Text style={styles.muted}>{q.data?.note ?? "Could not load the screen."}</Text>
+      ) : (
+        rows.map((r) => (
+          <Link key={r.symbol} href={`/instrument/${r.symbol}`} asChild>
+            <Pressable
+              style={({ pressed }) => [
+                { paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle },
+                pressed && { opacity: 0.6 },
+              ]}
+            >
+              <View style={styles.row}>
+                <Text style={styles.mono}>{r.symbol}</Text>
+                <Text style={styles.mono}>up {upNights(r)}</Text>
+              </View>
+              <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>
+                {nightSizes(r)} · overnight {signedPct(r.overnight_total)} vs day {signedPct(r.day_total)} · up
+                then down {r.up_night_down_day}x
+              </Text>
+            </Pressable>
+          </Link>
+        ))
+      )}
+    </View>
+  );
+}
+
+// Stocks with the most days that closed 5% or more from the prior close, last
+// 20 sessions (about a month). The web 5% Movers page has the full table.
+const BIG_SORTS: OvernightSort[] = ["big_days", "big_up", "big_down"];
+
+function BigMoversCard() {
+  const [sort, setSort] = useState<OvernightSort>("big_days");
+  const q = useQuery({
+    queryKey: ["overnight-screen", 20, sort],
+    queryFn: () => api.overnightScreen(20, sort, 10),
+    staleTime: 30 * 60_000,
+    refetchInterval: (query) => (query.state.data?.retry ? 60_000 : false),
+  });
+  const rows = q.data?.ok ? q.data.rows : [];
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>5% MOVERS · LAST MONTH</Text>
+      <View style={{ flexDirection: "row", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+        {BIG_SORTS.map((s) => (
+          <Pressable
+            key={s}
+            onPress={() => setSort(s)}
+            style={{
+              borderWidth: 1,
+              borderColor: sort === s ? colors.primary : colors.border,
+              borderRadius: radius.sm,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+            }}
+          >
+            <Text style={{ color: sort === s ? colors.primary : colors.textMuted, fontSize: 11 }}>
+              {SORT_LABEL[s]}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} />
+      ) : rows.length === 0 ? (
+        <Text style={styles.muted}>{q.data?.note ?? "Could not load the screen."}</Text>
+      ) : (
+        rows.map((r) => (
+          <Link key={r.symbol} href={`/instrument/${r.symbol}`} asChild>
+            <Pressable
+              style={({ pressed }) => [
+                { paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle },
+                pressed && { opacity: 0.6 },
+              ]}
+            >
+              <View style={styles.row}>
+                <Text style={styles.mono}>{r.symbol}</Text>
+                <Text style={styles.mono}>{bigDays(r)}</Text>
+              </View>
+              <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>{bigDetail(r)}</Text>
+            </Pressable>
+          </Link>
+        ))
       )}
     </View>
   );

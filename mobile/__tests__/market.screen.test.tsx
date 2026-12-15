@@ -1,4 +1,5 @@
 import React from "react";
+import { fireEvent, waitFor } from "@testing-library/react-native";
 import { renderWithProviders } from "./_helpers";
 import MarketScreen from "../app/(tabs)/market";
 
@@ -64,7 +65,37 @@ const SQUEEZE = [
   },
 ];
 
+const OVERNIGHT = {
+  ok: true,
+  sessions: 20,
+  sort: "opened_higher",
+  rows: [
+    { symbol: "GE", sessions: 100, opened_higher: 63, opened_higher_pct: 63, up_night_down_day: 30,
+      avg_up_night: 0.78, avg_down_night: -0.87, overnight_avg: 0.19, day_avg: -0.14,
+      overnight_total: 18.6, day_total: -14.3, night_minus_day: 32.9, last_close: 346.19,
+      from: "2026-07-23", to: "2026-12-11" },
+  ],
+  baseline: { symbol: "SPY", sessions: 100, opened_higher: 56, opened_higher_pct: 56, up_night_down_day: 25,
+    avg_up_night: 0.48, avg_down_night: -0.46, overnight_avg: 0.07, day_avg: -0.11,
+    overnight_total: 6.9, day_total: -11.5, night_minus_day: 18.4, last_close: 705.29,
+    from: "2026-07-23", to: "2026-12-11" },
+};
+
+const BIG = {
+  ok: true,
+  sessions: 20,
+  sort: "big_days",
+  rows: [
+    { symbol: "NBIS", sessions: 20, opened_higher: 10, opened_higher_pct: 50, up_night_down_day: 7,
+      overnight_avg: 0.1, day_avg: -1.2, overnight_total: 1.3, day_total: -35.3, night_minus_day: 36.6,
+      last_close: 84.29, big_up: 6, big_down: 9, big_days: 15, big_swing_days: 19, biggest_up: 20.3,
+      biggest_down: -16.1, from: "2026-11-13", to: "2026-12-11" },
+  ],
+};
+
 function routeFetch(url: string) {
+  if (url.includes("/overnight-screen") && url.includes("sort=big_")) return BIG;
+  if (url.includes("/overnight-screen")) return OVERNIGHT;
   if (url.includes("/breadth")) return BREADTH;
   if (url.includes("/market/regime")) return REGIME;
   if (url.includes("/sectors/flow")) return SECTORS;
@@ -100,5 +131,29 @@ describe("MarketScreen", () => {
     expect(await findByText("WDAY")).toBeTruthy();
     expect(await findByText(/6\.2d to cover/i)).toBeTruthy();
     expect(await findByText("85")).toBeTruthy(); // rounded squeeze score
+  });
+
+  it("renders the 5% movers card", async () => {
+    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText("5% MOVERS · LAST MONTH")).toBeTruthy();
+    expect(await findByText("NBIS")).toBeTruthy();
+    expect(getByText("15 5% days (6 up, 9 down)")).toBeTruthy();
+    expect(getByText("biggest +20.3% / -16.1% · swung 5%+ on 19")).toBeTruthy();
+  });
+
+  it("renders the overnight card and switches its ranking", async () => {
+    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/UP OVERNIGHT · LAST 100 NIGHTS/)).toBeTruthy();
+    expect(await findByText("GE")).toBeTruthy();
+    expect(getByText("up 63% (63/100)")).toBeTruthy();
+    expect(getByText(/avg up night \+0\.78%, avg down night -0\.87% · overnight \+18\.6% vs day -14\.3% · up\s+then down 30x/)).toBeTruthy();
+    expect(getByText("Yardstick: SPY went up 56% (56/100) of nights.")).toBeTruthy();
+    fireEvent.press(getByText("Up night, down day"));
+    const calls = (global as unknown as { fetch: jest.Mock }).fetch.mock.calls.map((c) => String(c[0]));
+    await waitFor(() => {
+      const now = (global as unknown as { fetch: jest.Mock }).fetch.mock.calls.map((c) => String(c[0]));
+      expect(now.some((u) => u.includes("sort=up_night_down_day"))).toBe(true);
+    });
+    expect(calls.some((u) => u.includes("/overnight-screen") && u.includes("sort=opened_higher"))).toBe(true);
   });
 });

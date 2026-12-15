@@ -128,6 +128,23 @@ def run(name: str, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
 
+class Busy(RuntimeError):
+    """Another heavy step still held the guard when a waiting request gave up."""
+
+
+def try_run(name: str, wait: float, fn, *args, **kwargs):
+    """Like run(), for a request a person is waiting on: if another heavy step
+    still holds the guard after `wait` seconds, raise Busy instead of waiting
+    the full WAIT_LIMIT (the background loops keep run())."""
+    if not _lock.acquire(timeout=wait):
+        raise Busy(name)
+    try:
+        with heavy(name):                 # re-entrant: records the step like run()
+            return fn(*args, **kwargs)
+    finally:
+        _lock.release()
+
+
 def should_skip(name: str) -> bool:
     """True when an optional step should not run now: memory is above
     SKIP_OPTIONAL_ABOVE_MB even after freeing what can be freed. Always False

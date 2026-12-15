@@ -2961,6 +2961,33 @@ def screener_preset_run(
     return result
 
 
+@router.get("/overnight-screen")
+def overnight_screen_route(
+    sessions: int = Query(default=20),
+    sort: str = Query(default="opened_higher"),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """Which stocks keep opening above the prior close: over the last 10, 20,
+    60 or 100 sessions, how often each opened higher, and gained at least
+    0.5% overnight, its move overnight against its move during the day, and
+    how often it rose overnight and fell by the close, with SPY as the
+    yardstick; and its 5% days (closed 5%+ up or down, or swung 5%+ high to
+    low). Sort by opened_higher, half_net, up_half, night_minus_day,
+    up_night_down_day, big_days, big_up or big_down (src/scanner/gap_stats.py)."""
+    from src.scanner import gap_stats
+    return gap_stats.overnight_screen(sessions=sessions, sort=sort, limit=limit)
+
+
+@router.get("/gap-stats/{symbol}")
+def gap_stats_route(symbol: str):
+    """How often the stock opened above or below the prior close over the
+    last 20, 60 and 250 sessions, the average gap, what the gaps did that day
+    (held, kept part, filled), and today's gap against that history
+    (src/scanner/gap_stats.py)."""
+    from src.scanner import gap_stats
+    return gap_stats.gap_stats(symbol)
+
+
 @router.get("/buy-check/{symbol}")
 def buy_check_route(symbol: str):
     """"Buy now?" for one stock: BUY, WAIT or AVOID from today's intraday

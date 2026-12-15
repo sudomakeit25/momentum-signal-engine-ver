@@ -111,11 +111,27 @@ const BUY_CHECK_BUY = {
   note: "A fixed rule set, not advice.",
 };
 
+const GAP_STATS = {
+  ok: true,
+  symbol: "NVDA",
+  windows: [
+    {
+      sessions: 20,
+      up: { n: 8, avg_gap: 4.63, held: 2, kept: 4, filled: 3 },
+      down: { n: 12, avg_gap: -3.29, held: 5, kept: 7, filled: 6 },
+      level: 0,
+    },
+  ],
+  today: { date: "2026-12-14", open: 4.55, prev_close: 4.585, gap: -0.76, smaller_than: 20, of: 131 },
+  note: "Past frequencies, not a forecast.",
+};
+
 let buyCheckReply: unknown = BUY_CHECK_BUY;
 let analyzerReply: unknown = ANALYZER;
 
 function routeFetch(url: string) {
   if (url.includes("/buy-check/")) return buyCheckReply;
+  if (url.includes("/gap-stats/")) return GAP_STATS;
   if (url.includes("/analyzer/")) return analyzerReply;
   if (url.includes("/trends/")) return TRENDS;
   if (url.includes("/seasonality")) return SEASONALITY;
@@ -185,6 +201,14 @@ describe("InstrumentScreen", () => {
     expect(getByText("$107.00")).toBeTruthy();
     expect(getByText(/right at the close 57% of 47/)).toBeTruthy();
     expect(getByText(/Checked 10:47 ET, chart bars to 10:30 ET, live price \$99\.00/)).toBeTruthy();
+  });
+
+  it("Overview shows the Gaps card with today's gap and each window", async () => {
+    const { findByText, getByText } = renderWithProviders(<InstrumentScreen />);
+    expect(await findByText("Gaps")).toBeTruthy();
+    expect(await findByText(/Today opened -0\.76%/)).toBeTruthy();
+    expect(getByText("Last 20: opened higher 8 (40%), lower 12 (60%)")).toBeTruthy();
+    expect(getByText(/Gap ups avg \+4\.63%: kept going 2 \(25%\)/)).toBeTruthy();
   });
 
   it("Buy now? shows the reason when the symbol is not a ticker", async () => {

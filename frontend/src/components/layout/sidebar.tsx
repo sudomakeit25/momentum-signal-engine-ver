@@ -56,6 +56,8 @@ import {
   Flame,
   ClipboardCheck,
   Bot,
+  MoonStar,
+  TrendingUpDown,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
@@ -73,6 +75,8 @@ const NAV_SECTIONS: NavSection[] = [
       { href: "/intraday", label: "Intraday Movers", icon: Zap },
       { href: "/catalyst-watch", label: "Catalyst Watch", icon: Flame },
       { href: "/spike-watch", label: "Spike Watch", icon: Activity },
+      { href: "/overnight", label: "Overnight", icon: MoonStar },
+      { href: "/big-movers", label: "5% Movers", icon: TrendingUpDown },
       { href: "/scorecard", label: "Scorecard", icon: ClipboardCheck },
       { href: "/instrument", label: "Instrument Search", icon: Rocket },
       { href: "/custom-screener", label: "Custom Screener", icon: SlidersHorizontal },
