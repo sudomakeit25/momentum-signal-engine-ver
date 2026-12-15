@@ -27,6 +27,9 @@ import {
   SORT_LABEL,
   bigDays,
   bigDetail,
+  bigPickLine,
+  avgTypical,
+  leftOutLines,
   nightSizes,
   pickLine,
   recordLine,
@@ -683,7 +686,7 @@ function IpoCard({
 }
 
 // Tonight's overnight picks (GET /overnight-picks, src/scanner/overnight_picks.py),
-// the same list Telegram gets at 15:35 New York time.
+// the same list Telegram gets at 15:25 New York time.
 function TonightCard() {
   const q = useQuery({
     queryKey: ["overnight-picks"],
@@ -719,11 +722,36 @@ function TonightCard() {
               </Link>
             ))
           )}
-          {d.left_out.length > 0 ? (
-            <Text style={[styles.muted, { fontSize: 11 }]}>
-              Left out: {d.left_out.map((x) => `${x.symbol} (${x.why})`).join("; ")}
-            </Text>
+          {(d.big ?? []).length > 0 ? (
+            <View style={{ gap: 4, marginTop: 4 }}>
+              <Text style={[styles.muted, { color: colors.text }]}>
+                Biggest average nights, bigger moves both ways
+                {d.spy_avg_night != null ? ` (SPY ${signedPct(d.spy_avg_night, 2)})` : ""}
+              </Text>
+              {(d.big ?? []).map((p) => (
+                <Link key={p.symbol} href={`/instrument/${p.symbol}`} asChild>
+                  <Pressable style={({ pressed }) => [{ paddingVertical: 4 }, pressed && { opacity: 0.6 }]}>
+                    <View style={styles.row}>
+                      <Text style={styles.mono}>{p.symbol}</Text>
+                      <Text style={styles.mono}>${p.last_close.toFixed(2)}</Text>
+                    </View>
+                    <Text style={[styles.muted, { fontSize: 11 }]}>
+                      {bigPickLine(p)} · last {p.recent_sessions} avg {signedPct(p.recent_avg_night, 2)}
+                      {p.earnings_known === false ? " · earnings date unknown" : ""}
+                    </Text>
+                  </Pressable>
+                </Link>
+              ))}
+              <Text style={[styles.muted, { fontSize: 11, color: colors.textDim }]}>
+                {recordLine(d.record_big).replace("Picks so far", "These picks so far")}
+              </Text>
+            </View>
           ) : null}
+          {leftOutLines(d.left_out).map((line) => (
+            <Text key={line} style={[styles.muted, { fontSize: 11 }]}>
+              {line}
+            </Text>
+          ))}
           {(d.notes ?? []).map((n) => (
             <Text key={n} style={[styles.muted, { fontSize: 11, color: colors.amber }]}>
               {n}.
@@ -741,7 +769,7 @@ function TonightCard() {
 // Stocks that most often go up overnight (any amount), over the last 100 sessions
 // (GET /overnight-screen, src/scanner/gap_stats.py; the web Overnight page has
 // the full table).
-const OVERNIGHT_SORTS: OvernightSort[] = ["opened_higher", "night_minus_day", "up_night_down_day"];
+const OVERNIGHT_SORTS: OvernightSort[] = ["opened_higher", "overnight_avg", "night_minus_day", "up_night_down_day"];
 const OVERNIGHT_SESSIONS = 100;
 
 function OvernightCard() {
@@ -800,6 +828,7 @@ function OvernightCard() {
                 <Text style={styles.mono}>up {upNights(r)}</Text>
               </View>
               <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>
+                {sort === "overnight_avg" ? `${avgTypical(r)} · ` : ""}
                 {nightSizes(r)} · overnight {signedPct(r.overnight_total)} vs day {signedPct(r.day_total)} · up
                 then down {r.up_night_down_day}x
               </Text>

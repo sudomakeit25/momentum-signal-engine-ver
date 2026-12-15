@@ -1,4 +1,4 @@
-import { bigDays, bigDetail, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
+import { avgTypical, bigDays, bigDetail, bigPickLine, leftOutLines, nightSizes, pickLine, recordLine, share, sideLine, signedPct, todayLine, upNights, windowLine } from "../src/lib/gapStats";
 
 describe("gapStats helpers", () => {
   it("counts with a share, and nothing to count", () => {
@@ -68,5 +68,36 @@ describe("tonight's picks", () => {
     expect(recordLine({ nights: 4, up: 3, avg: 0.21 })).toBe("Picks so far: up 3 of 4 nights, avg +0.21%");
     expect(recordLine({ nights: 0, up: 0, avg: null })).toBe("No scored picks yet");
     expect(recordLine(undefined)).toBe("No scored picks yet");
+  });
+});
+
+
+describe("biggest average nights", () => {
+  it("shows the average night, chance and the size of up and down nights", () => {
+    const p = { symbol: "NET", avg_night: 0.43, beyond_chance: false, recent_avg_night: 1.05, recent_sessions: 20,
+                up: 53, sessions: 100, avg_up_night: 2.25, avg_down_night: -1.63, last_close: 311.54 };
+    expect(bigPickLine({ ...p, typical_night: 0.13, few_nights: true })).toBe(
+      "avg night +0.43%, typical +0.13% (mostly a few big nights), within chance · up nights +2.25% / down -1.63%");
+    expect(bigPickLine({ ...p, avg_up_night: null, beyond_chance: true, typical_night: 0.3 })).toBe(
+      "avg night +0.43%, typical +0.30%, beyond chance · up nights -- / down -1.63%");
+    expect(avgTypical({ overnight_avg: 0.43, overnight_trimmed: 0.13 })).toBe("avg night +0.43%, typical +0.13%");
+    expect(avgTypical({ overnight_avg: Number.NaN })).toBe("avg night --, typical --");
+  });
+});
+
+
+describe("left out, by list", () => {
+  it("names each list's exclusions on its own line", () => {
+    expect(leftOutLines([])).toEqual([]);
+    expect(
+      leftOutLines([
+        { symbol: "A", why: "reports earnings before the next open", list: "picks" },
+        { symbol: "B", why: "goes ex-dividend $0.50 at the next open", list: "big" },
+        { symbol: "C", why: "x" },
+      ]),
+    ).toEqual([
+      "Left out: A (reports earnings before the next open); C (x)",
+      "Left out of the biggest average nights: B (goes ex-dividend $0.50 at the next open)",
+    ]);
   });
 });

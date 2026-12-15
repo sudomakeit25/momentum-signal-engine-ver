@@ -20,6 +20,7 @@ the counts. Past frequencies, not a forecast.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 import time
@@ -163,10 +164,11 @@ def gap_stats(symbol: str, now: datetime | None = None, use_cache: bool = True) 
 # high-to-low swing was that much of the prior close.
 
 SCREEN_SESSIONS = (10, 20, 60, 100)
-SCREEN_SORTS = ("opened_higher", "half_net", "up_half", "night_minus_day", "up_night_down_day",
+SCREEN_SORTS = ("opened_higher", "overnight_avg", "half_net", "up_half", "night_minus_day", "up_night_down_day",
                 "big_days", "big_up", "big_down")
 BIG_MOVE_PCT = 5.0             # the 5% Movers view: days that closed this far from the prior close
 UP_STEP_PCT = 0.5
+TRIM_FRAC = 0.05               # the typical night drops this share of the biggest and of the smallest nights
 BASELINE = "SPY"
 SCREEN_MIN_PRICE = 3.0
 SCREEN_CACHE_SECONDS = 1800
@@ -191,9 +193,32 @@ def _universe() -> list[str]:
     return [s for s in dict.fromkeys(s.upper() for s in syms) if _TICKER.fullmatch(s)]
 
 
-def screen_row(symbol: str, bars: pd.DataFrame, today, sessions: int) -> dict | None:
+def night_moves(bars: pd.DataFrame, today, sessions: int) -> pd.Series | None:
+    """The last `sessions` completed nights' moves (prior close to open, in
+    percent) by date, or None without enough of them. Pure."""
+    df = bars[["open", "close"]].astype(float).dropna().sort_index()
+    df = df.assign(_date=[pd.Timestamp(i).date() for i in df.index])
+    df = df[df["_date"] < today]
+    df = df.assign(prev_close=df["close"].shift(1))
+    df = df[df["prev_close"] > 0].tail(sessions)
+    if len(df) < sessions:
+        return None
+    return pd.Series(((df["open"] / df["prev_close"] - 1) * 100).round(6).values, index=df["_date"].values)
+
+
+def trimmed_mean(values: pd.Series, frac: float = TRIM_FRAC) -> float:
+    """The mean without the `frac` biggest and `frac` smallest values (5 of
+    each in 100, 1 in 20): one or two earnings nights cannot carry it."""
+    s = values.sort_values()
+    k = int(len(s) * frac + 0.5) if len(s) * frac >= 1 else 0
+    return float(s.iloc[k:len(s) - k].mean())
+
+
+def screen_row(symbol: str, bars: pd.DataFrame, today, sessions: int,
+               spy_moves: pd.Series | None = None) -> dict | None:
     """One stock's overnight-versus-day figures over its last `sessions`
-    completed sessions, or None without enough of them. Pure."""
+    completed sessions, or None without enough of them. `spy_moves` (SPY's
+    night_moves) gives the paired test against SPY on the same nights. Pure."""
     cols = [c for c in ("open", "high", "low", "close") if c in bars.columns]
     df = bars[cols].astype(float).dropna().sort_index()
     df = df.assign(_date=[pd.Timestamp(i).date() for i in df.index])
@@ -226,6 +251,11 @@ def screen_row(symbol: str, bars: pd.DataFrame, today, sessions: int) -> dict | 
         "avg_up_night": round(float(moves[up].mean()), 2) if up.any() else None,
         "avg_down_night": round(float(moves[night < 1].mean()), 2) if (night < 1).any() else None,
         "median_night": round(float(moves.median()), 2),
+        # how much the nights swing: the average night's uncertainty is this over the root of the count
+        "overnight_sd": round(float(moves.std(ddof=1)), 3) if len(moves) > 1 else None,
+        # the typical night: the average without the biggest and smallest 5% of nights
+        "overnight_trimmed": round(trimmed_mean(moves), 3),
+        "paired_t": _paired_t(pd.Series(moves.values, index=df["_date"].values), spy_moves),
         "up_night_down_day": int((up & (day < 1)).sum()),
         "overnight_avg": round((float(night.mean()) - 1) * 100, 2),
         "day_avg": round((float(day.mean()) - 1) * 100, 2),
@@ -244,7 +274,29 @@ def screen_row(symbol: str, bars: pd.DataFrame, today, sessions: int) -> dict | 
     }
 
 
+def _paired_t(moves: pd.Series, spy_moves: pd.Series | None) -> float | None:
+    """How many standard errors the stock's average night beats SPY's on the
+    same nights (the spread of the nightly differences, so SPY's own noise and
+    the two moving together are both counted). None without SPY's nights."""
+    if spy_moves is None:
+        return None
+    try:
+        # one SPY row per date (a repeated date would make the pairing raise)
+        spy = spy_moves[~spy_moves.index.duplicated(keep="last")]
+        diff = (moves - spy.reindex(moves.index)).dropna()
+        if len(diff) < 3:
+            return None
+        sd = float(diff.std(ddof=1))
+        if not sd > 0:
+            return None
+        return round(float(diff.mean()) / (sd / math.sqrt(len(diff))), 2)
+    except Exception:                                     # never cost the stock its row
+        return None
+
+
 def _sort_key(sort: str):
+    if sort == "overnight_avg":
+        return lambda r: (r["overnight_avg"], r.get("paired_t") or 0)
     if sort == "big_days":
         return lambda r: (r["big_days"], r["big_swing_days"] or 0)
     if sort == "big_up":
@@ -274,12 +326,17 @@ def _build_all(today) -> dict[int, dict]:
     out = {}
     for n in SCREEN_SESSIONS:
         rows = []
+        spy_bars = bars.get(BASELINE)
+        try:
+            spy_moves = night_moves(spy_bars, today, n) if spy_bars is not None and not spy_bars.empty else None
+        except Exception:
+            spy_moves = None
         for sym in symbols:
             df = bars.get(sym)
             if df is None or df.empty:
                 continue
             try:
-                row = screen_row(sym, df, today, n)
+                row = screen_row(sym, df, today, n, spy_moves=None if sym == BASELINE else spy_moves)
             except Exception:
                 row = None
             if row:
@@ -353,7 +410,7 @@ def overnight_screen(sessions: int = 20, sort: str = "opened_higher", limit: int
     once), and a stale build from today is answered while it is refreshed."""
     sessions = sessions if sessions in SCREEN_SESSIONS else 20
     sort = sort if sort in SCREEN_SORTS else "opened_higher"
-    limit = max(1, min(200, int(limit)))
+    limit = None if limit is None else max(1, min(200, int(limit)))     # None: every row (tonight's picks)
     today = (now or datetime.now(tz=_et())).astimezone(_et()).date()
     from src import heavy
     try:
