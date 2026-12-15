@@ -465,7 +465,7 @@ def test_dispatcher_glyph_and_line():
                            extreme_price=5.10, move_pct=-12.2, recovery_pct=50.7, volume_confirmed=True,
                            detected_at=datetime(2026, 12, 3, 14, 55, tzinfo=timezone.utc))
     assert dispatcher._intraday_arrow("gap_recovery") == "G↑"
-    assert "G↑ CLSK $5.46 (gap -12.2%, won back 51%)" in dispatcher._format_intraday_body([p])
+    assert "G↑ CLSK BUY $5.46 (gap -12.2%, won back 51%)" in dispatcher._format_intraday_body([p])
     assert ip.pattern_direction("gap_recovery") == "up"
 
 

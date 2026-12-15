@@ -123,7 +123,19 @@ const MARKET = {
            few_nights: false, fading: false }],
 };
 
+const REVERSALS = {
+  patterns: [
+    { symbol: "KORU", pattern_type: "breakdown", action: "SELL", trigger_price: 5.75, extreme_price: 5.91, move_pct: -3.4,
+      recovery_pct: 5.1, volume_confirmed: true, detected_at: "2026-12-15T16:50:00Z", entry_price: 5.74,
+      stop_price: 5.91, target_price: 5.4 },
+    { symbol: "AAOZ", pattern_type: "v_reversal", action: "BUY", trigger_price: 46.8, extreme_price: 45.05, move_pct: -6.0,
+      recovery_pct: 3.9, volume_confirmed: true, detected_at: "2026-12-15T16:50:00Z", entry_price: 46.8,
+      stop_price: 45.05, target_price: 50.3 },
+  ],
+};
+
 function routeFetch(url: string) {
+  if (url.includes("/scanner/intraday-patterns")) return REVERSALS;
   if (url.includes("/whole-market")) return MARKET;
   if (url.includes("/overnight-picks")) return PICKS;
   if (url.includes("/overnight-screen") && url.includes("sort=big_")) return BIG;
@@ -186,6 +198,12 @@ describe("MarketScreen", () => {
     expect(await findByText("NBIS")).toBeTruthy();
     expect(getByText("15 5% days (6 up, 9 down)")).toBeTruthy();
     expect(getByText("biggest +20.3% / -16.1% · swung 5%+ on 19")).toBeTruthy();
+  });
+
+  it("tags each reversal BUY or SELL, so a SELL's target below the price reads right", async () => {
+    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/^Breakdown · SELL · move -3\.4% · bounced 5\.1% of drop · stop \$5\.91 · target \$5\.40$/)).toBeTruthy();
+    expect(getByText(/^V-reversal · BUY · move -6\.0% · \+3\.9% off low · stop \$45\.05 · target \$50\.30$/)).toBeTruthy();
   });
 
   it("renders the whole-market card and switches its ranking", async () => {
