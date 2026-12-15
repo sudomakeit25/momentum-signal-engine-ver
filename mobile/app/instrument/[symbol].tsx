@@ -38,6 +38,7 @@ import {
 } from "../../src/lib/api";
 import { colors, radius, spacing } from "../../src/lib/theme";
 import { entryLabel, footerLine, money, verdictLabel } from "../../src/lib/buyCheck";
+import { sideLine, todayLine, windowLine } from "../../src/lib/gapStats";
 
 type Section =
   | "Overview"
@@ -198,6 +199,7 @@ function OverviewSection({ symbol }: { symbol: string }) {
       <View style={{ gap: spacing.md }}>
         <PriceChart symbol={symbol} />
         <BuyCheckCard symbol={symbol} />
+        <GapsCard symbol={symbol} />
         {analyzer.isLoading ? <Loading /> : <ErrorCard message={a?.error ?? "no data"} />}
       </View>
     );
@@ -208,6 +210,8 @@ function OverviewSection({ symbol }: { symbol: string }) {
       <PriceChart symbol={symbol} />
 
       <BuyCheckCard symbol={symbol} />
+
+      <GapsCard symbol={symbol} />
 
       <View style={styles.card}>
         <View style={styles.row}>
@@ -391,6 +395,46 @@ function BuyCheckCard({ symbol }: { symbol: string }) {
           <Text style={[styles.muted, { fontSize: 11, color: colors.textDim }]}>
             {q.isError ? "The last check again failed; this is the previous answer. " : ""}
             {[footerLine(d, clock), d.note].filter(Boolean).join(". ")}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+/* --- Gaps: opening above or below the prior close (src/scanner/gap_stats.py) --- */
+
+function GapsCard({ symbol }: { symbol: string }) {
+  const q = useQuery({
+    queryKey: ["gap-stats", symbol],
+    queryFn: () => api.gapStats(symbol),
+    enabled: !!symbol,
+    staleTime: 10 * 60 * 1000,
+    // a passing failure is asked again a minute later; "Not a stock ticker" is not
+    refetchInterval: (query) => (query.state.data?.retry ? 60_000 : false),
+  });
+  const d = q.data;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Gaps</Text>
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} style={{ marginVertical: spacing.md }} />
+      ) : !d || !d.ok ? (
+        <Text style={styles.muted}>{d?.note ?? "Gap statistics could not be loaded right now."}</Text>
+      ) : (
+        <View style={{ gap: spacing.sm }}>
+          {todayLine(d.today) ? (
+            <Text style={{ color: colors.text, fontSize: 13 }}>{todayLine(d.today)}</Text>
+          ) : null}
+          {(d.windows ?? []).map((w) => (
+            <View key={w.sessions} style={{ gap: 2 }}>
+              <Text style={[styles.muted, { color: colors.text }]}>{windowLine(w)}</Text>
+              <Text style={[styles.muted, { color: colors.bullish }]}>{sideLine(w.up, true)}</Text>
+              <Text style={[styles.muted, { color: colors.bearish }]}>{sideLine(w.down, false)}</Text>
+            </View>
+          ))}
+          <Text style={[styles.muted, { fontSize: 11, color: colors.textDim }]}>
+            Kept going: closed beyond its open. Filled: traded back to the prior close. {d.note ?? ""}
           </Text>
         </View>
       )}
