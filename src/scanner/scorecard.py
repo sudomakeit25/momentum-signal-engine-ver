@@ -32,9 +32,18 @@ logger = logging.getLogger("mse.scorecard")
 
 ET = ZoneInfo("America/New_York")
 _KEY = "mse:scorecard"
-_MAX_RECORDS = 4000
+# About 190 alerts a day: 7,000 keeps the 30 days the mutes and records judge
+# (4,000 kept only about 21 by 2026-12-17). About 2 MB in Redis.
+_MAX_RECORDS = 7000
 _KEEP_DAYS = 90
+# One server process writes these records, so a copy read from Redis or
+# just written is current: reads within this many seconds reuse it (the
+# alert loop logs up to four times a cycle, each a read of about 2 MB).
+FRESH_SECONDS = 120
 HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
+# Optional fields an alert may carry into its record (the Buy now? verdicts
+# keep the setup they saw and the daily rating, for later study).
+EXTRA_FIELDS = ("setup", "daily", "why")
 # "night": the next session's open against the alert day's close, the move an
 # overnight hold makes (src/scanner/overnight_picks.py). Measured for every
 # alert; the scorecard page shows the first five.
@@ -45,6 +54,7 @@ SESSION_CLOSE = dtime(16, 0)
 LAST_BAR = dtime(15, 55)       # the session's last 5-minute bar starts here
 
 _lock = threading.RLock()
+_loaded_at = 0.0                # when the main store was last read from (or written to) Redis
 _mem: list[dict] | None = None      # in-process copy; the store when Redis is absent
 _last_refresh = 0.0
 _BARS5_CHUNK = 10   # symbols per five-minute-bar request when measuring outcomes
@@ -52,41 +62,88 @@ _BARS5_CHUNK = 10   # symbols per five-minute-bar request when measuring outcome
 
 # -------------------------------------------------------------------- store
 
-def _load() -> list[dict]:
-    global _mem
+class Store:
+    """Another set of records kept and scored like the alerts, under its own
+    Redis key (the Buy now? verdicts scored on every stock,
+    src/scanner/buy_check_shadow.py), so it never pushes alerts out of the
+    main one. The functions below take one; without, they use the main store."""
+
+    def __init__(self, key: str, max_records: int, keep_days: int):
+        self.key, self.max_records, self.keep_days = key, max_records, keep_days
+        self.mem: list[dict] | None = None
+        self.last_refresh = 0.0
+        self.loaded_at = 0.0
+
+
+def _load(store: Store | None = None) -> list[dict]:
+    global _mem, _loaded_at
     with _lock:
+        cached = _mem if store is None else store.mem
+        loaded_at = _loaded_at if store is None else store.loaded_at
+        if cached is not None and time.time() - loaded_at < FRESH_SECONDS:
+            return list(cached)
         redis = _get_redis()
         if redis is not None:
             try:
-                raw = redis.get(_KEY)
+                raw = redis.get(_KEY if store is None else store.key)
                 data = json.loads(raw) if isinstance(raw, str) else (raw or [])
                 if isinstance(data, list):
-                    _mem = data
+                    cached = data
+                    if store is None:
+                        _loaded_at = time.time()
+                    else:
+                        store.loaded_at = time.time()
             except Exception as e:
                 logger.warning("Scorecard read failed: %s", str(e)[:120])
-        return list(_mem or [])
+        if store is None:
+            _mem = cached
+        else:
+            store.mem = cached
+        return list(cached or [])
 
 
-def _save(records: list[dict]) -> None:
+def _save(records: list[dict], store: Store | None = None) -> None:
     global _mem
     with _lock:
-        cutoff = (datetime.now(tz=ET).date() - timedelta(days=_KEEP_DAYS)).isoformat()
-        records = [r for r in records if r.get("date", "") >= cutoff][-_MAX_RECORDS:]
-        _mem = records
+        keep_days = _KEEP_DAYS if store is None else store.keep_days
+        most = _MAX_RECORDS if store is None else store.max_records
+        cutoff = (datetime.now(tz=ET).date() - timedelta(days=keep_days)).isoformat()
+        records = [r for r in records if r.get("date", "") >= cutoff][-most:]
+        if store is None:
+            _mem = records
+        else:
+            store.mem = records
         redis = _get_redis()
+        if redis is not None:                  # what was just written is current
+            if store is None:
+                globals()["_loaded_at"] = time.time()
+            else:
+                store.loaded_at = time.time()
         if redis is not None:
             try:
-                redis.set(_KEY, json.dumps(records))
+                redis.set(_KEY if store is None else store.key, json.dumps(records, separators=(",", ":")))
             except Exception as e:
                 logger.warning("Scorecard write failed: %s", str(e)[:120])
 
 
+def _read(store: Store | None) -> list[dict]:
+    """_load for the given store, called exactly as before for the main one."""
+    return _load() if store is None else _load(store)
+
+
+def _write(records: list[dict], store: Store | None) -> None:
+    if store is None:
+        _save(records)
+    else:
+        _save(records, store)
+
+
 # ------------------------------------------------------------------ logging
 
-def log_alerts(alerts: list[dict], now: datetime | None = None) -> int:
+def log_alerts(alerts: list[dict], now: datetime | None = None, store: Store | None = None) -> int:
     """Record alerts not yet recorded today. Each alert needs symbol, kind,
-    direction ("up"/"down") and price; stop, target and time are optional.
-    Returns how many were new."""
+    direction ("up"/"down") and price; stop, target and time are optional;
+    any other keys listed in EXTRA_FIELDS are kept. Returns how many were new."""
     usable = [
         a for a in alerts
         if a.get("symbol") and a.get("kind") and a.get("direction") in ("up", "down")
@@ -96,7 +153,7 @@ def log_alerts(alerts: list[dict], now: datetime | None = None) -> int:
         return 0
     stamp = (now or datetime.now(tz=ET)).astimezone(ET)
     with _lock:
-        records = _load()
+        records = _read(store)
         seen = {r["id"] for r in records}
         added = 0
         for a in usable:
@@ -120,11 +177,12 @@ def log_alerts(alerts: list[dict], now: datetime | None = None) -> int:
                 "signal_price": a.get("signal_price"),
                 # the tape when the alert fired (src/scanner/chop.py), to measure whether Choppy matters
                 "chop": a.get("chop"), "choppy": a.get("choppy"),
+                **{k: a[k] for k in EXTRA_FIELDS if a.get(k) is not None},
                 "outcome": {}, "final": False,
             })
             added += 1
         if added:
-            _save(records)
+            _write(records, store)
         return added
 
 
@@ -236,17 +294,22 @@ def _first_touch(bars: pd.DataFrame, stop: float, target: float, direction: str)
     return "neither"
 
 
-def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0) -> int:
+def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
+                     store: Store | None = None) -> int:
     """Look up prices for records that are not final. Returns how many
     records changed. Throttled, since it fetches bars."""
     global _last_refresh
-    if now is None and time.time() - _last_refresh < min_interval:
+    last = _last_refresh if store is None else store.last_refresh
+    if now is None and time.time() - last < min_interval:
         return 0
-    _last_refresh = time.time()
+    if store is None:
+        _last_refresh = time.time()
+    else:
+        store.last_refresh = time.time()
     today = (now or datetime.now(tz=ET)).astimezone(ET).date()
 
     with _lock:
-        records = _load()
+        records = _read(store)
     pending = [r for r in records if not r.get("final")]
     if not pending:
         return 0
@@ -331,11 +394,11 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0) -
 
     if changed:
         with _lock:
-            current = _load()                  # merge: alerts may have been logged meanwhile
+            current = _read(store)             # merge: alerts may have been logged meanwhile
             for r in current:
                 if r["id"] in by_id:
                     r["outcome"], r["final"] = by_id[r["id"]]["outcome"], by_id[r["id"]]["final"]
-            _save(current)
+            _write(current, store)
     return changed
 
 

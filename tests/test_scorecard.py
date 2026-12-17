@@ -404,3 +404,115 @@ class TestNight:
         recs = [{"kind": "overnight_pick", "direction": "up", "outcome": {"night": v}} for v in (0.5, -0.2, 0.3)]
         row = sc.summarize(recs)[0]
         assert row["night"] == {"n": 3, "win_pct": 67.0, "avg_pct": 0.2}
+
+
+class TestAnotherStore:
+    """A second set of records under its own key (the Buy now? verdicts on
+    every stock): kept, trimmed and scored apart from the alerts."""
+
+    def test_records_go_to_their_own_key_and_memory(self, monkeypatch):
+        r = FakeRedis()
+        monkeypatch.setattr(sc, "_get_redis", lambda: r)
+        other = sc.Store("mse:test_other", max_records=2, keep_days=100_000)
+        now = datetime.now(tz=ET)
+        sc.log_alerts([alert(symbol="MAIN")], now=now)
+        assert sc.log_alerts([alert(symbol=f"O{i}") for i in range(3)], now=now, store=other) == 3
+        assert [x["symbol"] for x in sc._load()] == ["MAIN"]
+        assert [x["symbol"] for x in sc._load(other)] == ["O1", "O2"]            # its own cap
+        assert set(r.data) == {sc._KEY, "mse:test_other"}
+        assert ", " not in r.data["mse:test_other"] and '":' in r.data["mse:test_other"]   # stored compact
+        other.mem = None                                                          # a restart
+        assert [x["symbol"] for x in sc._load(other)] == ["O1", "O2"]
+
+    def test_its_own_retention(self, monkeypatch):
+        other = sc.Store("mse:test_other", max_records=100, keep_days=30)
+        today = datetime.now(tz=ET)
+        sc.log_alerts([alert(symbol="OLD")], now=today - timedelta(days=40), store=other)
+        sc.log_alerts([alert(symbol="NEW")], now=today, store=other)
+        assert [x["symbol"] for x in sc._load(other)] == ["NEW"]
+
+    def test_extra_fields_are_kept(self):
+        other = sc.Store("mse:test_other", max_records=100, keep_days=100_000)
+        sc.log_alerts([alert(setup="v_reversal", daily="hold", junk="x")], now=MON_10, store=other)
+        (rec,) = sc._load(other)
+        assert rec["setup"] == "v_reversal" and rec["daily"] == "hold" and "junk" not in rec
+        sc.log_alerts([alert(symbol="NONE", setup=None)], now=MON_10, store=other)
+        assert "setup" not in sc._load(other)[-1]
+
+    def test_scored_on_its_own_timer(self, monkeypatch):
+        from src.data import client
+        calls = []
+        monkeypatch.setattr(client, "get_multi_bars", lambda syms, **k: calls.append(list(syms)) or {})
+        other = sc.Store("mse:test_other", max_records=100, keep_days=100_000)
+        # today (so not final after one look) at 10:00, so its 15-minute and 1-hour results can still arrive
+        today = datetime.now(tz=ET).replace(hour=10, minute=0, second=0, microsecond=0)
+        sc.log_alerts([alert(symbol="MAIN")], now=today)
+        sc.log_alerts([alert(symbol="OTHER")], now=today, store=other)
+        sc.refresh_outcomes()                                  # the main store, now
+        sc.refresh_outcomes(store=other)                       # the other store has its own timer
+        assert [c for c in calls if c] == [["MAIN"], ["MAIN"], ["OTHER"], ["OTHER"]]      # daily, then 5-minute
+        calls.clear()
+        sc.refresh_outcomes(store=other)                       # throttled on its own
+        sc.refresh_outcomes(store=other, min_interval=0)
+        assert calls == [["OTHER"], ["OTHER"]]
+        assert other.last_refresh > 0 and sc._last_refresh > 0
+
+
+
+class TestFreshCopy:
+    """One process writes the records: a copy read or written within
+    FRESH_SECONDS is reused instead of reading Redis again."""
+
+    def test_reads_reuse_a_fresh_copy(self, monkeypatch):
+        r = FakeRedis()
+        gets = []
+        real_get = r.get
+        r.get = lambda k: gets.append(k) or real_get(k)
+        monkeypatch.setattr(sc, "_get_redis", lambda: r)
+        monkeypatch.setattr(sc, "_loaded_at", 0.0)
+        clock = [1000.0]
+        monkeypatch.setattr(sc.time, "time", lambda: clock[0])
+        sc.log_alerts([alert(symbol="A")], now=datetime.now(tz=ET))      # reads once, then writes
+        assert len(gets) == 1
+        sc._load(); sc._load()
+        assert len(gets) == 1                                              # what it wrote is current
+        clock[0] += sc.FRESH_SECONDS
+        assert [x["symbol"] for x in sc._load()] == ["A"] and len(gets) == 2
+
+    def test_a_failed_read_is_not_treated_as_fresh(self, monkeypatch):
+        r = FakeRedis()
+        monkeypatch.setattr(sc, "_get_redis", lambda: r)
+        monkeypatch.setattr(sc, "_loaded_at", 0.0)
+        r.data[sc._KEY] = '[{"id": "x", "date": "2026-11-09", "symbol": "X"}]'
+        r.fail_get = True
+        assert sc._load() == []
+        r.fail_get = False
+        assert [x["symbol"] for x in sc._load()] == ["X"]                  # read again at once
+
+    def test_each_store_keeps_its_own_clock(self, monkeypatch):
+        r = FakeRedis()
+        monkeypatch.setattr(sc, "_get_redis", lambda: r)
+        monkeypatch.setattr(sc, "_loaded_at", 0.0)
+        other = sc.Store("mse:test_other", 100, 100_000)
+        sc._load()
+        r.data["mse:test_other"] = '[{"id": "y", "date": "2026-11-09", "symbol": "Y"}]'
+        assert [x["symbol"] for x in sc._load(other)] == ["Y"]
+
+
+    def test_a_read_alone_is_fresh_and_a_late_write_extends_it(self, monkeypatch):
+        r = FakeRedis()
+        gets = []
+        real_get = r.get
+        r.get = lambda k: gets.append(k) or real_get(k)
+        monkeypatch.setattr(sc, "_get_redis", lambda: r)
+        monkeypatch.setattr(sc, "_loaded_at", 0.0)
+        clock = [1000.0]
+        monkeypatch.setattr(sc.time, "time", lambda: clock[0])
+        r.data[sc._KEY] = "[]"
+        sc._load()
+        sc._load()
+        assert len(gets) == 1                                              # the read alone counts
+        clock[0] += 100
+        sc.log_alerts([alert(symbol="B")], now=datetime.now(tz=ET))       # reuses the copy, then writes
+        clock[0] += 50                                                     # 150 s after the read, 50 after the write
+        assert [x["symbol"] for x in sc._load()] == ["B"] and len(gets) == 1

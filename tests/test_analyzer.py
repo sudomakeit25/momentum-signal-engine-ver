@@ -90,3 +90,15 @@ class TestAnalyzeSymbol:
         )
         result = analyzer.analyze_symbol("TEST")
         assert "error" in result
+
+
+
+def test_bars_can_be_handed_in(monkeypatch):
+    """A caller that fetched many stocks at once (the Buy now? record) passes
+    the bars; nothing is fetched."""
+    def no_fetch(symbol, days=260):
+        raise AssertionError("fetched")
+    monkeypatch.setattr(analyzer.client, "get_bars", no_fetch)
+    df = _make_ohlcv(300, 0.002)
+    out = analyzer.analyze_symbol("TEST", df=df, spy_df=_make_ohlcv(300, 0.001, seed=3))
+    assert "error" not in out and out["verdict"]

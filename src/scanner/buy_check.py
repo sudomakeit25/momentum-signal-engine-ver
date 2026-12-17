@@ -47,6 +47,8 @@ CACHE_SECONDS = 60
 RECORD_DAYS = 30
 RECORD_CACHE_SECONDS = 600
 MAX_LOGGED_PER_DAY = 20        # stocks a day per verdict (BUY, AVOID), from page views
+MIN_RECORD_TRADES = 20         # scored trades a setup needs in RECORD_DAYS before it can say BUY
+RECORD_RETRY_SECONDS = 60      # an unreadable scorecard is asked again this soon
 _TICKER = re.compile(r"[A-Z]{1,5}(\.[A-Z])?")
 BUY_SIDE = ("v_reversal", "breakout", "gap_recovery")
 NAMES = {"v_reversal": "V reversal", "inverted_v": "inverted V", "breakout": "breakout",
@@ -116,44 +118,119 @@ def _choppy(symbol: str) -> dict | None:
         return None
 
 
+def _cost_in_r(rec: dict, round_trip_pct: float) -> float:
+    """A round trip's cost in units of the record's risk (entry to stop)."""
+    try:
+        risk_pct = abs(float(rec["price"]) - float(rec["stop"])) / float(rec["price"]) * 100
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return 0.0
+    return round_trip_pct / risk_pct if risk_pct > 0 else 0.0
+
+
+def _rows(records: list[dict], round_trip_pct: float) -> dict[tuple[str, str], dict]:
+    """{(kind, direction): {"n", "right_pct", "avg_move", "n_r", "avg_r", "avg_r_net"}}
+    at the close; avg_r_net takes off a round trip's cost in R."""
+    from src.scanner import scorecard
+    rows: dict = {}
+    for row in scorecard.summarize(records):
+        close, r = row.get("eod") or {}, row.get("r") or {}
+        rows[(row["kind"], row["direction"])] = {
+            "n": close.get("n") or 0, "right_pct": close.get("win_pct"), "avg_move": close.get("avg_pct"),
+            "n_r": r.get("n") or 0, "avg_r": r.get("avg"), "avg_r_net": None,
+        }
+    nets: dict = {}
+    for rec in records:
+        out = rec.get("outcome") or {}
+        if isinstance(out.get("r"), (int, float)):
+            nets.setdefault((rec["kind"], rec["direction"]), []).append(out["r"] - _cost_in_r(rec, round_trip_pct))
+    for key, vals in nets.items():
+        if key in rows:
+            rows[key]["avg_r_net"] = round(sum(vals) / len(vals), 2)
+    return rows
+
+
 def track_records(now: float | None = None) -> dict[tuple[str, str], dict]:
-    """{(kind, direction): {"n", "right_pct", "avg_move", "n_r", "avg_r"}} at
-    the close over the last RECORD_DAYS days, read at most every 10 minutes."""
+    """{(kind, direction): {"n", "right_pct", "avg_move", "n_r", "avg_r",
+    "avg_r_net"}} at the close over the last RECORD_DAYS days, from alerts on
+    stocks that were not Choppy (a BUY needs that), read at most every 10
+    minutes; plus ("every_stock", "buy" | "avoid" | "wait") from the verdicts
+    scored on every stock (src/scanner/buy_check_shadow.py)."""
     now = time.time() if now is None else now
     with _lock:
-        if _records["at"] and now - _records["at"] < RECORD_CACHE_SECONDS:
+        ok = (_records["rows"].get(("_meta", "")) or {}).get("available", True)
+        if _records["at"] and now - _records["at"] < (RECORD_CACHE_SECONDS if ok else RECORD_RETRY_SECONDS):
             return _records["rows"]
     rows: dict = {}
+    available = False
+    cutoff = (datetime.now(tz=_et()).date() - timedelta(days=RECORD_DAYS)).isoformat()
     try:
-        from src.scanner import scorecard
-        cutoff = (datetime.now(tz=_et()).date() - timedelta(days=RECORD_DAYS)).isoformat()
-        for row in scorecard.summarize([r for r in scorecard._load() if str(r.get("date") or "") >= cutoff]):
-            close, r = row.get("eod") or {}, row.get("r") or {}
-            rows[(row["kind"], row["direction"])] = {
-                "n": close.get("n") or 0, "right_pct": close.get("win_pct"), "avg_move": close.get("avg_pct"),
-                "n_r": r.get("n") or 0, "avg_r": r.get("avg"),
-            }
+        from src.scanner import overnight_picks, scorecard
+        cost = overnight_picks.night_cost()            # the same two trades, at the same price a trade
+        main = scorecard._load()
+        available = bool(main)                         # there are always alerts: none means it could not be read
+        rows = _rows([r for r in main if str(r.get("date") or "") >= cutoff and not r.get("choppy")], cost)
     except Exception as e:
         logger.warning("Buy check: scorecard unavailable: %s", str(e)[:120])
+    try:
+        from src.scanner import buy_check_shadow, overnight_picks, scorecard
+        shadow = _rows([r for r in scorecard._load(buy_check_shadow.store())
+                        if str(r.get("date") or "") >= cutoff], overnight_picks.night_cost())
+        for verdict, key in (("buy", (KIND, "up")), ("avoid", (KIND, "down")), ("wait", (buy_check_shadow.WAIT_KIND, "up")),
+                             ("blocked", (buy_check_shadow.BLOCKED_KIND, "up"))):
+            if key in shadow:
+                rows[("every_stock", verdict)] = shadow[key]
+    except Exception as e:
+        logger.warning("Buy check: every-stock record unavailable: %s", str(e)[:120])
+    rows[("_meta", "")] = {"available": available}
     with _lock:
         _records.update(at=now, rows=rows)
     return rows
 
 
-def _record_text(name: str, rec: dict | None) -> str:
+def records_available(rows: dict) -> bool:
+    return (rows.get(("_meta", "")) or {}).get("available", True)
+
+
+def record_lookup(rows: dict):
+    """decide's `record` from track_records: the setup's row, or
+    {"unavailable": True} when the scorecard could not be read."""
+    if not records_available(rows):
+        return lambda kind, direction: {"unavailable": True}
+    return lambda kind, direction: rows.get((kind, direction))
+
+
+# Why decide said WAIT on a buy setup, as a short code for the record
+# (src/scanner/buy_check_shadow.py), from the reason it gave.
+_WHY = (("could not be read", "no_record"), ("alerts are muted", "muted"), ("tape is Choppy", "choppy"),
+        ("daily trend is rated avoid", "daily"), ("more than 15% away", "stop_far"),
+        ("have a scored trade", "few_trades"), ("have lost lately", "lost"))
+
+
+def why_waiting(reason: str) -> str:
+    return next((code for phrase, code in _WHY if phrase in (reason or "")), "other")
+
+
+def _record_text(name: str, rec: dict | None, right: str = "right") -> str:
     if not rec or not rec.get("n"):
         return f"{name}: no scored results yet"
-    text = f"{name}: right at the close {rec['right_pct']:.0f}% of {rec['n']} in {RECORD_DAYS} days"
+    text = f"{name}: {right} at the close {rec['right_pct']:.0f}% of {rec['n']} in {RECORD_DAYS} days"
+    if rec.get("avg_move") is not None and right != "right":
+        text += f", average {rec['avg_move']:+.2f}%"
     if rec.get("n_r"):
         text += f", average {rec['avg_r']:+.2f}R over {rec['n_r']}"
+        if rec.get("avg_r_net") is not None:
+            text += f" ({rec['avg_r_net']:+.2f}R after costs)"
     return text
 
 
 def decide(patterns: list, daily: dict | None, choppy: bool | None, mute_reason, session_open: bool,
-           chart_ok: bool = True) -> tuple[str, list[str]]:
+           chart_ok: bool = True, record=None) -> tuple[str, list[str]]:
     """(verdict, reasons). Pure: `mute_reason(kind, direction)` gives the
     mute reason or None. Patterns already carry their plan. `chart_ok` is
-    False when today's bars could not be read."""
+    False when today's bars could not be read. `record(kind, direction)`
+    gives the setup's track record (track_records): a BUY needs
+    MIN_RECORD_TRADES scored trades in RECORD_DAYS that averaged above zero
+    after costs. Without `record` the setup's record is not asked."""
     from src.scanner import trade_plan
     reasons: list[str] = []
     daily_avoid = bool(daily) and daily.get("verdict") == "avoid"
@@ -200,7 +277,24 @@ def decide(patterns: list, daily: dict | None, choppy: bool | None, mute_reason,
     if not (p.stop_price and p.target_price):
         reasons.insert(0, f"{name.capitalize()} setup now, but its stop is more than 15% away")
         return "wait", reasons
-    reasons.insert(0, f"{name.capitalize()} setup now, tape not Choppy, stop ${p.stop_price:.2f}")
+    paid = ""
+    if record is not None:
+        rec = record(p.pattern_type, "up") or {}
+        if rec.get("unavailable"):
+            reasons.insert(0, f"{name.capitalize()} setup now, but its track record could not be read right now; "
+                              "try again in a minute")
+            return "wait", reasons
+        n_r, net = rec.get("n_r") or 0, rec.get("avg_r_net")
+        if n_r < MIN_RECORD_TRADES or not isinstance(net, (int, float)):
+            reasons.insert(0, f"{name.capitalize()} setup now, but only {n_r} of its alerts have a scored trade "
+                              f"in {RECORD_DAYS} days (a BUY needs {MIN_RECORD_TRADES})")
+            return "wait", reasons
+        if net <= 0:
+            reasons.insert(0, f"{name.capitalize()} setup now, but its alerts have lost lately: "
+                              f"{net:+.2f}R after costs over {n_r} trades in {RECORD_DAYS} days")
+            return "wait", reasons
+        paid = f"; its alerts made {net:+.2f}R after costs over {n_r} trades in {RECORD_DAYS} days"
+    reasons.insert(0, f"{name.capitalize()} setup now, tape not Choppy, stop ${p.stop_price:.2f}{paid}")
     return "buy", reasons
 
 
@@ -262,18 +356,22 @@ def check(symbol: str, now: datetime | None = None, use_cache: bool = True) -> d
     except Exception:
         auto = {}
     verdict, reasons = decide(patterns, daily, (chop_reading or {}).get("choppy"),
-                              lambda k, d: alert_mute.reason_for(k, d, auto), session, chart_ok)
+                              lambda k, d: alert_mute.reason_for(k, d, auto), session, chart_ok,
+                              record=record_lookup(records))
     main = next((p for p in patterns if p.pattern_type not in BUY_SIDE), None) or (patterns[0] if patterns else None)
     # Scored only at a live price or the chart's own price, never a stale daily close.
     scored_price = live.get(symbol) or ((main.entry_price or main.trigger_price) if main else None)
     price = scored_price or (daily or {}).get("price")
     if session and chart_ok:
         _log(symbol, verdict, main if verdict == "buy" else None, scored_price, chop_reading, now_et.date())
-    track = [_record_text(f"{NAMES.get(p.pattern_type, p.pattern_type).capitalize()} alerts",
+    track = [_record_text(f"{NAMES.get(p.pattern_type, p.pattern_type).capitalize()} alerts on tapes not Choppy",
                           records.get((p.pattern_type, "down" if p.pattern_type not in BUY_SIDE else "up")))
              for p in ([main] if main is not None else [])]
-    track += [_record_text("This check's BUYs", records.get((KIND, "up"))),
-              _record_text("This check's AVOIDs", records.get((KIND, "down")))]
+    # this check run on every stock every 30 minutes (src/scanner/buy_check_shadow.py)
+    track += [_record_text("This check's BUYs, on every stock", records.get(("every_stock", "buy"))),
+              _record_text("This check's AVOIDs, on every stock", records.get(("every_stock", "avoid"))),
+              _record_text("Stocks it said WAIT on", records.get(("every_stock", "wait")), right="up"),
+              _record_text("Buy setups it held back", records.get(("every_stock", "blocked")), right="up")]
     out = {
         "ok": True,
         "symbol": symbol,
