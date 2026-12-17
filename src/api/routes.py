@@ -3014,6 +3014,15 @@ def gap_stats_route(symbol: str):
     return gap_stats.gap_stats(symbol)
 
 
+@router.get("/buy-check-record")
+def buy_check_record_route(days: int = Query(default=30, ge=1, le=35)):
+    """The Buy now? check scored on every stock every 30 minutes: how many
+    verdicts are kept and what came after each of BUY, AVOID and WAIT
+    (src/scanner/buy_check_shadow.py)."""
+    from src.scanner import buy_check_shadow
+    return buy_check_shadow.summary(days=days)
+
+
 @router.get("/buy-check/{symbol}")
 def buy_check_route(symbol: str):
     """"Buy now?" for one stock: BUY, WAIT or AVOID from today's intraday

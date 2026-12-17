@@ -49,21 +49,25 @@ def _trend_label(ema9: float, ema21: float, ema50: float) -> str:
     return "neutral"
 
 
-def analyze_symbol(symbol: str, days: int = 260) -> dict:
-    """Produce a consolidated analysis report for a symbol."""
+def analyze_symbol(symbol: str, days: int = 260, df: pd.DataFrame | None = None,
+                   spy_df: pd.DataFrame | None = None) -> dict:
+    """Produce a consolidated analysis report for a symbol. `df` and `spy_df`
+    (daily bars) skip the fetches, for a caller that fetched many at once."""
     symbol = symbol.upper()
-    try:
-        df = client.get_bars(symbol, days=days)
-    except Exception as e:
-        return {"symbol": symbol, "error": f"fetch failed: {e}"}
+    if df is None:
+        try:
+            df = client.get_bars(symbol, days=days)
+        except Exception as e:
+            return {"symbol": symbol, "error": f"fetch failed: {e}"}
 
     if df is None or len(df) < 60:
         return {"symbol": symbol, "error": "insufficient history"}
 
-    try:
-        spy_df = client.get_bars("SPY", days=days)
-    except Exception:
-        spy_df = pd.DataFrame()
+    if spy_df is None:
+        try:
+            spy_df = client.get_bars("SPY", days=days)
+        except Exception:
+            spy_df = pd.DataFrame()
 
     close = df["close"]
     high = df["high"]

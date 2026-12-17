@@ -414,6 +414,15 @@ def _refresh_loop():
                     logger.info("Scorecard: %d outcomes updated", updated)
             except Exception as e:
                 logger.warning("Scorecard refresh failed: %s", e)
+            # The Buy now? verdicts scored on every stock (src/scanner/buy_check_shadow.py).
+            try:
+                from src.scanner import buy_check_shadow
+                if buy_check_shadow.refresh_due() and not heavy.should_skip("buy now record"):
+                    updated = heavy.run("buy now record", buy_check_shadow.refresh)
+                    if updated:
+                        logger.info("Buy now? record: %d outcomes updated", updated)
+            except Exception as e:
+                logger.warning("Buy now? record refresh failed: %s", e)
         except Exception as e:
             logger.warning("Background refresh failed: %s", e)
 
@@ -635,6 +644,16 @@ def _intraday_scan_loop():
             # restart mid-day doesn't re-fire them.
             seen_keys.update(f"{p.symbol}:{p.pattern_type}" for p in patterns)
             save_intraday_seen(seen_keys, seen_date)
+
+            # Buy now? on every stock every 30 minutes, sent nowhere: the record
+            # it is judged and tuned by (src/scanner/buy_check_shadow.py). After
+            # the alerts above, so they never wait for it.
+            try:
+                from src.scanner import buy_check_shadow
+                if buy_check_shadow.due() and not heavy.should_skip("buy now on every stock"):
+                    heavy.run("buy now on every stock", buy_check_shadow.tick, pattern_symbols, patterns, chop_map)
+            except Exception as e:
+                logger.warning("Buy now? on every stock failed: %s", e)
 
             # --- Intraday movers screen (0.5-1% scalp framework) ---
             # Risk-managed setups (range break / VWAP reclaim-reject /

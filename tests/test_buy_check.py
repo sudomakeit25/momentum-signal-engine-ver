@@ -80,8 +80,8 @@ def pieces(monkeypatch):
     from src.data import live_price
     monkeypatch.setattr(live_price, "last_trades", lambda syms, now=None: st["calls"].append("live") or dict(st["live"]))
     monkeypatch.setattr(bc, "track_records", lambda now=None: {
-        ("v_reversal", "up"): {"n": 47, "right_pct": 57.0, "avg_move": 1.0, "n_r": 0, "avg_r": None},
-        (bc.KIND, "up"): {"n": 10, "right_pct": 60.0, "avg_move": 0.5, "n_r": 4, "avg_r": 0.25}})
+        ("v_reversal", "up"): {"n": 47, "right_pct": 57.0, "avg_move": 1.0, "n_r": 30, "avg_r": 0.2, "avg_r_net": 0.18},
+        ("every_stock", "buy"): {"n": 10, "right_pct": 60.0, "avg_move": 0.5, "n_r": 4, "avg_r": 0.25, "avg_r_net": 0.2}})
     from src.notifications import alert_mute
     monkeypatch.setattr(alert_mute, "muted", lambda now=None: {})
     from src.scanner import scorecard
@@ -97,9 +97,14 @@ def test_a_buy_has_a_plan_and_is_logged(pieces):
     assert out["verdict"] == "buy" and out["symbol"] == "AMD"
     assert out["plan"] == {"entry": 99.0, "stop": 95.0, "target": 107.0}
     assert out["price"] == 99.0 and out["price_source"] == "live" and out["bars_to"] == "10:45" and out["pattern"]["pattern_type"] == "v_reversal"
-    assert out["track_record"][0] == "V reversal alerts: right at the close 57% of 47 in 30 days"
-    assert out["track_record"][1] == "This check's BUYs: right at the close 60% of 10 in 30 days, average +0.25R over 4"
-    assert out["track_record"][2] == "This check's AVOIDs: no scored results yet"
+    assert out["track_record"] == [
+        "V reversal alerts on tapes not Choppy: right at the close 57% of 47 in 30 days, average +0.20R over 30 "
+        "(+0.18R after costs)",
+        "This check's BUYs, on every stock: right at the close 60% of 10 in 30 days, average +0.25R over 4 (+0.20R after costs)",
+        "This check's AVOIDs, on every stock: no scored results yet",
+        "Stocks it said WAIT on: no scored results yet",
+        "Buy setups it held back: no scored results yet"]
+    assert "its alerts made +0.18R after costs over 30 trades in 30 days" in out["reasons"][0]
     (rec,) = pieces["logged"]
     assert rec == {"symbol": "AMD", "kind": "buy_check", "direction": "up", "price": 99.0, "signal_price": 98.0,
                    "stop": 95.0, "target": 107.0, "chop": 40, "choppy": False}
@@ -193,7 +198,7 @@ def test_rising_and_falling_together(pieces):
     pieces["patterns"] = [_p("v_reversal", 98.0, 95.0), _p("breakdown", 94.0, 100.0, -6.0)]
     out = bc.check("AMD", now=NOW)
     assert out["verdict"] == "avoid" and out["pattern"]["pattern_type"] == "breakdown" and out["plan"] is None
-    assert out["track_record"][0].startswith("Breakdown alerts:")
+    assert out["track_record"][0].startswith("Breakdown alerts on tapes not Choppy:")
 
 
 def test_logged_once_per_stock_and_verdict_a_day_and_capped(pieces, monkeypatch):
@@ -250,11 +255,12 @@ def test_track_records_from_the_scorecard(monkeypatch):
     recs = [{"kind": "v_reversal", "direction": "up", "date": today, "outcome": {"eod": v, "r": v / 2}}
             for v in (1.0, -1.0, 2.0, 0.5)]
     recs.append({"kind": "v_reversal", "direction": "up", "date": "2020-01-01", "outcome": {"eod": -5.0}})
-    monkeypatch.setattr(scorecard, "_load", lambda: recs)
+    monkeypatch.setattr(scorecard, "_load", lambda store=None: recs if store is None else [])
     monkeypatch.setattr(bc, "_records", {"at": 0.0, "rows": {}})
     rows = bc.track_records(now=50.0)
-    assert rows[("v_reversal", "up")] == {"n": 4, "right_pct": 75.0, "avg_move": 0.62, "n_r": 4, "avg_r": 0.31}
-    monkeypatch.setattr(scorecard, "_load", lambda: [])
+    assert rows[("v_reversal", "up")] == {"n": 4, "right_pct": 75.0, "avg_move": 0.62, "n_r": 4, "avg_r": 0.31,
+                                          "avg_r_net": 0.31}           # no stop on these: no cost in R
+    monkeypatch.setattr(scorecard, "_load", lambda store=None: [])
     assert bc.track_records(now=50.0 + bc.RECORD_CACHE_SECONDS - 1) is rows      # cached
 
 
@@ -308,3 +314,103 @@ def test_check_rows_stay_out_of_the_choppy_table():
             {"kind": "v_reversal", "direction": "up", "choppy": True, "outcome": {"eod": 1.0}}]
     choppy = [r for r in scorecard.summarize_by_chop(recs) if r["choppy"]][0]
     assert choppy["alerts"] == 1
+
+
+
+# --- the setup's own record decides a BUY ---------------------------------------------------
+
+def _rec(n_r, net):
+    return lambda k, d: {("v_reversal", "up"): {"n": 50, "right_pct": 55.0, "avg_move": 0.3, "n_r": n_r,
+                                               "avg_r": net, "avg_r_net": net}}.get((k, d))
+
+
+def _buy_patterns():
+    from src.scanner import trade_plan
+    p = _p("v_reversal", 98.0, 95.0)
+    trade_plan.attach([p], {"AMD": 99.0})
+    return [p]
+
+
+def test_a_buy_needs_enough_scored_trades():
+    v, reasons = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True, record=_rec(19, 0.5))
+    assert v == "wait" and "only 19 of its alerts have a scored trade in 30 days (a BUY needs 20)" in reasons[0]
+    v, reasons = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True, record=lambda k, d: None)
+    assert v == "wait" and "only 0 of its alerts" in reasons[0]
+
+
+def test_a_buy_needs_the_setup_to_have_paid_after_costs():
+    v, reasons = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True, record=_rec(54, -0.38))
+    assert v == "wait" and "its alerts have lost lately: -0.38R after costs over 54 trades in 30 days" in reasons[0]
+    v, _ = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True, record=_rec(54, 0.0))
+    assert v == "wait"                                                         # breaking even is not enough
+    v, reasons = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True, record=_rec(20, 0.01))
+    assert v == "buy" and reasons[0].endswith("its alerts made +0.01R after costs over 20 trades in 30 days")
+
+
+def test_without_a_record_the_rule_is_not_asked():
+    v, _ = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True)
+    assert v == "buy"
+
+
+def test_the_other_waits_come_first():
+    """Choppy or muted says why on its own, before the record."""
+    v, reasons = bc.decide(_buy_patterns(), HOLD, True, lambda k, d: None, True, record=_rec(54, -0.38))
+    assert v == "wait" and "Choppy" in reasons[0]
+
+
+def test_records_take_off_costs_in_r_and_skip_choppy_stocks(monkeypatch):
+    from src.scanner import scorecard, buy_check_shadow
+    today = datetime.now(tz=ET).date().isoformat()
+    recs = [
+        {"kind": "breakout", "direction": "up", "date": today, "price": 100.0, "stop": 98.0, "outcome": {"eod": 1.0, "r": 1.0}},
+        {"kind": "breakout", "direction": "up", "date": today, "price": 100.0, "stop": 99.0, "outcome": {"eod": -1.0, "r": -1.0}},
+        {"kind": "breakout", "direction": "up", "date": today, "price": 100.0, "stop": 98.0, "choppy": True,
+         "outcome": {"eod": -5.0, "r": -1.0}},
+    ]
+    shadow = [{"kind": bc.KIND, "direction": "up", "date": today, "price": 50.0, "stop": 49.0, "outcome": {"eod": 2.0, "r": 2.0}},
+              {"kind": buy_check_shadow.WAIT_KIND, "direction": "up", "date": today, "price": 10.0, "outcome": {"eod": -0.5}}]
+    monkeypatch.setattr(scorecard, "_load", lambda store=None: recs if store is None else shadow)
+    monkeypatch.setattr(bc, "_records", {"at": 0.0, "rows": {}})
+    from src.scanner import overnight_picks
+    monkeypatch.setattr(overnight_picks, "night_cost", lambda: 0.04)          # 2bp a trade, whatever the setting
+    rows = bc.track_records(now=1.0)
+    # 2% risk: a 0.04% round trip is 0.02R; 1% risk: 0.04R
+    assert rows[("breakout", "up")] == {"n": 2, "right_pct": 50.0, "avg_move": 0.0, "n_r": 2, "avg_r": 0.0, "avg_r_net": -0.03}
+    assert rows[("every_stock", "buy")]["avg_r_net"] == round(2.0 - 0.04 / 2, 2)
+    assert rows[("every_stock", "wait")]["avg_move"] == -0.5 and ("every_stock", "avoid") not in rows
+    assert bc._record_text("Stocks it said WAIT on", rows[("every_stock", "wait")], right="up") == \
+        "Stocks it said WAIT on: up at the close 0% of 1 in 30 days, average -0.50%"
+
+
+
+def test_why_a_buy_setup_waits():
+    from src.scanner import trade_plan
+    def why(patterns, daily=HOLD, choppy=False, mute=lambda k, d: None, record=_rec(54, 0.2)):
+        v, reasons = bc.decide(patterns, daily, choppy, mute, True, record=record)
+        return v, bc.why_waiting(reasons[0])
+    assert why(_buy_patterns(), mute=lambda k, d: "loses") == ("wait", "muted")
+    assert why(_buy_patterns(), choppy=True) == ("wait", "choppy")
+    assert why(_buy_patterns(), daily=AVOID) == ("wait", "daily")
+    far = _p("v_reversal", 98.0, 70.0, -30.0)
+    trade_plan.attach([far], {"AMD": 99.0})
+    assert why([far]) == ("wait", "stop_far")
+    assert why(_buy_patterns(), record=_rec(5, 0.2)) == ("wait", "few_trades")
+    assert why(_buy_patterns(), record=_rec(54, -0.2)) == ("wait", "lost")
+    assert why(_buy_patterns(), record=lambda k, d: {"unavailable": True}) == ("wait", "no_record")
+    assert bc.why_waiting("something new") == "other" and bc.why_waiting("") == "other"
+
+
+def test_an_unreadable_scorecard_says_so(monkeypatch):
+    from src.scanner import scorecard
+    monkeypatch.setattr(scorecard, "_load", lambda store=None: [])
+    monkeypatch.setattr(bc, "_records", {"at": 0.0, "rows": {}})
+    rows = bc.track_records(now=100.0)
+    assert not bc.records_available(rows)
+    v, reasons = bc.decide(_buy_patterns(), HOLD, False, lambda k, d: None, True, record=bc.record_lookup(rows))
+    assert v == "wait" and "its track record could not be read right now" in reasons[0]
+    today = datetime.now(tz=ET).date().isoformat()
+    monkeypatch.setattr(scorecard, "_load", lambda store=None: [] if store is not None else
+                        [{"kind": "x", "direction": "up", "date": today, "outcome": {}}])
+    assert bc.track_records(now=100.0 + bc.RECORD_RETRY_SECONDS - 1) is rows             # cached a short while
+    assert bc.records_available(bc.track_records(now=100.0 + bc.RECORD_RETRY_SECONDS))   # then read again
+    assert bc.records_available({}) and bc.record_lookup({("v_reversal", "up"): {"n": 1}})("v_reversal", "up") == {"n": 1}
