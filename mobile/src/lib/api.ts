@@ -4,6 +4,7 @@
 
 import Constants from "expo-constants";
 
+import type { BtcOpen } from "./btcOpen";
 import type { BuyCheck } from "./buyCheck";
 import type { GapStats, OvernightPicks, OvernightScreen, OvernightSort, WholeMarket, WholeMarketSort } from "./gapStats";
 
@@ -46,6 +47,8 @@ export const api = {
     request<OvernightScreen>("/overnight-screen", { sessions, sort, limit }),
 
   overnightPicks: () => request<OvernightPicks>("/overnight-picks"),
+
+  btcOpen: () => request<BtcOpen>("/btc-open"),
 
   wholeMarket: (sort: WholeMarketSort = "typical", limit = 15) =>
     request<WholeMarket>("/whole-market", { sort, limit }),

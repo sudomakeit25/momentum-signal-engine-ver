@@ -134,7 +134,14 @@ const REVERSALS = {
   ],
 };
 
+const BTC_OPEN = {
+  ok: true, phase: "before_open", btc: { at_close: 44655.9, now: 44850.88, move_pct: 0.44 },
+  stocks: [{ symbol: "CLSK", ratio: 1.1, typical_miss: 1.2, last_close: 5.11, gap_pct: 0.48, open: 5.13, low: 5.07, high: 5.2,
+             record: { days: 60, median_miss: 1.55, inside_pct: 80, moved_days: 39, same_direction_pct: 95 } }],
+};
+
 function routeFetch(url: string) {
+  if (url.includes("/btc-open")) return BTC_OPEN;
   if (url.includes("/scanner/intraday-patterns")) return REVERSALS;
   if (url.includes("/whole-market")) return MARKET;
   if (url.includes("/overnight-picks")) return PICKS;
@@ -204,6 +211,13 @@ describe("MarketScreen", () => {
     const { findByText, getByText } = renderWithProviders(<MarketScreen />);
     expect(await findByText(/^Breakdown · SELL · move -3\.4% · bounced 5\.1% of drop · stop \$5\.91 · target \$5\.40$/)).toBeTruthy();
     expect(getByText(/^V-reversal · BUY · move -6\.0% · \+3\.9% off low · stop \$45\.05 · target \$50\.30$/)).toBeTruthy();
+  });
+
+  it("renders the bitcoin open card", async () => {
+    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText("Bitcoin +0.44% since the last close")).toBeTruthy();
+    expect(getByText("$5.13 (+0.5%), range $5.07 to $5.20")).toBeTruthy();
+    expect(getByText("1.10x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts")).toBeTruthy();
   });
 
   it("renders the whole-market card and switches its ranking", async () => {

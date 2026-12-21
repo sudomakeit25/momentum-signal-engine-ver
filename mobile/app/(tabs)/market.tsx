@@ -23,6 +23,7 @@ import {
   SqueezeCandidate,
 } from "../../src/lib/api";
 import { actionLabel, entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
+import { btcHeadline, btcPollMs, btcRecordLine, btcStockLine } from "../../src/lib/btcOpen";
 import {
   SORT_LABEL,
   bigDays,
@@ -112,6 +113,7 @@ export default function MarketScreen() {
           loading={squeeze.isLoading}
         />
         <TonightCard />
+        <BtcOpenCard />
         <OvernightCard />
         <WholeMarketCard />
         <BigMoversCard />
@@ -910,6 +912,49 @@ function BigMoversCard() {
             </Pressable>
           </Link>
         ))
+      )}
+    </View>
+  );
+}
+
+// Bitcoin points to the open (GET /btc-open): the crypto miners' opening gaps
+// from bitcoin's move since the last close.
+function BtcOpenCard() {
+  const q = useQuery({
+    queryKey: ["btc-open"],
+    queryFn: api.btcOpen,
+    staleTime: 60_000,
+    // keeps asking in the session too: the tab stays mounted and focus does not refetch
+    refetchInterval: (query) => btcPollMs(query.state.data),
+  });
+  const d = q.data?.ok ? q.data : null;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>BITCOIN POINTS TO THE OPEN · MINERS</Text>
+      {q.isLoading ? (
+        <ActivityIndicator color={colors.primary} />
+      ) : !d ? (
+        <Text style={styles.muted}>{q.data?.note ?? "Could not load the estimate."}</Text>
+      ) : (
+        <>
+          <Text style={[styles.muted, { fontSize: 11, marginBottom: 4 }]}>{btcHeadline(d)}</Text>
+          {d.stocks.slice(0, 6).map((s) => (
+            <Link key={s.symbol} href={`/instrument/${s.symbol}`} asChild>
+              <Pressable
+                style={({ pressed }) => [
+                  { paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle },
+                  pressed && { opacity: 0.6 },
+                ]}
+              >
+                <View style={styles.row}>
+                  <Text style={styles.mono}>{s.symbol}</Text>
+                  <Text style={[styles.muted, { fontSize: 11 }]}>{btcStockLine(s)}</Text>
+                </View>
+                <Text style={[styles.muted, { fontSize: 11, marginTop: 2 }]}>{btcRecordLine(s)}</Text>
+              </Pressable>
+            </Link>
+          ))}
+        </>
       )}
     </View>
   );

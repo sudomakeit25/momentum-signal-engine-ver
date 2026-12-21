@@ -2975,6 +2975,16 @@ def overnight_picks_route():
     return overnight_picks.tonight()
 
 
+@router.get("/btc-open")
+def btc_open_route():
+    """The crypto miners' opening gaps from bitcoin's move since the last
+    close: before the open, each miner's estimated open and range; during the
+    session, what bitcoin said at 9:30 against the actual open; and each
+    estimate's record over the last 60 sessions (src/scanner/btc_open.py)."""
+    from src.scanner import btc_open
+    return btc_open.view()
+
+
 @router.get("/whole-market")
 def whole_market_route(
     sort: str = Query(default="typical"),

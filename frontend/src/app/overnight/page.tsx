@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useBtcOpen } from "@/hooks/use-btc-open";
 import Link from "next/link";
 import { MoonStar } from "lucide-react";
 import {
@@ -174,6 +175,122 @@ function shortDate(iso?: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 }
 
+// "Mon, Dec 21, 4:00 PM ET": New York time whatever the browser's zone
+function nyTime(iso?: string | null): string {
+  if (!iso) return "--";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : `${d.toLocaleString("en-US", {
+        timeZone: "America/New_York",
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })} ET`;
+}
+
+function BtcOpen() {
+  const { data, isLoading } = useBtcOpen();
+  if (isLoading) return <Skeleton className="h-24 w-full" />;
+  if (!data || !data.ok) {
+    return (
+      <div className="rounded-lg border border-zinc-800 p-3 text-xs text-zinc-400">
+        Bitcoin points to the open: {data?.note ?? "could not load"}
+        {data?.retry ? " (checks again every minute)" : ""}
+      </div>
+    );
+  }
+  const before = data.phase === "before_open";
+  const move = data.btc?.move_pct;
+  return (
+    <div className="space-y-2 rounded-lg border border-orange-500/30 bg-orange-500/5 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-orange-300">Bitcoin points to the open: crypto miners</h2>
+        <span className="text-xs text-zinc-500">
+          {before
+            ? move != null
+              ? `Bitcoin ${pct(move, 2)} since the close (${nyTime(data.last_close_at)}); next open ${nyTime(data.next_open_at)}${
+                  data.closes_final === false ? "; closing prices not final until about 20 minutes after the close" : ""
+                }`
+              : "Bitcoin's price could not be read right now"
+            : "Session open: what bitcoin said at 9:30 against the actual open"}
+        </span>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Stock</TableHead>
+            {before ? (
+              <>
+                <TableHead className="text-right">Last close</TableHead>
+                <TableHead className="text-right">Estimated open</TableHead>
+                <TableHead className="text-right">Range</TableHead>
+              </>
+            ) : (
+              <>
+                <TableHead className="text-right">Bitcoin overnight</TableHead>
+                <TableHead className="text-right">Said</TableHead>
+                <TableHead className="text-right">Opened</TableHead>
+              </>
+            )}
+            <TableHead className="text-right">x bitcoin</TableHead>
+            <TableHead className="text-right">Record, 60 sessions</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {data.stocks.map((s) => (
+            <TableRow key={s.symbol}>
+              <TableCell>
+                <Link href={`/chart/${s.symbol}`} className="font-mono font-bold text-zinc-100 hover:underline">
+                  {s.symbol}
+                </Link>
+              </TableCell>
+              {before ? (
+                <>
+                  <TableCell className="text-right font-mono tabular-nums text-zinc-400">
+                    {s.last_close != null ? `$${s.last_close.toFixed(2)}` : "--"}
+                  </TableCell>
+                  <TableCell className={cn("text-right font-mono tabular-nums", tone(s.gap_pct ?? 0))}>
+                    {s.open != null && s.gap_pct != null ? `$${s.open.toFixed(2)} (${pct(s.gap_pct, 1)})` : "--"}
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums text-zinc-400">
+                    {s.low != null && s.high != null ? `$${s.low.toFixed(2)} to $${s.high.toFixed(2)}` : "--"}
+                  </TableCell>
+                </>
+              ) : (
+                <>
+                  <TableCell className="text-right font-mono tabular-nums">{s.today ? pct(s.today.btc_pct, 2) : "--"}</TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">{s.today ? pct(s.today.said_gap_pct, 1) : "--"}</TableCell>
+                  <TableCell className={cn("text-right font-mono tabular-nums", tone(s.today?.actual_gap_pct ?? 0))}>
+                    {s.today ? pct(s.today.actual_gap_pct, 1) : "--"}
+                  </TableCell>
+                </>
+              )}
+              <TableCell className="text-right font-mono tabular-nums text-zinc-400">{s.ratio.toFixed(2)}</TableCell>
+              <TableCell className="text-right text-xs text-zinc-400">
+                {s.record.same_direction_pct != null
+                  ? `right way ${s.record.same_direction_pct.toFixed(0)}% of ${s.record.moved_days}${
+                      s.record.inside_pct != null ? ` · in range ${s.record.inside_pct.toFixed(0)}%` : ""
+                    } · miss ${s.record.median_miss?.toFixed(1)} pts`
+                  : "--"}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <p className="text-xs text-zinc-500">
+        Each stock&apos;s open from bitcoin&apos;s move since the last close, at its own ratio (&quot;x bitcoin&quot;) over the
+        last 250 sessions; the range is as wide as nine of its misses in ten, which held about eight opens in ten
+        out of sample. The record replays the last 60 sessions, each estimated only from the nights before it:
+        &quot;right way&quot; counts nights bitcoin moved 1% or more, &quot;in range&quot; how often the open fell
+        inside that morning&apos;s range. Past behaviour, not a forecast.
+      </p>
+    </div>
+  );
+}
+
 function WholeMarket() {
   const [sort, setSort] = useState<WholeMarketSort>("typical");
   const { data, isLoading, isError } = useWholeMarket(sort);
@@ -298,6 +415,8 @@ export default function OvernightPage() {
       </div>
 
       <TonightsPicks />
+
+      <BtcOpen />
 
       <div className="flex gap-2 border-b border-zinc-800 pb-2">
         <Button size="sm" className="h-7 text-xs" variant={tab === "list" ? "default" : "ghost"} onClick={() => setTab("list")}>
