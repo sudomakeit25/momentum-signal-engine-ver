@@ -90,8 +90,12 @@ def detect_support_resistance(
 ) -> dict:
     """Detect support and resistance levels.
 
-    Returns dict with "support" and "resistance" lists, each containing
-    level dicts sorted by strength descending.
+    Returns dict with "support" and "resistance" lists, nearest the price
+    first (each level keeps its strength): the first is the key level. They
+    were sorted by strength, which made SNDK's "key resistance" a level at
+    $224 with the price at $92 (2026-12-18). A side with no level touched
+    `min_touches` times gets the nearest swing low (or high) as a one-touch
+    level rather than nothing.
     """
     if len(df) < window * 3:
         return {"support": [], "resistance": []}
@@ -126,17 +130,19 @@ def detect_support_resistance(
     for c in clusters:
         c["strength"] = round(_score_level(c, df), 1)
 
-    # Split into support (below current price) and resistance (above)
-    support = sorted(
-        [c for c in clusters if c["price"] < last_close],
-        key=lambda x: x["strength"],
-        reverse=True,
-    )
-    resistance = sorted(
-        [c for c in clusters if c["price"] >= last_close],
-        key=lambda x: x["strength"],
-        reverse=True,
-    )
+    # Split into support (below current price) and resistance (above), nearest first
+    support = sorted([c for c in clusters if c["price"] < last_close], key=lambda x: x["price"], reverse=True)
+    resistance = sorted([c for c in clusters if c["price"] >= last_close], key=lambda x: x["price"])
+
+    # Nothing touched twice on a side: the nearest swing there, as a one-touch level
+    if not support:
+        below = [p["price"] for p in pivot_lows if p["price"] < last_close]
+        if below:
+            support = [_single(max(below), zone_width, df)]
+    if not resistance:
+        above = [p["price"] for p in pivot_highs if p["price"] >= last_close]
+        if above:
+            resistance = [_single(min(above), zone_width, df)]
 
     # Add level_type
     for s in support:
@@ -148,6 +154,14 @@ def detect_support_resistance(
         "support": support[:5],
         "resistance": resistance[:5],
     }
+
+
+def _single(price: float, zone_width: float, df: pd.DataFrame) -> dict:
+    """A one-touch level at a swing price, zoned and scored like the others."""
+    level = {"price": round(price, 2), "touches": 1,
+             "zone_top": round(price + zone_width, 2), "zone_bottom": round(price - zone_width, 2)}
+    level["strength"] = round(_score_level(level, df), 1)
+    return level
 
 
 def _simple_atr(df: pd.DataFrame, period: int = 14) -> float:
