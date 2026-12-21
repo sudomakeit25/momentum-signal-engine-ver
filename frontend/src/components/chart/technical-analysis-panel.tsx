@@ -1,6 +1,7 @@
 "use client";
 
 import type { TechnicalAnalysis } from "@/types/api";
+import { liveTarget, patternStatus } from "@/lib/pattern-status";
 
 interface TechnicalAnalysisPanelProps {
   analysis: TechnicalAnalysis;
@@ -41,16 +42,21 @@ export function TechnicalAnalysisPanel({ analysis }: TechnicalAnalysisPanelProps
                   <span className="font-medium text-zinc-200">
                     {p.pattern_type.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
                   </span>
-                  <span className="ml-auto text-xs text-zinc-500">
-                    {Math.round(p.confidence * 100)}% conf
-                  </span>
                 </div>
                 {p.description && (
                   <p className="mt-0.5 text-xs text-zinc-500">{p.description}</p>
                 )}
-                {p.target_price && (
-                  <p className={`text-xs ${p.bias === "bullish" ? "text-green-400" : p.bias === "bearish" ? "text-red-400" : "text-violet-400"}`}>
-                    Target: ${p.target_price.toFixed(2)}
+                {patternStatus(p) && (
+                  <p
+                    className={`text-xs ${
+                      liveTarget(p) == null
+                        ? "text-zinc-400"
+                        : p.bias === "bullish"
+                          ? "text-green-400"
+                          : "text-red-400"
+                    }`}
+                  >
+                    {patternStatus(p)}
                   </p>
                 )}
               </div>
@@ -94,7 +100,7 @@ export function TechnicalAnalysisPanel({ analysis }: TechnicalAnalysisPanelProps
       {analysis.projections.length > 0 && (
         <div className="rounded-lg border border-zinc-800 bg-zinc-900/30 p-3">
           <h3 className="mb-2 text-xs font-semibold text-amber-400">
-            Price Targets ({analysis.projections.length})
+            Price Levels ({analysis.projections.length})
           </h3>
           <div className="space-y-1">
             {analysis.projections.map((p, i) => (
@@ -108,15 +114,26 @@ export function TechnicalAnalysisPanel({ analysis }: TechnicalAnalysisPanelProps
                 >
                   ${p.price.toFixed(2)}
                 </span>
-                <span className="flex-1 truncate text-zinc-500">{p.reason}</span>
-                {p.estimated_days && (
-                  <span className="whitespace-nowrap text-zinc-500">
-                    ~{p.estimated_days}d
-                  </span>
-                )}
-                <span className="text-zinc-600">
-                  {Math.round(p.confidence * 100)}%
+                <span
+                  className={`whitespace-nowrap rounded px-1 text-[10px] uppercase ${
+                    (p.kind ?? "target") === "target"
+                      ? "bg-amber-500/15 text-amber-300"
+                      : p.kind === "resistance"
+                        ? "bg-red-500/10 text-red-300"
+                        : "bg-green-500/10 text-green-300"
+                  }`}
+                >
+                  {p.kind ?? "target"}
                 </span>
+                <span className="flex-1 truncate text-zinc-500" title={p.reason}>
+                  {p.reason}
+                </span>
+                {p.estimated_days != null && (
+                  <span className="whitespace-nowrap text-zinc-500">~{p.estimated_days}d</span>
+                )}
+                {p.confidence != null && (
+                  <span className="text-zinc-600">{Math.round(p.confidence * 100)}%</span>
+                )}
               </div>
             ))}
           </div>

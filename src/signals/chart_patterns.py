@@ -71,6 +71,7 @@ def detect_head_and_shoulders(df: pd.DataFrame) -> list[dict]:
                 {"time": df.index[head["index"] + (rs["index"] - head["index"]) // 2].isoformat(), "price": trough2_price},
                 {"time": rs["timestamp"].isoformat(), "price": rs["price"]},
             ],
+            "trigger_price": round(neckline, 2),
             "description": f"Head & Shoulders: neckline at ${neckline:.2f}, bearish target ${target:.2f}. Head at ${head['price']:.2f} with shoulders at ~${avg_shoulder:.2f}.",
         })
 
@@ -130,6 +131,7 @@ def detect_inverse_head_and_shoulders(df: pd.DataFrame) -> list[dict]:
                 {"time": df.index[head["index"] + (rs["index"] - head["index"]) // 2].isoformat(), "price": peak2_price},
                 {"time": rs["timestamp"].isoformat(), "price": rs["price"]},
             ],
+            "trigger_price": round(neckline, 2),
             "description": f"Inverse H&S: neckline at ${neckline:.2f}, bullish target ${target:.2f}. Bullish reversal pattern.",
         })
 
@@ -186,6 +188,7 @@ def detect_double_top(df: pd.DataFrame, tolerance: float = 0.03) -> list[dict]:
                 {"time": df.index[(p1["index"] + p2["index"]) // 2].isoformat(), "price": trough_price},
                 {"time": p2["timestamp"].isoformat(), "price": p2["price"]},
             ],
+            "trigger_price": round(trough_price, 2),
             "description": f"Double Top at ~${avg_peak:.2f} with support at ${trough_price:.2f}. Bearish target ${target:.2f}.",
         })
 
@@ -235,6 +238,7 @@ def detect_double_bottom(df: pd.DataFrame, tolerance: float = 0.03) -> list[dict
                 {"time": df.index[(p1["index"] + p2["index"]) // 2].isoformat(), "price": peak_price},
                 {"time": p2["timestamp"].isoformat(), "price": p2["price"]},
             ],
+            "trigger_price": round(peak_price, 2),
             "description": f"Double Bottom at ~${avg_low:.2f} with resistance at ${peak_price:.2f}. Bullish target ${target:.2f}.",
         })
 
@@ -308,6 +312,7 @@ def detect_triangle(df: pd.DataFrame) -> list[dict]:
             breakout_level = float(min(low_prices))
             target = breakout_level - range_start
         else:
+            breakout_level = None
             target = None
 
         boundary = []
@@ -320,6 +325,7 @@ def detect_triangle(df: pd.DataFrame) -> list[dict]:
             "pattern_type": pattern_type,
             "confidence": 0.65,
             "target_price": round(target, 2) if target else None,
+            "trigger_price": round(breakout_level, 2) if breakout_level else None,
             "bias": bias,
             "boundary_points": boundary,
             "description": description + (f" Target: ${target:.2f}" if target else ""),
@@ -357,16 +363,20 @@ def detect_cup_and_handle(df: pd.DataFrame) -> list[dict]:
         if cup_depth_pct < 0.08 or cup_depth_pct > 0.40:
             continue
 
-        # Right rim should be within 5% of left rim
-        right_section = closes[mid_end:]
-        if len(right_section) == 0:
+        # Right rim: the high between the cup's bottom and the handle, within
+        # 5% of the left rim. It is taken before the handle (the last 15 bars):
+        # with today's close inside it, a close above it could never happen.
+        handle_start = lookback - 15
+        if cup_bottom_idx >= handle_start:
             continue
-        right_max = float(np.max(right_section))
+        right_side = closes[cup_bottom_idx:handle_start]
+        right_rim_idx = cup_bottom_idx + int(np.argmax(right_side))
+        right_max = float(np.max(right_side))
         if abs(right_max - left_max) / left_max > 0.05:
             continue
 
-        # Handle: small pullback at the end (last 5-15 bars)
-        handle = closes[-15:]
+        # Handle: small pullback at the end (last 15 bars)
+        handle = closes[handle_start:]
         handle_high = float(np.max(handle))
         handle_low = float(np.min(handle))
         handle_depth = (handle_high - handle_low) / handle_high
@@ -389,7 +399,7 @@ def detect_cup_and_handle(df: pd.DataFrame) -> list[dict]:
         boundary = [
             {"time": window.index[left_max_idx].isoformat(), "price": float(left_max)},
             {"time": window.index[cup_bottom_idx].isoformat(), "price": float(cup_bottom)},
-            {"time": window.index[mid_end + np.argmax(right_section)].isoformat(), "price": right_max},
+            {"time": window.index[right_rim_idx].isoformat(), "price": right_max},
         ]
 
         results.append({
@@ -398,6 +408,7 @@ def detect_cup_and_handle(df: pd.DataFrame) -> list[dict]:
             "target_price": round(target, 2),
             "bias": "bullish",
             "boundary_points": boundary,
+            "trigger_price": round(breakout_level, 2),
             "description": f"Cup & Handle ({lookback}d): rim at ${breakout_level:.2f}, cup depth {cup_depth_pct*100:.0f}%. Bullish target ${target:.2f}.",
         })
 
@@ -431,17 +442,25 @@ def detect_wedge(df: pd.DataFrame) -> list[dict]:
         low_indices = np.array([p["index"] for p in lows])
         low_prices = np.array([p["price"] for p in lows])
 
-        high_slope = np.polyfit(high_indices, high_prices, 1)[0]
-        low_slope = np.polyfit(low_indices, low_prices, 1)[0]
+        high_slope, high_icpt = np.polyfit(high_indices, high_prices, 1)
+        low_slope, low_icpt = np.polyfit(low_indices, low_prices, 1)
+        # The breakout is a close beyond the wedge's last swing against it (its
+        # most recent lower high, or higher low): the best-fit lines run through
+        # the swings, not along them (SNDK, 2026-12-18: the fitted upper line was
+        # $75 with the last lower high at $96). The height is the gap between the
+        # fitted lines where the wedge starts, its widest.
+        first_i = int(min(high_indices[0], low_indices[0]))
+        height = float((high_slope - low_slope) * first_i + high_icpt - low_icpt)
+        last_lower_high = float(high_prices[-1])
+        last_higher_low = float(low_prices[-1])
 
         avg_price = float(df["close"].iloc[-1])
         h_pct = high_slope / avg_price
         l_pct = low_slope / avg_price
 
         # Rising wedge
-        if h_pct > 0.0003 and l_pct > 0.0003 and l_pct > h_pct and "rising_wedge" not in found_types:
-            pattern_range = high_prices[-1] - low_prices[-1]
-            target = float(low_prices[-1]) - pattern_range
+        if h_pct > 0.0003 and l_pct > 0.0003 and l_pct > h_pct and "rising_wedge" not in found_types and height > 0:
+            target = max(last_higher_low - height, 0.01)
             found_types.add("rising_wedge")
             results.append({
                 "pattern_type": "rising_wedge",
@@ -454,13 +473,15 @@ def detect_wedge(df: pd.DataFrame) -> list[dict]:
                     {"time": lows[-1]["timestamp"].isoformat(), "price": lows[-1]["price"]},
                     {"time": lows[0]["timestamp"].isoformat(), "price": lows[0]["price"]},
                 ],
-                "description": f"Rising Wedge ({window}d): bearish, both highs and lows rising but converging. Target ${target:.2f}.",
+                "trigger_price": round(last_higher_low, 2),
+                "description": f"Rising Wedge ({window}d): bearish, both highs and lows rising but converging. "
+                               f"A close below ${last_higher_low:.2f} (its last higher low) breaks it down; "
+                               f"target then ${target:.2f}.",
             })
 
         # Falling wedge
-        if h_pct < -0.0003 and l_pct < -0.0003 and h_pct < l_pct and "falling_wedge" not in found_types:
-            pattern_range = high_prices[-1] - low_prices[-1]
-            target = float(high_prices[-1]) + pattern_range
+        if h_pct < -0.0003 and l_pct < -0.0003 and h_pct < l_pct and "falling_wedge" not in found_types and height > 0:
+            target = last_lower_high + height
             found_types.add("falling_wedge")
             results.append({
                 "pattern_type": "falling_wedge",
@@ -473,7 +494,10 @@ def detect_wedge(df: pd.DataFrame) -> list[dict]:
                     {"time": lows[-1]["timestamp"].isoformat(), "price": lows[-1]["price"]},
                     {"time": lows[0]["timestamp"].isoformat(), "price": lows[0]["price"]},
                 ],
-                "description": f"Falling Wedge ({window}d): bullish, both highs and lows falling but converging. Target ${target:.2f}.",
+                "trigger_price": round(last_lower_high, 2),
+                "description": f"Falling Wedge ({window}d): bullish, both highs and lows falling but converging. "
+                               f"A close above ${last_lower_high:.2f} (its last lower high) breaks it out; "
+                               f"target then ${target:.2f}.",
             })
 
     return results
@@ -506,6 +530,27 @@ def detect_all_patterns(df: pd.DataFrame) -> list[dict]:
         except Exception:
             continue
 
+    # A pattern's target counts only once the price has closed beyond its
+    # breakout level (neckline, the line between the peaks or troughs, the
+    # flat side, the rim, the far line of a wedge): "confirmed".
+    # A confirmed pattern whose target the price has already passed is spent:
+    # "target_reached" (COIN, 2026-12-18: a head and shoulders "target" of
+    # $137 with the price at $94).
+    last_close = float(df["close"].iloc[-1])
+    for p in patterns:
+        p["confirmed"] = confirmed(p.get("bias"), p.get("trigger_price"), last_close)
+        target = p.get("target_price")
+        p["target_reached"] = bool(p["confirmed"] and target is not None and (
+            last_close >= target if p.get("bias") == "bullish" else last_close <= target))
+
     # Sort by confidence
     patterns.sort(key=lambda p: p["confidence"], reverse=True)
     return patterns
+
+
+def confirmed(bias: str | None, trigger: float | None, last_close: float) -> bool | None:
+    """True once the close is beyond the breakout level in the pattern's
+    direction, False before; None without a level or a direction."""
+    if trigger is None or bias not in ("bullish", "bearish"):
+        return None
+    return last_close > trigger if bias == "bullish" else last_close < trigger

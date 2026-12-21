@@ -546,6 +546,10 @@ def _compute_technical_analysis(df: pd.DataFrame) -> TechnicalAnalysis:
     else:
         summary = "Trend: Neutral/consolidating. No clear directional bias."
 
+    for b in tl_analysis.get("recent_breaks", []):
+        when = pd.Timestamp(b["broken_time"]).strftime("%b %-d")
+        summary += (f" Broke above a {b['touches']}-touch downtrend line on {when}." if b["trend_type"] == "downtrend"
+                    else f" Broke below a {b['touches']}-touch uptrend line on {when}.")
     if support_levels:
         summary += f" Key support at ${support_levels[0].price:.2f}."
     if resistance_levels:

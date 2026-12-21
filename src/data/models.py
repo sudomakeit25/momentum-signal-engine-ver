@@ -161,14 +161,21 @@ class ChartPattern(BaseModel):
     boundary_points: list[dict] = []
     description: str = ""
     bias: str = "neutral"  # "bullish" | "bearish" | "neutral"
+    trigger_price: float | None = None   # the breakout level (neckline, rim, flat side, last swing)
+    confirmed: bool | None = None        # closed beyond the breakout level: only then is the target shown
+    target_reached: bool = False         # confirmed, and the price is already at or past the target
 
 
 class PriceProjection(BaseModel):
+    """A price level (src/signals/price_projection.py): a target, or where the
+    price may meet resistance or find support."""
     price: float
-    confidence: float
+    kind: str = "target"               # "target", "resistance" or "support"
+    label: str = ""                    # short, for the chart's price line
     reason: str
-    projection_type: str
-    estimated_days: int | None = None  # estimated trading days to reach target
+    projection_type: str               # "bullish" or "bearish", for colour
+    confidence: float | None = None    # no longer set: the old values were fixed guesses
+    estimated_days: int | None = None  # no longer set, for the same reason
 
 
 class TechnicalAnalysis(BaseModel):

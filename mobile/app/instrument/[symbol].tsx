@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
+import { patternStatus } from "../../src/lib/patternStatus";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useMemo, useState } from "react";
 import {
@@ -1438,11 +1439,11 @@ function PatternSection({ symbol }: { symbol: string }) {
                 <Text style={[styles.mono, { color: biasColor(p.bias) }]}>
                   {String(p.pattern_type).replace(/_/g, " ")}
                 </Text>
-                <Text style={styles.muted}>
-                  {(p.confidence * 100).toFixed(0)}%
-                  {p.target_price ? ` · tgt $${p.target_price.toFixed(2)}` : ""}
-                </Text>
+                <Text style={[styles.muted, { color: biasColor(p.bias) }]}>{p.bias ?? ""}</Text>
               </View>
+              {patternStatus(p) ? (
+                <Text style={[styles.muted, { fontSize: 11, color: colors.text }]}>{patternStatus(p)}</Text>
+              ) : null}
               {p.description && (
                 <Text style={[styles.muted, { fontSize: 11 }]}>
                   {p.description}

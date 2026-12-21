@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { patternStatus } from "@/lib/pattern-status";
 import Link from "next/link";
 import {
   useAnalyzer,
@@ -1490,7 +1491,16 @@ function heatCellBg(v: number | undefined): string {
 
 type Level = { price: number; level_type?: string; strength?: number; touches?: number };
 type Trendline = { start_price: number; end_price: number; trend_type: string; touches?: number };
-type Pattern = { pattern_type: string; confidence: number; description?: string; bias?: string };
+type Pattern = {
+  pattern_type: string;
+  confidence: number;
+  description?: string;
+  bias?: string;
+  target_price?: number | null;
+  trigger_price?: number | null;
+  confirmed?: boolean | null;
+  target_reached?: boolean;
+};
 
 type ChartPayload = {
   technical_analysis: {
@@ -1595,13 +1605,14 @@ function PatternTab({ symbol }: { symbol: string }) {
                     <span className="text-zinc-200">{p.pattern_type.replace(/_/g, " ")}</span>
                     <span
                       className={cn(
-                        "text-xs font-mono",
-                        p.bias === "bullish" ? "text-emerald-400" : "text-red-400"
+                        "text-xs",
+                        p.bias === "bullish" ? "text-emerald-400" : p.bias === "bearish" ? "text-red-400" : "text-zinc-400"
                       )}
                     >
-                      {(p.confidence * 100).toFixed(0)}%
+                      {p.bias ?? ""}
                     </span>
                   </div>
+                  {patternStatus(p) && <div className="text-xs text-zinc-300">{patternStatus(p)}</div>}
                   {p.description && (
                     <div className="text-xs text-zinc-500">{p.description}</div>
                   )}

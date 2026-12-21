@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { liveTarget } from "@/lib/pattern-status";
 import {
   createChart,
   ColorType,
@@ -286,10 +287,11 @@ export function CandlestickChart({
               }
             }
           }
-          // Target price line
-          if (pattern.target_price) {
+          // Target price line: only once the pattern is confirmed, and not once reached
+          const live = liveTarget(pattern);
+          if (live != null) {
             candleSeries.createPriceLine({
-              price: pattern.target_price,
+              price: live,
               color: patternColor + "80",
               lineWidth: 1,
               lineStyle: 3,
@@ -355,7 +357,8 @@ export function CandlestickChart({
           lineWidth: 1,
           lineStyle: 3,
           axisLabelVisible: true,
-          title: `${proj.reason} (${Math.round(proj.confidence * 100)}%)`,
+          // a short label ("Fib 38.2%", "Downtrend line"); no odds: they were never measured
+          title: proj.label || proj.reason,
         });
       }
     }

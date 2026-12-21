@@ -153,13 +153,20 @@ export interface ChartPattern {
   boundary_points: Array<{ time: string; price: number }>;
   description: string;
   bias: "bullish" | "bearish" | "neutral";
+  trigger_price?: number | null;
+  confirmed?: boolean | null;
+  target_reached?: boolean;
 }
 
+// A price level (src/signals/price_projection.py): a target, or where the
+// price may meet resistance or find support.
 export interface PriceProjection {
   price: number;
-  confidence: number;
+  kind?: "target" | "resistance" | "support";
+  label?: string;
   reason: string;
   projection_type: "bullish" | "bearish";
+  confidence: number | null;
   estimated_days: number | null;
 }
 
