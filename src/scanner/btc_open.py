@@ -26,14 +26,22 @@ fit on the sessions before it only (what the estimate would have said that
 morning), against the actual open, and how often the open fell inside that
 morning's range. A stock whose daily bars stopped (BITF's in April 2026)
 is left out.
+
+A build stays good until the next open comes into the daily data (about
+9:50 on a trading day; none on nights, weekends and holidays). Each build is
+saved in Redis, so after a restart (the free server sleeps when idle) the
+saved one is answered at once; one that is no longer good is still answered
+while a new one is made in the background. Only with no build anywhere does
+a request wait for one.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
-from datetime import date, datetime, timedelta, time as dtime
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -49,11 +57,18 @@ RECORD_MOVE = 1.0              # the record's direction test (60 sessions have f
 RANGE_QUANTILE = 0.9           # the range holds this share of a fit's own misses (about 8 in 10 opens out of sample)
 HISTORY_DAYS = 480             # calendar days of history: FIT_SESSIONS + RECORD_SESSIONS sessions and some
 STALE_SESSIONS = 5             # a stock whose last daily bar is older than this many sessions is left out
-OPEN_IN_DATA = dtime(9, 50)    # the delayed daily bar has today's open by then
-FIT_CACHE_SECONDS = 6 * 3600
-OPEN_RETRY_SECONDS = 300       # a build after OPEN_IN_DATA missing a stock's open is tried again this soon,
-OPEN_RETRY_UNTIL = dtime(10, 30)   # until then (about 8 builds at most; a halted stock stays without one)
-FAILURE_BACKOFF_SECONDS = 120  # after a failed build, requests wait this long before another
+OPEN_DELAY = timedelta(minutes=20)      # the delayed daily bar has a session's open this long after it (9:50)
+MAX_AGE_SECONDS = 3 * 24 * 3600   # a backstop: a build is made again after this even with no new open
+OPEN_RETRY_SECONDS = 300       # a build missing a stock's latest open is made again this soon,
+OPEN_RETRY_WINDOW = timedelta(hours=1)  # within this of that open (to 10:30: about 8 builds; a halted stock stays without)
+FAILURE_BACKOFF_SECONDS = 120  # after a failed build, no other for this long
+REDIS_KEY = "mse:btc_open"
+SAVED_SECONDS = 7 * 24 * 3600  # Redis keeps the last build this long (past MAX_AGE_SECONDS: answered while rebuilt)
+KEEP_SESSIONS_DAYS = 14        # sessions kept with a build (the view needs the last close and the next open)
+REDIS_SECONDS = 4.0            # a Redis read or write taking longer is given up (upstash_redis sets no timeout)
+LOAD_RETRY_SECONDS = 30        # after a failed read of the saved build, read again after this
+BACKGROUND_RETRY_SECONDS = 60  # a background build put off (another heavy step, or memory) is tried after this
+FIT_KEYS = ("ratio", "typical_miss", "range_miss", "corr", "big_same_pct", "big_n")   # what the view reads
 CLOSES_CACHE_SECONDS = 300
 # the closes are read up to FEED_DELAY ago and kept CLOSES_CACHE_SECONDS: final once both have passed
 CLOSE_SETTLES = timedelta(minutes=22)
@@ -63,7 +78,8 @@ FEED_DELAY = timedelta(minutes=16)      # the free plan's consolidated feed ends
 BTC = "BTC/USD"
 
 _lock = threading.Lock()
-_cache: dict = {"fits": None, "expires": 0.0, "stage": None, "failed_at": 0.0,
+_load_lock = threading.Lock()
+_cache: dict = {"entry": None, "loaded": False, "load_failed_at": 0.0, "failed_at": 0.0, "bg_retry_at": 0.0,
                 "closes": None, "closes_at": 0.0, "live": None, "live_at": 0.0}
 
 
@@ -267,69 +283,227 @@ def _build(now_et: datetime) -> dict:
                     "fit_before_last": fit(n["btc"].to_numpy()[-FIT_SESSIONS - 1:-1], n["gap"].to_numpy()[-FIT_SESSIONS - 1:-1])}
     if not out:
         raise RuntimeError("no stock could be fitted (bitcoin or daily bars missing)")
-    return {"stocks": out, "sessions": sessions}
+    keep_from = (now_et - timedelta(days=KEEP_SESSIONS_DAYS)).date()
+    return {"stocks": out, "sessions": [s for s in sessions if s[0] >= keep_from], "symbols": list(SYMBOLS)}
 
 
-def _stage(now_et: datetime) -> tuple[date, bool]:
-    """(today, today's open should be in the data): on a trading day, from
-    OPEN_IN_DATA; never on a weekend or holiday."""
-    trading = now_et.weekday() < 5
+# ---------------------------------------------------------------- keeping a build
+
+def _opens_since(sessions: list, since: datetime, now_et: datetime) -> list[datetime]:
+    """Opens that came into the daily data after `since`, up to now."""
+    return [o for _, o, _ in sessions if since < o + OPEN_DELAY <= now_et]
+
+
+def _expires(built: dict, now_et: datetime) -> float:
+    """When a build made now is to be made again (wall clock): soon while a
+    stock's latest open is missing, within OPEN_RETRY_WINDOW of that open;
+    otherwise after MAX_AGE_SECONDS. (An open coming into the data ends a
+    build sooner: _fresh.)"""
+    opened = [(d, o) for d, o, _ in built["sessions"] if o + OPEN_DELAY <= now_et]
+    if opened:
+        day, o = opened[-1]
+        missing = any(not s["last_night"] or s["last_night"][0] != day for s in built["stocks"].values())
+        if missing and now_et < o + OPEN_RETRY_WINDOW:
+            return time.time() + OPEN_RETRY_SECONDS
+    return time.time() + MAX_AGE_SECONDS
+
+
+def _fresh(entry: dict, now_et: datetime) -> bool:
+    """A build is good until the next open comes into the data, its expiry,
+    or a change of SYMBOLS."""
+    built = entry["built"]
+    return (time.time() < entry["expires"] and built.get("symbols") == SYMBOLS
+            and not _opens_since(built["sessions"], entry["built_at"], now_et))
+
+
+def _dump(entry: dict) -> str:
+    built = entry["built"]
+    return json.dumps({
+        "v": 1, "built_at": entry["built_at"].isoformat(), "expires": entry["expires"],
+        "symbols": built.get("symbols"),
+        "sessions": [[d.isoformat(), o.isoformat(), c.isoformat()] for d, o, c in built["sessions"]],
+        "stocks": {sym: {**s, "last_night": ([s["last_night"][0].isoformat(), s["last_night"][1], s["last_night"][2]]
+                                             if s["last_night"] else None)}
+                   for sym, s in built["stocks"].items()},
+    }, separators=(",", ":"))
+
+
+def _parse(raw) -> dict | None:
+    """A saved build, or None when it is unreadable."""
     try:
-        from src.scanner import overnight_picks
-        trading = overnight_picks.session_info(now_et.date())["trading"]
+        j = json.loads(raw)
+        if not isinstance(j, dict) or j.get("v") != 1:
+            return None
+        et = _et()
+        sessions = [(date.fromisoformat(d), datetime.fromisoformat(o).astimezone(et),
+                     datetime.fromisoformat(c).astimezone(et)) for d, o, c in j["sessions"]]
+        stocks = {}
+        for sym, s in j["stocks"].items():
+            fb = s.get("fit_before_last", "missing")
+            if (not isinstance(s.get("fit"), dict) or any(k not in s["fit"] for k in FIT_KEYS)
+                    or not isinstance(s.get("record"), dict) or fb == "missing"
+                    or (fb is not None and (not isinstance(fb, dict) or "ratio" not in fb))):
+                return None                                    # saved by code that kept other fields
+            ln = s.get("last_night")
+            stocks[sym] = {**s, "last_night": (date.fromisoformat(ln[0]), float(ln[1]), float(ln[2])) if ln else None}
+        built_at = datetime.fromisoformat(j["built_at"]).astimezone(et)
+        return {"built": {"stocks": stocks, "sessions": sessions, "symbols": j.get("symbols"),
+                          "built_at": built_at.isoformat(timespec="minutes")},
+                "built_at": built_at, "expires": float(j["expires"])}
     except Exception:
-        pass
-    return now_et.date(), bool(trading and now_et.time() >= OPEN_IN_DATA)
+        return None
+
+
+def _redis_call(fn):
+    """fn(redis client), given up after REDIS_SECONDS (upstash_redis sets no
+    HTTP timeout: a hung call is left to its own thread). None when Redis is
+    not set up."""
+    from src.data.redis_store import _get_redis
+    r = _get_redis()
+    if r is None:
+        return None
+    box: dict = {}
+
+    def go():
+        try:
+            box["value"] = fn(r)
+        except Exception as e:
+            box["error"] = e
+
+    worker = threading.Thread(target=go, name="btc-open-redis", daemon=True)
+    worker.start()
+    worker.join(REDIS_SECONDS)
+    if worker.is_alive():
+        raise TimeoutError(f"Redis took over {REDIS_SECONDS:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _save(entry: dict) -> None:
+    """Into Redis. Never called holding _lock: a slow write must not hold up builds."""
+    try:
+        _redis_call(lambda r: r.set(REDIS_KEY, _dump(entry), ex=SAVED_SECONDS))
+    except Exception as e:
+        logger.warning("Bitcoin open: could not save the build: %s", str(e)[:120])
+
+
+def _load_saved() -> dict | None:
+    """The build saved in Redis, read once after a restart. Requests arriving
+    while it is read wait for that read; a failed read is tried again after
+    LOAD_RETRY_SECONDS."""
+    if _cache["loaded"] or time.time() - _cache["load_failed_at"] < LOAD_RETRY_SECONDS:
+        return _cache["entry"]
+    if not _load_lock.acquire(timeout=REDIS_SECONDS + 1):
+        return _cache["entry"]
+    try:
+        if _cache["loaded"]:
+            return _cache["entry"]
+        try:
+            raw = _redis_call(lambda r: r.get(REDIS_KEY))
+        except Exception as e:
+            _cache["load_failed_at"] = time.time()
+            logger.warning("Bitcoin open: could not read the saved build: %s", str(e)[:120])
+            return _cache["entry"]
+        _cache["loaded"] = True
+        entry = _parse(raw) if raw else None
+        if entry is not None and _cache["entry"] is None:
+            _cache["entry"] = entry
+        return _cache["entry"]
+    finally:
+        _load_lock.release()
+
+
+def _keep(built: dict, now_et: datetime) -> dict:
+    """In memory (the caller saves it to Redis once _lock is released)."""
+    built["built_at"] = now_et.isoformat(timespec="minutes")
+    entry = {"built": built, "built_at": now_et, "expires": _expires(built, now_et)}
+    _cache.update(entry=entry, failed_at=0.0)
+    return entry
+
+
+def _spawn(fn) -> None:
+    threading.Thread(target=fn, name="btc-open-refresh", daemon=True).start()
+
+
+def _build_if_room(now_et: datetime) -> dict | None:
+    """_build, unless memory is short (checked once holding the heavy guard)."""
+    from src import heavy
+    return None if heavy.should_skip("bitcoin open estimate") else _build(now_et)
+
+
+def _background_build(now_et: datetime) -> dict | None:
+    """A new entry, or None when the build was put off or failed. Waits for
+    the heavy guard up to its WAIT_LIMIT but never runs beside another step."""
+    from src import heavy
+    try:
+        built = heavy.try_run("bitcoin open estimate", heavy.WAIT_LIMIT, _build_if_room, now_et)
+    except heavy.Busy:
+        built = None
+    except Exception as e:
+        _cache["failed_at"] = time.time()
+        logger.warning("Bitcoin open: background build failed: %s", str(e)[:160])
+        return None
+    if built is None:                                      # another step all along, or no memory: later
+        _cache["bg_retry_at"] = time.time() + BACKGROUND_RETRY_SECONDS
+        return None
+    return _keep(built, now_et)
+
+
+def _rebuild_in_background(now_et: datetime) -> None:
+    """Make a new build while the old one is answered; one at a time."""
+    if not _lock.acquire(blocking=False):
+        return
+
+    def work():
+        entry = None
+        try:
+            entry = _background_build(now_et)
+        finally:
+            _lock.release()
+        if entry is not None:
+            _save(entry)
+
+    try:
+        _spawn(work)
+    except Exception as e:                 # e.g. "can't start new thread": do not keep the lock
+        _lock.release()
+        logger.warning("Bitcoin open: background build not started: %s", str(e)[:120])
 
 
 def _fits(now_et: datetime) -> dict:
-    """The day's fits, built once a day and again once today's open is in the
-    data, under the heavy-step guard. A build after OPEN_IN_DATA missing any
-    stock's open today is kept only OPEN_RETRY_SECONDS, until OPEN_RETRY_UNTIL
-    (after that, for the day: a stock halted at the open does not set off a
-    build every five minutes all session). When a build
-    cannot run (another holds the guard, it fails, or one failed under
-    FAILURE_BACKOFF_SECONDS ago), the day's earlier build is served if there
-    is one; without one, raises heavy.Busy or the failure."""
+    """The current build. One in memory, or after a restart the one saved in
+    Redis, is answered at once; when it is no longer fresh a new one is made
+    in the background (not within FAILURE_BACKOFF_SECONDS of a failure). Only
+    with no build at all does the request build, waiting up to
+    USER_WAIT_SECONDS for another request's build and for the heavy-step
+    guard: raises heavy.Busy, or the failure."""
     from src import heavy
-
-    def fresh() -> bool:
-        return _cache["fits"] is not None and _cache["stage"] == stage and time.time() < _cache["expires"]
-
-    stage = _stage(now_et)
-    if fresh():
-        return _cache["fits"]
-    earlier = _cache["fits"] if _cache["stage"] and _cache["stage"][0] == stage[0] else None
-    if time.time() - _cache["failed_at"] < FAILURE_BACKOFF_SECONDS:
-        if earlier is not None:
-            return earlier
+    entry = _cache["entry"] or _load_saved()
+    backing_off = time.time() - _cache["failed_at"] < FAILURE_BACKOFF_SECONDS
+    if entry is not None:
+        if not backing_off and time.time() >= _cache["bg_retry_at"] and not _fresh(entry, now_et):
+            _rebuild_in_background(now_et)
+        return entry["built"]
+    if backing_off:
         raise RuntimeError("the last build failed moments ago")
-    # with something to show, nobody waits while another request builds
-    if not _lock.acquire(timeout=0 if earlier is not None else USER_WAIT_SECONDS):
-        if earlier is not None:
-            return earlier
+    if not _lock.acquire(timeout=USER_WAIT_SECONDS):
         raise heavy.Busy("btc open")
     try:
-        if fresh():
-            return _cache["fits"]
+        if _cache["entry"] is not None:                    # another request built it meanwhile
+            return _cache["entry"]["built"]
         try:
             built = heavy.try_run("bitcoin open estimate", USER_WAIT_SECONDS, _build, now_et)
         except heavy.Busy:
-            if earlier is not None:
-                return earlier
             raise
         except Exception:
             _cache["failed_at"] = time.time()
-            if earlier is not None:
-                return earlier
             raise
-        all_in = all(s["last_night"] and s["last_night"][0] == stage[0] for s in built["stocks"].values())
-        retry = stage[1] and not all_in and now_et.time() < OPEN_RETRY_UNTIL
-        keep = OPEN_RETRY_SECONDS if retry else FIT_CACHE_SECONDS
-        _cache.update(fits=built, stage=stage, expires=time.time() + keep, failed_at=0.0)
-        return built
+        entry = _keep(built, now_et)
     finally:
         _lock.release()
+    _save(entry)
+    return entry["built"]
 
 
 # ---------------------------------------------------------------- the view
@@ -367,7 +541,10 @@ def view(now: datetime | None = None) -> dict:
             logger.warning("Bitcoin open: closes failed: %s", str(e)[:120])
     btc_move = (btc_now / btc_then - 1) * 100 if btc_then and btc_now else None
     rows = []
-    for sym, s in built["stocks"].items():
+    for sym in SYMBOLS:                                    # a saved build may have other stocks
+        s = built["stocks"].get(sym)
+        if s is None:
+            continue
         f = s["fit"]
         row = {"symbol": sym, "ratio": f["ratio"], "typical_miss": f["typical_miss"], "range_miss": f["range_miss"],
                "corr": f["corr"], "big_same_pct": f["big_same_pct"], "big_n": f["big_n"], "record": s["record"]}
@@ -382,13 +559,13 @@ def view(now: datetime | None = None) -> dict:
             row["last_close"] = round(closes[sym], 2)
             row.update(estimate(f, btc_move, closes[sym]))
         rows.append(row)
-    rows.sort(key=lambda r: SYMBOLS.index(r["symbol"]))
     return {
         "ok": True, "phase": "session" if in_session else "before_open",
         "last_close_at": last_close.isoformat(timespec="minutes"),
         "next_open_at": nxt[1].isoformat(timespec="minutes") if nxt else None,
         # the delayed daily close becomes the official one about 20 minutes after the close
         "closes_final": in_session or now_et >= last_close + CLOSE_SETTLES,
+        "built_at": built.get("built_at"),                 # when the fits and records were made
         "btc": {"at_close": None if btc_then is None else round(btc_then, 2),
                 "now": None if btc_now is None else round(btc_now, 2),
                 "move_pct": None if btc_move is None else round(btc_move, 2)},

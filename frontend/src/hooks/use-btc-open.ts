@@ -33,6 +33,7 @@ export interface BtcOpen {
   last_close_at?: string;
   next_open_at?: string | null;
   closes_final?: boolean;
+  built_at?: string | null;
   btc?: { at_close: number | null; now: number | null; move_pct: number | null };
   stocks: BtcOpenStock[];
   note?: string;

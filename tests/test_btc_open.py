@@ -22,11 +22,43 @@ def bars(rows):
                         columns=["open", "close"], dtype=float)
 
 
+class FakeRedis:
+    def __init__(self):
+        self.data, self.ex, self.gets = {}, {}, 0
+        self.get_delay = self.set_delay = 0.0
+        self.get_errors = 0                       # how many reads fail before they work
+
+    def get(self, key):
+        self.gets += 1
+        time.sleep(self.get_delay)
+        if self.get_errors:
+            self.get_errors -= 1
+            raise ConnectionError("upstash unreachable")
+        return self.data.get(key)
+
+    def set(self, key, value, ex=None):
+        self.locked_during_set = bo._lock.locked()
+        time.sleep(self.set_delay)
+        self.data[key], self.ex[key] = value, ex
+
+
+def restart():
+    """What a restart loses: everything in memory."""
+    bo._cache.update(entry=None, loaded=False, load_failed_at=0.0, failed_at=0.0, bg_retry_at=0.0,
+                     closes=None, closes_at=0.0, live=None, live_at=0.0)
+
+
 @pytest.fixture(autouse=True)
-def fresh_cache(monkeypatch):
-    monkeypatch.setattr(bo, "_cache", {"fits": None, "expires": 0.0, "stage": None, "failed_at": 0.0,
-                                       "closes": None, "closes_at": 0.0, "live": None, "live_at": 0.0})
+def saved(monkeypatch):
+    """Fresh memory, and a Redis that is only a dict: never the real one."""
+    from src.data import redis_store
+    monkeypatch.setattr(bo, "_cache", {"entry": None, "loaded": False, "load_failed_at": 0.0, "failed_at": 0.0,
+                                       "bg_retry_at": 0.0, "closes": None, "closes_at": 0.0, "live": None, "live_at": 0.0})
     monkeypatch.setattr(bo, "_lock", threading.Lock())
+    monkeypatch.setattr(bo, "_load_lock", threading.Lock())
+    fake = FakeRedis()
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: fake)
+    return fake
 
 
 # ---- the maths
@@ -183,6 +215,9 @@ def test_build_leaves_out_stocks_whose_bars_stopped(monkeypatch):
     s = out["stocks"]["CLSK"]
     assert s["fit"]["ratio"] == pytest.approx(1.1, abs=0.05) and s["record"]["days"] == bo.RECORD_SESSIONS
     assert s["last_night"][0] == date(2026, 12, 18) and 80 <= s["record"]["inside_pct"] <= 98
+    # kept with the build: the stock list, and the last two weeks of sessions (the view needs the last close)
+    assert out["symbols"] == ["CLSK", "BITF"] and out["sessions"][0][0] == date(2026, 12, 4)
+    assert out["sessions"][-1][0] == date(2026, 12, 18)
 
 
 def test_build_fails_rather_than_cache_an_empty_table(monkeypatch):
@@ -194,113 +229,293 @@ def test_build_fails_rather_than_cache_an_empty_table(monkeypatch):
         bo._build(at(2026, 12, 18, 17, 0))
 
 
-def test_the_stage(monkeypatch):
-    from src.scanner import overnight_picks
-    monkeypatch.setattr(overnight_picks, "session_info", lambda d: {"trading": d != date(2026, 12, 25)})
-    assert bo._stage(at(2026, 12, 21, 9, 49)) == (date(2026, 12, 21), False)
-    assert bo._stage(at(2026, 12, 21, 9, 50)) == (date(2026, 12, 21), True)
-    assert bo._stage(at(2026, 12, 25, 12, 0)) == (date(2026, 12, 25), False)        # a holiday: no rebuild
-    monkeypatch.setattr(overnight_picks, "session_info", lambda d: 1 / 0)
-    assert bo._stage(at(2026, 12, 26, 12, 0)) == (date(2026, 12, 26), False)        # no calendar: Saturday by the weekday
-    assert bo._stage(at(2026, 12, 28, 12, 0)) == (date(2026, 12, 28), True)
+# ---- keeping a build: Redis, restarts, rebuilding in the background
+
+# Fri 12-18 to Tue 12-29: Christmas Eve closes at 13:00, no session on Christmas Day
+SESS = [(d, at(d.year, d.month, d.day, 9, 30), at(d.year, d.month, d.day, 13 if d == date(2026, 12, 24) else 16, 0))
+        for d in (date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 23),
+                  date(2026, 12, 24), date(2026, 12, 28), date(2026, 12, 29))]
 
 
-# ---- building once, retrying, backing off
+STOCK = {"fit": {"ratio": 1.0, "typical_miss": 1.0, "range_miss": 2.0, "corr": 0.7, "big_same_pct": 90.0, "big_n": 10},
+         "record": {"days": 0}, "fit_before_last": None}
+
 
 @pytest.fixture
 def builds(monkeypatch):
+    """Builds counted (n) and controlled: fail, busy, short of memory, and which stocks miss their latest open."""
     from src import heavy
-    monkeypatch.setattr(bo, "_stage", lambda now: (now.date(), now.time() >= bo.OPEN_IN_DATA))
-    st = {"n": 0, "tries": 0, "today": True, "fail": False, "busy": False}
+    st = {"n": 0, "tries": 0, "fail": False, "busy": False, "skip": False, "missing": set(), "waits": [], "spawns": 0}
 
-    def run(name, wait, fn, now_et):
+    def make(now_et):
         st["tries"] += 1
-        if st["busy"]:
-            raise heavy.Busy("x")
         if st["fail"]:
             raise RuntimeError("alpaca down")
         st["n"] += 1
-        today, before = now_et.date(), now_et.date() - timedelta(days=1)
-        # st["today"]: True, every stock's open is in; "some", only CLSK's; False, none
-        clsk = today if st["today"] else before
-        mara = today if st["today"] is True else before
-        return {"n": st["n"], "stocks": {"CLSK": {"last_night": (clsk, 1.0, 1.1)}, "MARA": {"last_night": (mara, 1.0, 1.0)}},
-                "sessions": []}
+        opened = [d for d, o, _ in SESS if o + bo.OPEN_DELAY <= now_et]
+        latest = opened[-1] if opened else date(2026, 12, 17)
+        stocks = {sym: {**STOCK, "last_night": (date(2026, 12, 1) if sym in st["missing"] else latest, 1.0, 1.0),
+                        "n": st["n"]} for sym in ("CLSK", "MARA")}
+        return {"stocks": stocks, "sessions": SESS, "symbols": list(bo.SYMBOLS)}
 
-    monkeypatch.setattr(heavy, "try_run", run)
+    def try_run(name, wait, fn, *args):
+        st["waits"].append(wait)
+        if st["busy"]:
+            raise heavy.Busy("x")
+        return fn(*args)
+
+    def spawn(fn):                                                  # the background build, run in line
+        st["spawns"] += 1
+        fn()
+
+    monkeypatch.setattr(bo, "_build", make)
+    monkeypatch.setattr(heavy, "try_run", try_run)
+    monkeypatch.setattr(heavy, "run", lambda *a, **k: pytest.fail("heavy.run can run beside another step"))
+    monkeypatch.setattr(heavy, "should_skip", lambda name: st["skip"])
+    monkeypatch.setattr(bo, "_spawn", spawn)
     return st
 
 
-def test_fits_are_built_once_a_day_and_again_once_the_open_is_in(builds):
-    assert bo._fits(at(2026, 12, 21, 8, 0))["n"] == 1
-    assert bo._cache["expires"] > time.time() + bo.FIT_CACHE_SECONDS - 60          # kept for hours
-    assert bo._fits(at(2026, 12, 21, 9, 49))["n"] == 1                              # same stage
-    assert bo._fits(at(2026, 12, 21, 9, 50))["n"] == 2                              # today's open now in the data
-    assert bo._fits(at(2026, 12, 21, 17, 0))["n"] == 2
-    assert bo._fits(at(2026, 12, 22, 8, 0))["n"] == 3                               # a new day
+def n_of(built):
+    return built["stocks"]["CLSK"].get("n")
 
 
-def test_a_build_after_the_open_without_todays_open_is_tried_again_soon(builds):
-    builds["today"] = False                                     # the delayed bar is not there yet
-    assert bo._fits(at(2026, 12, 21, 9, 52))["n"] == 1
-    assert bo._cache["expires"] <= time.time() + bo.OPEN_RETRY_SECONDS
-    assert bo._fits(at(2026, 12, 21, 9, 53))["n"] == 1
-    bo._cache["expires"] = time.time() - 1                      # five minutes on
-    builds["today"] = "some"                                    # CLSK's open is in, MARA's not yet
-    assert bo._fits(at(2026, 12, 21, 9, 57))["n"] == 2
-    assert bo._cache["expires"] <= time.time() + bo.OPEN_RETRY_SECONDS
-    bo._cache["expires"] = time.time() - 1
-    builds["today"] = True
-    assert bo._fits(at(2026, 12, 21, 10, 2))["n"] == 3
-    assert bo._cache["expires"] > time.time() + bo.FIT_CACHE_SECONDS - 60
+def test_the_first_build_is_made_and_saved(builds, saved):
+    b = bo._fits(at(2026, 12, 21, 17, 0))
+    assert n_of(b) == 1 and b["built_at"] == "2026-12-21T17:00-05:00"
+    assert saved.locked_during_set is False                             # saved after the build lock was let go
+    bo._cache["entry"]["expires"] = time.time() - 1
+    bo._fits(at(2026, 12, 21, 17, 5))                                    # the background build: the same
+    assert saved.locked_during_set is False and builds["tries"] == 2
+    assert saved.ex[bo.REDIS_KEY] == bo.SAVED_SECONDS and bo._parse(saved.data[bo.REDIS_KEY])["built"]["built_at"] == "2026-12-21T17:05-05:00"
+    assert n_of(bo._fits(at(2026, 12, 21, 18, 0))) == 2 and builds["tries"] == 2       # fresh now: no other build
 
 
-def test_the_retries_for_a_missing_open_stop_at_1030(builds):
-    """A stock halted at the open would otherwise set off a build every
-    five minutes all session."""
-    builds["today"] = "some"
-    assert bo._fits(at(2026, 12, 21, 10, 29))["n"] == 1
-    assert bo._cache["expires"] <= time.time() + bo.OPEN_RETRY_SECONDS
-    bo._cache["expires"] = time.time() - 1
-    assert bo._fits(at(2026, 12, 21, 10, 30))["n"] == 2
-    assert bo._cache["expires"] > time.time() + bo.FIT_CACHE_SECONDS - 60
-    assert bo._fits(at(2026, 12, 21, 14, 0))["n"] == 2
+def test_a_build_is_good_until_the_next_open_is_in_the_data(builds):
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 0))) == 1                 # Monday evening
+    assert n_of(bo._fits(at(2026, 12, 22, 8, 0))) == 1                  # the night and the morning: no new open
+    assert n_of(bo._fits(at(2026, 12, 22, 9, 49))) == 1 and builds["tries"] == 1
+    assert n_of(bo._fits(at(2026, 12, 22, 9, 50))) == 1                 # Tuesday's open is in: answered at once...
+    assert builds["tries"] == 2 and n_of(bo._fits(at(2026, 12, 22, 9, 51))) == 2     # ...and made again behind it
+    assert builds["waits"] == [bo.USER_WAIT_SECONDS, __import__("src.heavy", fromlist=["x"]).WAIT_LIMIT]
+    assert n_of(bo._fits(at(2026, 12, 24, 17, 0))) == 2 and n_of(bo._fits(at(2026, 12, 24, 17, 1))) == 3
+    assert n_of(bo._fits(at(2026, 12, 27, 12, 0))) == 3                 # Christmas Day and the weekend: no opens
+    assert builds["tries"] == 3
 
 
-def test_a_failure_backs_off_and_serves_the_days_earlier_build(builds):
+def test_a_backstop_rebuild_after_max_age(builds):
+    bo._fits(at(2026, 12, 24, 17, 0))
+    bo._cache["entry"]["expires"] = time.time() - 1                    # three days on, still no open
+    bo._fits(at(2026, 12, 27, 18, 0))
+    assert builds["tries"] == 2
+
+
+def test_after_a_restart_the_saved_build_is_answered_at_once(builds, saved):
+    bo._fits(at(2026, 12, 21, 17, 0))
+    assert saved.gets == 1                                              # looked for one first: nothing saved yet
+    restart()
+    b = bo._fits(at(2026, 12, 22, 8, 0))                               # woken in the morning
+    assert n_of(b) == 1 and builds["tries"] == 1 and saved.gets == 2
+    bo._fits(at(2026, 12, 22, 8, 1))
+    assert saved.gets == 2                                              # read once a start, then from memory
+    restart()
+    assert n_of(bo._fits(at(2026, 12, 22, 10, 0))) == 1                 # woken after the open: the saved one at once...
+    assert builds["tries"] == 2 and n_of(bo._fits(at(2026, 12, 22, 10, 1))) == 2     # ...and a new one behind it
+
+
+def test_a_saved_build_for_other_stocks_is_answered_and_made_again(builds, saved):
+    old = {"built": {"stocks": {"BITF": {**STOCK, "last_night": None}}, "sessions": SESS, "symbols": ["BITF"]},
+           "built_at": at(2026, 12, 21, 17, 0), "expires": time.time() + 3600}
+    saved.data[bo.REDIS_KEY] = bo._dump(old)
+    assert bo._fits(at(2026, 12, 21, 17, 30))["symbols"] == ["BITF"] and builds["tries"] == 1
+
+
+def test_an_unreadable_saved_build_is_ignored(builds, saved):
+    saved.data[bo.REDIS_KEY] = "{not json"
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 0))) == 1 and builds["tries"] == 1
+    assert bo._parse('{"v": 2}') is None and bo._parse(None) is None
+
+
+def test_a_saved_build_reads_back_the_same():
+    entry = {"built": {**built(), "symbols": list(bo.SYMBOLS), "built_at": "2026-12-21T17:00-05:00"},
+             "built_at": at(2026, 12, 21, 17, 0), "expires": 123.5}
+    back = bo._parse(bo._dump(entry))
+    assert back == entry
+    assert back["built"]["sessions"][1][2].utcoffset() == timedelta(hours=-5)
+
+
+def test_redis_down_does_not_stop_anything(builds, monkeypatch):
+    from src.data import redis_store
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 0))) == 1
+    restart()
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 5))) == 2
+
+
+def test_a_build_missing_an_open_is_made_again_soon_until_an_hour_after_it(builds):
+    builds["missing"] = {"MARA"}                                        # its opening print is late
+    bo._fits(at(2026, 12, 22, 9, 52))
+    assert bo._cache["entry"]["expires"] <= time.time() + bo.OPEN_RETRY_SECONDS
+    bo._fits(at(2026, 12, 22, 9, 53))
+    assert builds["tries"] == 1
+    bo._cache["entry"]["expires"] = time.time() - 1                    # five minutes on, still missing
+    bo._fits(at(2026, 12, 22, 9, 57))
+    assert builds["tries"] == 2 and bo._cache["entry"]["expires"] <= time.time() + bo.OPEN_RETRY_SECONDS
+    builds["missing"] = set()
+    bo._cache["entry"]["expires"] = time.time() - 1
+    bo._fits(at(2026, 12, 22, 10, 2))
+    assert builds["tries"] == 3 and bo._cache["entry"]["expires"] > time.time() + bo.MAX_AGE_SECONDS - 60
+
+
+def test_no_more_retries_an_hour_after_the_open(builds):
+    """A stock halted at the open would otherwise set off a build every five minutes all session."""
+    builds["missing"] = {"MARA"}
+    bo._fits(at(2026, 12, 22, 10, 29))
+    assert bo._cache["entry"]["expires"] <= time.time() + bo.OPEN_RETRY_SECONDS
+    bo._cache["entry"]["expires"] = time.time() - 1
+    bo._fits(at(2026, 12, 22, 10, 30))
+    assert builds["tries"] == 2 and bo._cache["entry"]["expires"] > time.time() + bo.MAX_AGE_SECONDS - 60
+    bo._fits(at(2026, 12, 22, 14, 0))
+    assert builds["tries"] == 2
+
+
+def test_failures_back_off_and_the_last_build_is_still_answered(builds):
     builds["fail"] = True
     with pytest.raises(RuntimeError):
-        bo._fits(at(2026, 12, 21, 8, 0))
+        bo._fits(at(2026, 12, 21, 17, 0))
     with pytest.raises(RuntimeError):
-        bo._fits(at(2026, 12, 21, 8, 1))
-    assert builds["tries"] == 1                                 # no new build inside the back-off
+        bo._fits(at(2026, 12, 21, 17, 1))
+    assert builds["tries"] == 1                                         # no new build inside the back-off
     bo._cache["failed_at"] -= bo.FAILURE_BACKOFF_SECONDS
     builds["fail"] = False
-    assert bo._fits(at(2026, 12, 21, 8, 3))["n"] == 1
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 3))) == 1
     builds["fail"] = True
-    assert bo._fits(at(2026, 12, 21, 9, 55))["n"] == 1          # the morning's build, not an error
-    assert bo._fits(at(2026, 12, 21, 9, 56))["n"] == 1 and builds["tries"] == 3
+    assert n_of(bo._fits(at(2026, 12, 22, 9, 55))) == 1 and builds["tries"] == 3     # the background build failed
+    assert n_of(bo._fits(at(2026, 12, 22, 9, 56))) == 1 and builds["tries"] == 3     # answered, not tried again yet
+    bo._cache["failed_at"] -= bo.FAILURE_BACKOFF_SECONDS
+    builds["fail"] = False
+    bo._fits(at(2026, 12, 22, 9, 58))
+    assert builds["tries"] == 4 and n_of(bo._fits(at(2026, 12, 22, 9, 59))) == 2
 
 
-def test_busy_serves_the_days_earlier_build_without_waiting(builds, monkeypatch):
+def test_busy_in_the_background_is_tried_again_in_a_minute(builds):
+    bo._fits(at(2026, 12, 21, 17, 0))
+    builds["busy"] = True                                               # another step held the guard all along
+    assert n_of(bo._fits(at(2026, 12, 22, 10, 0))) == 1
+    assert bo._cache["failed_at"] == 0.0 and bo._cache["bg_retry_at"] > time.time() + 50
+    bo._fits(at(2026, 12, 22, 10, 0))
+    assert builds["spawns"] == 1
+    builds["busy"] = False
+    bo._cache["bg_retry_at"] = time.time() - 1
+    assert n_of(bo._fits(at(2026, 12, 22, 10, 1))) == 1 and n_of(bo._fits(at(2026, 12, 22, 10, 2))) == 2
+
+
+def test_requests_during_the_first_redis_read_wait_for_it(builds, saved):
+    """The review: a second request while the saved build was being read
+    found nothing and was told the server was busy."""
+    bo._fits(at(2026, 12, 21, 17, 0))
+    restart()
+    saved.get_delay = 0.3
+    builds["busy"] = True                                               # the overnight screen holds the guard on waking
+    got = {}
+
+    def ask(i):
+        try:
+            got[i] = n_of(bo._fits(at(2026, 12, 21, 18, 0)))
+        except Exception as e:
+            got[i] = type(e).__name__
+
+    threads = [threading.Thread(target=ask, args=(i,)) for i in range(2)]
+    threads[0].start()
+    time.sleep(0.05)
+    threads[1].start()
+    for th in threads:
+        th.join(5)
+    assert got == {0: 1, 1: 1} and saved.gets == 2                     # one read for the start
+
+
+def test_a_failed_redis_read_is_tried_again(builds, saved):
+    bo._fits(at(2026, 12, 21, 17, 0))
+    restart()
+    saved.get_errors = 1
+    builds["busy"] = True
+    from src import heavy
+    with pytest.raises(heavy.Busy):
+        bo._fits(at(2026, 12, 21, 18, 0))                               # Redis down and the guard held: nothing to show
+    reads = saved.gets
+    with pytest.raises(heavy.Busy):
+        bo._fits(at(2026, 12, 21, 18, 0))
+    assert saved.gets == reads                                          # not read again on every request
+    bo._cache["load_failed_at"] -= bo.LOAD_RETRY_SECONDS
+    assert n_of(bo._fits(at(2026, 12, 21, 18, 1))) == 1                 # read again once Redis is back
+
+
+def test_a_hung_redis_is_given_up(builds, saved, monkeypatch):
+    monkeypatch.setattr(bo, "REDIS_SECONDS", 0.05)
+    saved.get_delay = saved.set_delay = 0.5
+    t0 = time.monotonic()
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 0))) == 1                 # the read and the write both given up
+    assert time.monotonic() - t0 < 0.4 and bo._cache["load_failed_at"] > 0
+    bo._cache["entry"]["expires"] = time.time() - 1
+    bo._fits(at(2026, 12, 21, 17, 5))                                    # a background build whose save hangs
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 6))) == 2
+    assert bo._lock.acquire(blocking=False)                            # the lock was not held through the save
+    bo._lock.release()
+
+
+def test_a_saved_build_missing_a_field_the_view_reads_is_ignored(builds, saved):
+    entry = {"built": {**built(), "symbols": list(bo.SYMBOLS)}, "built_at": at(2026, 12, 21, 17, 0), "expires": time.time() + 3600}
+    raw = bo._dump(entry)
+    assert bo._parse(raw) is not None
+    for broken in (raw.replace('"range_miss"', '"spread"'), raw.replace('"record"', '"history"'),
+                   raw.replace('"fit_before_last"', '"before"')):
+        assert bo._parse(broken) is None
+    saved.data[bo.REDIS_KEY] = raw.replace('"range_miss"', '"spread"')
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 30))) == 1                # built afresh, not a crash on every request
+
+
+def test_busy_with_nothing_built(builds, saved, monkeypatch):
     from src import heavy
     builds["busy"] = True
     with pytest.raises(heavy.Busy):
-        bo._fits(at(2026, 12, 21, 8, 0))                        # nothing to show yet
-    builds["busy"] = False
-    assert bo._fits(at(2026, 12, 21, 8, 1))["n"] == 1
-    builds["busy"] = True
-    assert bo._fits(at(2026, 12, 21, 9, 55))["n"] == 1
-    monkeypatch.setattr(bo, "USER_WAIT_SECONDS", 5)
-    bo._lock.acquire()                                          # another request is building
+        bo._fits(at(2026, 12, 21, 17, 0))
+    with pytest.raises(heavy.Busy):
+        bo._fits(at(2026, 12, 21, 17, 1))
+    assert saved.gets == 1                                              # Redis looked at once, not on every request
+    monkeypatch.setattr(bo, "USER_WAIT_SECONDS", 0.01)
+    bo._lock.acquire()                                                  # another request is building
     try:
-        t0 = time.monotonic()
-        assert bo._fits(at(2026, 12, 21, 9, 56))["n"] == 1 and time.monotonic() - t0 < 1
-        monkeypatch.setattr(bo, "USER_WAIT_SECONDS", 0.01)
         with pytest.raises(heavy.Busy):
-            bo._fits(at(2026, 12, 22, 8, 0))                    # yesterday's build is not served
+            bo._fits(at(2026, 12, 21, 17, 1))
     finally:
         bo._lock.release()
+
+
+def test_one_background_build_at_a_time_and_nobody_waits(builds, monkeypatch):
+    bo._fits(at(2026, 12, 21, 17, 0))
+    monkeypatch.setattr(bo, "USER_WAIT_SECONDS", 5)
+    bo._lock.acquire()                                                  # a background build is running
+    try:
+        t0 = time.monotonic()
+        assert n_of(bo._fits(at(2026, 12, 22, 10, 0))) == 1 and time.monotonic() - t0 < 1
+        assert builds["tries"] == 1
+    finally:
+        bo._lock.release()
+
+
+def test_the_background_build_waits_for_memory_and_frees_the_lock(builds, monkeypatch):
+    bo._fits(at(2026, 12, 21, 17, 0))
+    builds["skip"] = True                                               # memory short once it holds the guard
+    bo._fits(at(2026, 12, 22, 10, 0))
+    assert builds["tries"] == 1 and bo._cache["failed_at"] == 0.0      # put off, not failed
+    bo._fits(at(2026, 12, 22, 10, 0))
+    assert builds["spawns"] == 1                                        # not a new try on every poll
+    bo._cache["bg_retry_at"] = time.time() - 1
+    builds["skip"] = False
+    monkeypatch.setattr(bo, "_spawn", lambda fn: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+    bo._fits(at(2026, 12, 22, 10, 1))
+    assert bo._lock.acquire(blocking=False)                            # not left held
+    bo._lock.release()
 
 
 # ---- the view
@@ -348,6 +563,16 @@ def test_before_the_open(world):
     assert s["last_close"] == 5.11 and s["gap_pct"] == pytest.approx(0.48, abs=0.01) and s["range_miss"] == 2.4
     assert s["low"] == round(5.11 * (1 + (1.1 * move - 2.4) / 100), 2) and s["high"] > s["open"]
     assert s["record"]["inside_pct"] == 80.0 and "today" not in s
+
+
+def test_the_view_says_when_the_build_was_made(world):
+    world["built"]["built_at"] = "2026-12-21T17:00-05:00"
+    assert bo.view(now=at(2026, 12, 21, 17, 10))["built_at"] == "2026-12-21T17:00-05:00"
+
+
+def test_a_stock_no_longer_listed_is_not_shown(world):
+    world["built"]["stocks"]["BITF"] = world["built"]["stocks"]["CLSK"]
+    assert [s["symbol"] for s in bo.view(now=at(2026, 12, 21, 17, 10))["stocks"]] == ["CLSK"]
 
 
 def test_the_close_is_not_final_until_the_feed_delay_and_the_cache_have_passed(world):

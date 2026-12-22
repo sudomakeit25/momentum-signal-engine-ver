@@ -286,6 +286,7 @@ function BtcOpen() {
         out of sample. The record replays the last 60 sessions, each estimated only from the nights before it:
         &quot;right way&quot; counts nights bitcoin moved 1% or more, &quot;in range&quot; how often the open fell
         inside that morning&apos;s range. Past behaviour, not a forecast.
+        {data.built_at ? ` Ratios and records as of ${nyTime(data.built_at)}.` : ""}
       </p>
     </div>
   );
