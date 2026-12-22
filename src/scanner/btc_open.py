@@ -1,5 +1,6 @@
-"""Bitcoin points to the open: the crypto miners' opening gaps from bitcoin's
-move since the last close.
+"""Crypto points to the open: crypto stocks' opening gaps from their coin's
+move since the last close (bitcoin for the miners, MSTR, COIN, HOOD, BTBT and
+GLXY; ether for the ether holders BMNR and SBET).
 
 Bitcoin trades around the clock and the miners do not, so from one close to
 the next open a miner's gap follows bitcoin's move over the same hours.
@@ -27,6 +28,12 @@ morning), against the actual open, and how often the open fell inside that
 morning's range. A stock whose daily bars stopped (BITF's in April 2026)
 is left out.
 
+The stocks beyond the miners came from a search of 2,082 stock and factor
+tests, 2022 to 2026, where only crypto overnight moves held in both halves
+(|t| >= 3): bitcoin for MARA 0.84/0.80, BTBT 0.79/0.77, GLXY 0.63/0.73, MSTR
+0.87/0.90, COIN 0.66/0.83, HOOD 0.42/0.68; ether for BMNR 0.51/0.92 and SBET
+0.53/0.92 (about 190 nights in each half, since they became ether holders).
+
 A build stays good until the next open comes into the daily data (about
 9:50 on a trading day; none on nights, weekends and holidays). Each build is
 saved in Redis, so after a restart (the free server sleeps when idle) the
@@ -48,7 +55,14 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-SYMBOLS = ["CLSK", "MARA", "RIOT", "IREN", "CIFR", "WULF", "HUT", "CORZ", "BTDR"]
+BTC, ETH = "BTC/USD", "ETH/USD"
+DRIVERS = {                    # each stock's coin, in the order shown
+    BTC: ["CLSK", "MSTR", "COIN", "MARA", "RIOT", "HUT", "IREN", "CIFR", "WULF", "CORZ", "BTDR", "BTBT", "GLXY", "HOOD"],
+    ETH: ["BMNR", "SBET"],
+}
+SYMBOLS = [s for syms in DRIVERS.values() for s in syms]
+DRIVER_OF = {s: coin for coin, syms in DRIVERS.items() for s in syms}
+COIN_NAMES = {BTC: "bitcoin", ETH: "ether"}
 FIT_SESSIONS = 250
 MIN_FIT = 120                  # sessions a fit needs
 RECORD_SESSIONS = 60
@@ -75,7 +89,6 @@ CLOSE_SETTLES = timedelta(minutes=22)
 LIVE_CACHE_SECONDS = 30
 USER_WAIT_SECONDS = 20
 FEED_DELAY = timedelta(minutes=16)      # the free plan's consolidated feed ends 15 minutes ago
-BTC = "BTC/USD"
 
 _lock = threading.Lock()
 _load_lock = threading.Lock()
@@ -90,11 +103,11 @@ def _et():
 
 # ---------------------------------------------------------------- the maths
 
-def fit(btc_moves: np.ndarray, gaps: np.ndarray) -> dict | None:
+def fit(coin_moves: np.ndarray, gaps: np.ndarray) -> dict | None:
     """{"ratio", "typical_miss", "range_miss", "corr", "big_n", "big_same_pct",
-    "n"} from paired overnight moves (bitcoin, the stock's gap), in percent.
+    "n"} from paired overnight moves (the stock's coin, the stock's gap), in percent.
     Pure."""
-    x, y = np.asarray(btc_moves, dtype=float), np.asarray(gaps, dtype=float)
+    x, y = np.asarray(coin_moves, dtype=float), np.asarray(gaps, dtype=float)
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
     if len(x) < MIN_FIT or not np.any(x):
@@ -110,13 +123,19 @@ def fit(btc_moves: np.ndarray, gaps: np.ndarray) -> dict | None:
             "big_same_pct": round(float((np.sign(x[big]) == np.sign(y[big])).mean() * 100), 0) if big.any() else None}
 
 
-def estimate(f: dict, btc_move: float, last_close: float) -> dict:
+def price_digits(price: float) -> int:
+    """Cents, or four places under $1 (a cent is 2% of a $0.50 stock)."""
+    return 4 if price < 1 else 2
+
+
+def estimate(f: dict, coin_move: float, last_close: float) -> dict:
     """The estimated gap and open, and the range (plus or minus range_miss)."""
-    gap = f["ratio"] * btc_move
+    gap = f["ratio"] * coin_move
     miss = f["range_miss"]
-    return {"gap_pct": round(gap, 2), "open": round(last_close * (1 + gap / 100), 2),
-            "low": round(last_close * (1 + (gap - miss) / 100), 2),
-            "high": round(last_close * (1 + (gap + miss) / 100), 2)}
+    digits = price_digits(last_close)
+    return {"gap_pct": round(gap, 2), "open": round(last_close * (1 + gap / 100), digits),
+            "low": round(last_close * (1 + (gap - miss) / 100), digits),
+            "high": round(last_close * (1 + (gap + miss) / 100), digits)}
 
 
 def nights(sessions: list[tuple[date, datetime, datetime]], btc_at, stock: pd.DataFrame) -> pd.DataFrame:
@@ -177,18 +196,23 @@ def _sessions(start: date, end: date) -> list[tuple[date, datetime, datetime]]:
     return out
 
 
-def _btc_bars(start: datetime, end: datetime) -> pd.DataFrame:
-    """Bitcoin's half-hour bars (open, close), New York time."""
+def _coin_bars(start: datetime, end: datetime) -> dict[str, pd.DataFrame]:
+    """Each coin's half-hour bars (open, close), New York time, in one request."""
     from alpaca.data.historical import CryptoHistoricalDataClient
     from alpaca.data.requests import CryptoBarsRequest
     from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+    coins = list(DRIVERS)
     df = CryptoHistoricalDataClient().get_crypto_bars(CryptoBarsRequest(
-        symbol_or_symbols=BTC, timeframe=TimeFrame(30, TimeFrameUnit.Minute), start=start, end=end)).df
-    if df is None or df.empty:
-        return pd.DataFrame(columns=["open", "close"], dtype=float)
-    out = df.xs(BTC)[["open", "close"]].astype(float)
-    out.index = out.index.tz_convert(_et())
-    return out.sort_index()
+        symbol_or_symbols=coins, timeframe=TimeFrame(30, TimeFrameUnit.Minute), start=start, end=end)).df
+    out = {}
+    for coin in coins:
+        if df is None or df.empty or coin not in df.index.get_level_values(0):
+            out[coin] = pd.DataFrame(columns=["open", "close"], dtype=float)
+            continue
+        bars = df.xs(coin)[["open", "close"]].astype(float)
+        bars.index = bars.index.tz_convert(_et())
+        out[coin] = bars.sort_index()
+    return out
 
 
 def price_at(bars: pd.DataFrame, t: datetime) -> float | None:
@@ -205,12 +229,16 @@ def price_at(bars: pd.DataFrame, t: datetime) -> float | None:
     return None
 
 
-def _btc_now() -> float | None:
+def _coin_now() -> dict[str, float | None]:
+    """Each coin's latest trade price."""
     from alpaca.data.historical import CryptoHistoricalDataClient
     from alpaca.data.requests import CryptoLatestTradeRequest
-    trade = CryptoHistoricalDataClient().get_crypto_latest_trade(CryptoLatestTradeRequest(symbol_or_symbols=BTC))
-    t = trade.get(BTC) if isinstance(trade, dict) else None
-    return float(t.price) if t is not None and getattr(t, "price", None) else None
+    trades = CryptoHistoricalDataClient().get_crypto_latest_trade(CryptoLatestTradeRequest(symbol_or_symbols=list(DRIVERS)))
+    out = {}
+    for coin in DRIVERS:
+        t = trades.get(coin) if isinstance(trades, dict) else None
+        out[coin] = float(t.price) if t is not None and getattr(t, "price", None) else None
+    return out
 
 
 def _daily(symbols: list[str], days: int, now_et: datetime) -> dict[str, pd.DataFrame]:
@@ -247,15 +275,16 @@ def _last_closes(now_et: datetime, day: date) -> dict[str, float]:
     return closes
 
 
-def _live_btc(last_close: datetime, now_et: datetime) -> tuple[float | None, float | None]:
-    """(bitcoin at the last close, bitcoin now), kept LIVE_CACHE_SECONDS."""
+def _live(last_close: datetime, now_et: datetime) -> dict[str, tuple[float | None, float | None]]:
+    """{coin: (price at the last close, price now)}, kept LIVE_CACHE_SECONDS."""
     hit = _cache["live"]
     if hit is not None and hit[0] == last_close and time.time() - _cache["live_at"] < LIVE_CACHE_SECONDS:
-        return hit[1], hit[2]
-    then = price_at(_btc_bars(last_close - timedelta(hours=1), now_et), last_close)
-    now = _btc_now()
-    _cache.update(live=(last_close, then, now), live_at=time.time())
-    return then, now
+        return hit[1]
+    bars = _coin_bars(last_close - timedelta(hours=1), now_et)
+    nows = _coin_now()
+    out = {coin: (price_at(bars.get(coin), last_close), nows.get(coin)) for coin in DRIVERS}
+    _cache.update(live=(last_close, out), live_at=time.time())
+    return out
 
 
 def _build(now_et: datetime) -> dict:
@@ -263,7 +292,7 @@ def _build(now_et: datetime) -> dict:
     Raises when nothing usable came back."""
     # ten days ahead too, for the next open
     sessions = _sessions((now_et - timedelta(days=HISTORY_DAYS)).date(), now_et.date() + timedelta(days=10))
-    btc = _btc_bars(now_et - timedelta(days=HISTORY_DAYS), now_et)
+    coins = _coin_bars(now_et - timedelta(days=HISTORY_DAYS), now_et)
     daily = _daily(SYMBOLS, HISTORY_DAYS, now_et)
     # only sessions whose open has passed, so today's gap is known before it counts
     done = [s for s in sessions if s[1] <= now_et]
@@ -273,7 +302,8 @@ def _build(now_et: datetime) -> dict:
         bars = daily.get(sym)
         if bars is None or not len(bars) or not (set(bars.index) & recent):
             continue                                       # no bars, or they stopped
-        n = nights(done, lambda t: price_at(btc, t), bars)
+        coin = coins.get(DRIVER_OF[sym])
+        n = nights(done, lambda t: price_at(coin, t), bars)    # n["btc"]: the stock's own coin
         # the fit for the next open uses every night so far; the record replays the last ones
         f = fit(n["btc"].to_numpy()[-FIT_SESSIONS:], n["gap"].to_numpy()[-FIT_SESSIONS:])
         if f is None:
@@ -282,9 +312,10 @@ def _build(now_et: datetime) -> dict:
                                                                    float(n["gap"].iloc[-1])) if len(n) else None,
                     "fit_before_last": fit(n["btc"].to_numpy()[-FIT_SESSIONS - 1:-1], n["gap"].to_numpy()[-FIT_SESSIONS - 1:-1])}
     if not out:
-        raise RuntimeError("no stock could be fitted (bitcoin or daily bars missing)")
+        raise RuntimeError("no stock could be fitted (coin or daily bars missing)")
     keep_from = (now_et - timedelta(days=KEEP_SESSIONS_DAYS)).date()
-    return {"stocks": out, "sessions": [s for s in sessions if s[0] >= keep_from], "symbols": list(SYMBOLS)}
+    return {"stocks": out, "sessions": [s for s in sessions if s[0] >= keep_from], "symbols": list(SYMBOLS),
+            "drivers": {coin: list(syms) for coin, syms in DRIVERS.items()}}
 
 
 # ---------------------------------------------------------------- keeping a build
@@ -310,9 +341,9 @@ def _expires(built: dict, now_et: datetime) -> float:
 
 def _fresh(entry: dict, now_et: datetime) -> bool:
     """A build is good until the next open comes into the data, its expiry,
-    or a change of SYMBOLS."""
+    or a change of the stocks or their coins."""
     built = entry["built"]
-    return (time.time() < entry["expires"] and built.get("symbols") == SYMBOLS
+    return (time.time() < entry["expires"] and built.get("drivers") == DRIVERS       # the coins name every stock
             and not _opens_since(built["sessions"], entry["built_at"], now_et))
 
 
@@ -320,7 +351,7 @@ def _dump(entry: dict) -> str:
     built = entry["built"]
     return json.dumps({
         "v": 1, "built_at": entry["built_at"].isoformat(), "expires": entry["expires"],
-        "symbols": built.get("symbols"),
+        "symbols": built.get("symbols"), "drivers": built.get("drivers"),
         "sessions": [[d.isoformat(), o.isoformat(), c.isoformat()] for d, o, c in built["sessions"]],
         "stocks": {sym: {**s, "last_night": ([s["last_night"][0].isoformat(), s["last_night"][1], s["last_night"][2]]
                                              if s["last_night"] else None)}
@@ -347,7 +378,7 @@ def _parse(raw) -> dict | None:
             ln = s.get("last_night")
             stocks[sym] = {**s, "last_night": (date.fromisoformat(ln[0]), float(ln[1]), float(ln[2])) if ln else None}
         built_at = datetime.fromisoformat(j["built_at"]).astimezone(et)
-        return {"built": {"stocks": stocks, "sessions": sessions, "symbols": j.get("symbols"),
+        return {"built": {"stocks": stocks, "sessions": sessions, "symbols": j.get("symbols"), "drivers": j.get("drivers"),
                           "built_at": built_at.isoformat(timespec="minutes")},
                 "built_at": built_at, "expires": float(j["expires"])}
     except Exception:
@@ -509,9 +540,10 @@ def _fits(now_et: datetime) -> dict:
 # ---------------------------------------------------------------- the view
 
 def view(now: datetime | None = None) -> dict:
-    """GET /btc-open. Before the open: bitcoin's move since the last close and
-    each stock's estimated open. During the session: what bitcoin said at
-    9:30 against the actual open. Never raises."""
+    """GET /btc-open. Before the open: each coin's move since the last close
+    and each stock's estimated open from its own coin. During the session:
+    what the coin said at 9:30 against the actual open. Never raises. "btc"
+    repeats coins[BTC] for app builds from before ether."""
     from src import heavy
     now_et = (now or datetime.now(tz=_et())).astimezone(_et())
     try:
@@ -520,7 +552,7 @@ def view(now: datetime | None = None) -> dict:
         return {"ok": False, "retry": True, "note": "The server is busy with a scan; try again in a minute", "stocks": []}
     except Exception as e:
         logger.warning("Bitcoin open: build failed: %s", str(e)[:160])
-        return {"ok": False, "retry": True, "note": "Bitcoin or the miners' prices could not be read right now", "stocks": []}
+        return {"ok": False, "retry": True, "note": "Coin or stock prices could not be read right now", "stocks": []}
     sessions = built["sessions"]
     last = next(((d, c) for d, _, c in reversed(sessions) if c <= now_et), None)
     if last is None:
@@ -528,36 +560,46 @@ def view(now: datetime | None = None) -> dict:
     last_day, last_close = last
     nxt = next(((d, o) for d, o, _ in sessions if o > last_close), None)
     in_session = nxt is None or now_et >= nxt[1]          # today's open has happened (or no later session known)
-    btc_then = btc_now = None
+    live: dict = {}
     closes: dict[str, float] = {}
     if not in_session:
         try:
-            btc_then, btc_now = _live_btc(last_close, now_et)
+            live = _live(last_close, now_et)
         except Exception as e:
             logger.warning("Bitcoin open: live price failed: %s", str(e)[:120])
         try:
             closes = _last_closes(now_et, last_day)
         except Exception as e:
             logger.warning("Bitcoin open: closes failed: %s", str(e)[:120])
-    btc_move = (btc_now / btc_then - 1) * 100 if btc_then and btc_now else None
+    coins_out, moves = {}, {}
+    for coin in DRIVERS:
+        then, price = live.get(coin, (None, None))
+        moves[coin] = (price / then - 1) * 100 if then and price else None
+        coins_out[coin] = {"name": COIN_NAMES.get(coin, coin), "at_close": None if then is None else round(then, 2),
+                           "now": None if price is None else round(price, 2),
+                           "move_pct": None if moves[coin] is None else round(moves[coin], 2)}
     rows = []
     for sym in SYMBOLS:                                    # a saved build may have other stocks
         s = built["stocks"].get(sym)
         if s is None:
             continue
         f = s["fit"]
-        row = {"symbol": sym, "ratio": f["ratio"], "typical_miss": f["typical_miss"], "range_miss": f["range_miss"],
-               "corr": f["corr"], "big_same_pct": f["big_same_pct"], "big_n": f["big_n"], "record": s["record"]}
+        coin = DRIVER_OF[sym]
+        move = moves.get(coin)
+        row = {"symbol": sym, "driver": coin, "driver_name": COIN_NAMES.get(coin, coin), "ratio": f["ratio"],
+               "typical_miss": f["typical_miss"], "range_miss": f["range_miss"], "corr": f["corr"],
+               "big_same_pct": f["big_same_pct"], "big_n": f["big_n"], "record": s["record"]}
         if in_session:
             ln = s["last_night"]
             fb = s["fit_before_last"]
             if ln and fb and ln[0] == now_et.date():           # today's open is in the data (from about 9:50)
                 said = fb["ratio"] * ln[1]
-                row["today"] = {"date": str(ln[0]), "btc_pct": round(ln[1], 2), "said_gap_pct": round(said, 2),
-                                "actual_gap_pct": round(ln[2], 2), "miss": round(ln[2] - said, 2)}
-        elif btc_move is not None and closes.get(sym):
-            row["last_close"] = round(closes[sym], 2)
-            row.update(estimate(f, btc_move, closes[sym]))
+                row["today"] = {"date": str(ln[0]), "coin_pct": round(ln[1], 2), "btc_pct": round(ln[1], 2),
+                                "said_gap_pct": round(said, 2), "actual_gap_pct": round(ln[2], 2),
+                                "miss": round(ln[2] - said, 2)}
+        elif move is not None and closes.get(sym):
+            row["last_close"] = round(closes[sym], price_digits(closes[sym]))
+            row.update(estimate(f, move, closes[sym]))
         rows.append(row)
     return {
         "ok": True, "phase": "session" if in_session else "before_open",
@@ -566,11 +608,10 @@ def view(now: datetime | None = None) -> dict:
         # the delayed daily close becomes the official one about 20 minutes after the close
         "closes_final": in_session or now_et >= last_close + CLOSE_SETTLES,
         "built_at": built.get("built_at"),                 # when the fits and records were made
-        "btc": {"at_close": None if btc_then is None else round(btc_then, 2),
-                "now": None if btc_now is None else round(btc_now, 2),
-                "move_pct": None if btc_move is None else round(btc_move, 2)},
+        "coins": coins_out,
+        "btc": {k: v for k, v in coins_out[BTC].items() if k != "name"},
         "stocks": rows,
-        "note": ("Each miner's open from bitcoin's move since the last close, at its own ratio over the last "
+        "note": ("Each stock's open from its coin's move since the last close, at its own ratio over the last "
                  f"{FIT_SESSIONS} sessions; the range is as wide as nine of its misses in ten. The record replays the "
                  f"last {RECORD_SESSIONS} sessions, each from the sessions before it, and counts how often the open "
                  "fell inside that morning's range. Past behaviour, not a forecast."),

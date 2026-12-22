@@ -1,24 +1,48 @@
 import { btcHeadline, btcPollMs, btcRecordLine, btcStockLine } from "../src/lib/btcOpen";
 
-const clsk = { symbol: "CLSK", ratio: 1.1, typical_miss: 1.2, last_close: 5.11, gap_pct: 0.48, open: 5.13, low: 5.07, high: 5.2,
+const clsk = { symbol: "CLSK", driver: "BTC/USD", driver_name: "bitcoin", ratio: 1.1, typical_miss: 1.2, last_close: 5.11,
+               gap_pct: 0.48, open: 5.13, low: 5.07, high: 5.2,
                record: { days: 60, median_miss: 1.55, inside_pct: 80, moved_days: 39, same_direction_pct: 95 } };
+const sbet = { ...clsk, symbol: "SBET", driver: "ETH/USD", driver_name: "ether", ratio: 0.98 };
+const coins = {
+  "BTC/USD": { name: "bitcoin", at_close: 44655.9, now: 44850.88, move_pct: 0.44 },
+  "ETH/USD": { name: "ether", at_close: 2900, now: 2958, move_pct: 2 },
+};
 
-describe("bitcoin points to the open", () => {
-  it("says where bitcoin is and what it points to", () => {
-    expect(btcHeadline({ phase: "before_open", btc: { at_close: 44655.9, now: 44850.88, move_pct: 0.44 } })).toBe(
-      "Bitcoin +0.44% since the last close");
-    expect(btcHeadline({ phase: "before_open", btc: { at_close: null, now: null, move_pct: null } })).toBe(
-      "Bitcoin's price could not be read right now");
-    expect(btcHeadline({ phase: "before_open", closes_final: false, btc: { at_close: 1, now: 1, move_pct: -0.2 } })).toBe(
-      "Bitcoin -0.20% since the last close (closing prices not final yet)");
+describe("crypto points to the open", () => {
+  it("says where each coin is and what it points to", () => {
+    expect(btcHeadline({ phase: "before_open", coins })).toBe("Bitcoin +0.44%, ether +2.00% since the last close");
+    expect(btcHeadline({ phase: "before_open", coins: { ...coins, "BTC/USD": { ...coins["BTC/USD"], move_pct: null } } })).toBe(
+      "Ether +2.00% since the last close (bitcoin price unavailable)");
+    expect(btcHeadline({ phase: "before_open", closes_final: false,
+                         coins: { ...coins, "ETH/USD": { ...coins["ETH/USD"], move_pct: null } } })).toBe(
+      "Bitcoin +0.44% since the last close (ether price unavailable, closing prices not final yet)");
+    // a cent is 2% of a $0.54 stock
+    expect(btcStockLine({ ...clsk, last_close: 0.5446, open: 0.5529, gap_pct: 1.52, low: 0.542, high: 0.5638 })).toBe(
+      "$0.5529 (+1.5%), range $0.5420 to $0.5638");
+    expect(btcHeadline({ phase: "before_open", coins: { "BTC/USD": { ...coins["BTC/USD"], move_pct: null } } })).toBe(
+      "Coin prices could not be read right now");
+    expect(btcHeadline({ phase: "before_open", closes_final: false, coins })).toBe(
+      "Bitcoin +0.44%, ether +2.00% since the last close (closing prices not final yet)");
     expect(btcStockLine(clsk)).toBe("$5.13 (+0.5%), range $5.07 to $5.20");
     expect(btcRecordLine(clsk)).toBe("1.10x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts");
+    expect(btcRecordLine(sbet)).toBe("0.98x ether · right way 95% of 39 · in range 80% · miss 1.6 pts");
   });
-  it("during the session, what it said against the open", () => {
-    const s = { ...clsk, open: undefined, gap_pct: undefined, today: { date: "2026-12-21", btc_pct: -1.48, said_gap_pct: -1.63,
-                actual_gap_pct: -0.8, miss: 0.83 } };
-    expect(btcHeadline({ phase: "session" })).toBe("Session open: what bitcoin said at 9:30 against the actual open");
-    expect(btcStockLine(s)).toBe("bitcoin -1.48% overnight: said -1.6%, opened -0.8%");
+  it("reads a server from before ether (bitcoin only)", () => {
+    expect(btcHeadline({ phase: "before_open", btc: { at_close: 44655.9, now: 44850.88, move_pct: 0.44 } })).toBe(
+      "Bitcoin +0.44% since the last close");
+    expect(btcHeadline({ phase: "before_open" })).toBe("Coin prices could not be read right now");
+    const old = { symbol: "CLSK", ratio: 1.1, typical_miss: 1.2, record: { days: 0 },
+                  today: { date: "2026-12-21", btc_pct: -1.48, said_gap_pct: -1.63, actual_gap_pct: -0.8, miss: 0.83 } };
+    expect(btcStockLine(old)).toBe("bitcoin -1.48% overnight: said -1.6%, opened -0.8%");
+    expect(btcRecordLine(old)).toBe("1.10x bitcoin");
+  });
+  it("during the session, what its own coin said against the open", () => {
+    const today = { date: "2026-12-21", coin_pct: 2.1, btc_pct: 2.1, said_gap_pct: 2.06, actual_gap_pct: 2.5, miss: 0.44 };
+    expect(btcHeadline({ phase: "session" })).toBe("Session open: what each coin said at 9:30 against the actual open");
+    expect(btcStockLine({ ...sbet, today })).toBe("ether +2.10% overnight: said +2.1%, opened +2.5%");
+    expect(btcStockLine({ ...clsk, today: { ...today, coin_pct: -1.48, btc_pct: -1.48 } })).toBe(
+      "bitcoin -1.48% overnight: said +2.1%, opened +2.5%");
   });
   it("keeps asking through the session until the open is in, then every 5 minutes", () => {
     const today = { date: "2026-12-21", btc_pct: 1, said_gap_pct: 1.1, actual_gap_pct: 1, miss: -0.1 };

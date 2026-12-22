@@ -917,9 +917,12 @@ function BigMoversCard() {
   );
 }
 
-// Bitcoin points to the open (GET /btc-open): the crypto miners' opening gaps
-// from bitcoin's move since the last close.
+// Crypto points to the open (GET /btc-open): crypto stocks' opening gaps from
+// their coin's move since the last close.
+const BTC_OPEN_ROWS = 8;
+
 function BtcOpenCard() {
+  const [all, setAll] = useState(false);
   const q = useQuery({
     queryKey: ["btc-open"],
     queryFn: api.btcOpen,
@@ -930,7 +933,7 @@ function BtcOpenCard() {
   const d = q.data?.ok ? q.data : null;
   return (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>BITCOIN POINTS TO THE OPEN · MINERS</Text>
+      <Text style={styles.cardTitle}>CRYPTO POINTS TO THE OPEN</Text>
       {q.isLoading ? (
         <ActivityIndicator color={colors.primary} />
       ) : !d ? (
@@ -938,7 +941,7 @@ function BtcOpenCard() {
       ) : (
         <>
           <Text style={[styles.muted, { fontSize: 11, marginBottom: 4 }]}>{btcHeadline(d)}</Text>
-          {d.stocks.slice(0, 6).map((s) => (
+          {(all ? d.stocks : d.stocks.slice(0, BTC_OPEN_ROWS)).map((s) => (
             <Link key={s.symbol} href={`/instrument/${s.symbol}`} asChild>
               <Pressable
                 style={({ pressed }) => [
@@ -954,6 +957,13 @@ function BtcOpenCard() {
               </Pressable>
             </Link>
           ))}
+          {d.stocks.length > BTC_OPEN_ROWS ? (
+            <Pressable onPress={() => setAll(!all)} style={{ paddingTop: 6 }}>
+              <Text style={[styles.muted, { fontSize: 11 }]}>
+                {all ? "Show fewer" : `Show all ${d.stocks.length}`}
+              </Text>
+            </Pressable>
+          ) : null}
         </>
       )}
     </View>

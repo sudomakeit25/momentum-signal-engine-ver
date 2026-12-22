@@ -5,6 +5,8 @@ import { apiFetch } from "@/lib/api";
 // from bitcoin's move since the last close.
 export interface BtcOpenStock {
   symbol: string;
+  driver?: string; // "BTC/USD" or "ETH/USD"
+  driver_name?: string; // "bitcoin" or "ether"
   ratio: number;
   typical_miss: number;
   corr: number | null;
@@ -23,7 +25,31 @@ export interface BtcOpenStock {
   open?: number;
   low?: number;
   high?: number;
-  today?: { date: string; btc_pct: number; said_gap_pct: number; actual_gap_pct: number; miss: number };
+  today?: { date: string; coin_pct?: number; btc_pct: number; said_gap_pct: number; actual_gap_pct: number; miss: number };
+}
+
+export interface CoinMove {
+  name: string;
+  at_close: number | null;
+  now: number | null;
+  move_pct: number | null;
+}
+
+// "BTC" from "BTC/USD"
+export const coinShort = (pair?: string) => (pair ?? "BTC/USD").split("/")[0];
+
+// cents, or four places under $1 (a cent is 2% of a $0.50 stock)
+export const money = (v: number) => `$${v.toFixed(v < 1 ? 4 : 2)}`;
+
+// "bitcoin +1.49%, ether +1.67%", and "ether price unavailable" when one could not be read
+export function coinMovesLine(coins: Record<string, CoinMove>): string {
+  const all = Object.values(coins);
+  const read = all.filter((c) => c.move_pct != null);
+  if (read.length === 0) return "";
+  const signed = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+  const line = read.map((c) => `${c.name} ${signed(c.move_pct as number)}`).join(", ");
+  const missing = all.filter((c) => c.move_pct == null).map((c) => `${c.name} price unavailable`);
+  return `${line.charAt(0).toUpperCase()}${line.slice(1)}${missing.length ? ` (${missing.join(", ")})` : ""}`;
 }
 
 export interface BtcOpen {
@@ -34,6 +60,7 @@ export interface BtcOpen {
   next_open_at?: string | null;
   closes_final?: boolean;
   built_at?: string | null;
+  coins?: Record<string, CoinMove>;
   btc?: { at_close: number | null; now: number | null; move_pct: number | null };
   stocks: BtcOpenStock[];
   note?: string;

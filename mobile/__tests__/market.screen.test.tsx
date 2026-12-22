@@ -134,10 +134,16 @@ const REVERSALS = {
   ],
 };
 
+const BTC_ROW = { symbol: "CLSK", driver: "BTC/USD", driver_name: "bitcoin", ratio: 1.1, typical_miss: 1.2, last_close: 5.11,
+                  gap_pct: 0.48, open: 5.13, low: 5.07, high: 5.2,
+                  record: { days: 60, median_miss: 1.55, inside_pct: 80, moved_days: 39, same_direction_pct: 95 } };
 const BTC_OPEN = {
   ok: true, phase: "before_open", btc: { at_close: 44655.9, now: 44850.88, move_pct: 0.44 },
-  stocks: [{ symbol: "CLSK", ratio: 1.1, typical_miss: 1.2, last_close: 5.11, gap_pct: 0.48, open: 5.13, low: 5.07, high: 5.2,
-             record: { days: 60, median_miss: 1.55, inside_pct: 80, moved_days: 39, same_direction_pct: 95 } }],
+  coins: { "BTC/USD": { name: "bitcoin", at_close: 44655.9, now: 44850.88, move_pct: 0.44 },
+           "ETH/USD": { name: "ether", at_close: 2900, now: 2958, move_pct: 2 } },
+  // nine rows: the ninth (an ether stock) shows only after "Show all 9"
+  stocks: [BTC_ROW, ...["MSTR", "COIN", "MARA", "RIOT", "HUT", "IREN", "CIFR"].map((symbol) => ({ ...BTC_ROW, symbol })),
+           { ...BTC_ROW, symbol: "SBET", driver: "ETH/USD", driver_name: "ether", ratio: 0.98 }],
 };
 
 function routeFetch(url: string) {
@@ -213,11 +219,17 @@ describe("MarketScreen", () => {
     expect(getByText(/^V-reversal · BUY · move -6\.0% · \+3\.9% off low · stop \$45\.05 · target \$50\.30$/)).toBeTruthy();
   });
 
-  it("renders the bitcoin open card", async () => {
-    const { findByText, getByText } = renderWithProviders(<MarketScreen />);
-    expect(await findByText("Bitcoin +0.44% since the last close")).toBeTruthy();
-    expect(getByText("$5.13 (+0.5%), range $5.07 to $5.20")).toBeTruthy();
-    expect(getByText("1.10x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts")).toBeTruthy();
+  it("renders the crypto open card, eight rows and then all", async () => {
+    const { findByText, getByText, getAllByText, queryByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText("Bitcoin +0.44%, ether +2.00% since the last close")).toBeTruthy();
+    expect(getAllByText("$5.13 (+0.5%), range $5.07 to $5.20")).toHaveLength(8);
+    expect(getAllByText("1.10x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts")).toHaveLength(8);
+    expect(queryByText("SBET")).toBeNull();
+    fireEvent.press(getByText("Show all 9"));
+    expect(getByText("SBET")).toBeTruthy();
+    expect(getByText("0.98x ether · right way 95% of 39 · in range 80% · miss 1.6 pts")).toBeTruthy();
+    fireEvent.press(getByText("Show fewer"));
+    expect(queryByText("SBET")).toBeNull();
   });
 
   it("renders the whole-market card and switches its ranking", async () => {

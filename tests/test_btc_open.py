@@ -97,6 +97,15 @@ def test_estimate_range_is_the_range_miss():
                  "high": round(5.11 * (1 + (0.484 + 2.5) / 100), 2)}
 
 
+def test_prices_under_a_dollar_keep_four_places():
+    """A cent is 2% of BTBT at $0.54: "$0.55 (+1.5%)" would be +1.85%."""
+    e = bo.estimate({"ratio": 1.0, "typical_miss": 1.0, "range_miss": 2.0}, 1.52, 0.5446)
+    assert e["open"] == round(0.5446 * 1.0152, 4) and e["low"] == round(0.5446 * 0.9952, 4)
+    assert e["high"] == round(0.5446 * 1.0352, 4)
+    assert bo.estimate({"ratio": 1.0, "typical_miss": 1.0, "range_miss": 2.0}, 1.52, 1.0)["open"] == 1.02
+    assert bo.price_digits(0.9999) == 4 and bo.price_digits(1.0) == 2
+
+
 def test_price_at():
     b = bars({at(2026, 12, 18, 15, 0): (100.0, 100.5), at(2026, 12, 18, 15, 30): (101.0, 101.5),
               at(2026, 12, 18, 16, 30): (103.0, 103.5)})
@@ -186,6 +195,13 @@ def test_daily_reads_alpaca_directly_up_to_the_feed_delay(monkeypatch):
     assert bo._daily(["CLSK"], 10, at(2026, 12, 21, 9, 50)) == {}
 
 
+def use_drivers(monkeypatch, mapping):
+    """Stand-in stock lists: each stock's coin."""
+    monkeypatch.setattr(bo, "DRIVERS", mapping)
+    monkeypatch.setattr(bo, "SYMBOLS", [s for syms in mapping.values() for s in syms])
+    monkeypatch.setattr(bo, "DRIVER_OF", {s: coin for coin, syms in mapping.items() for s in syms})
+
+
 def history():
     """A year of sessions to 2026-12-18 where the stock gaps 1.1x bitcoin."""
     rng = np.random.default_rng(3)
@@ -206,24 +222,54 @@ def history():
 def test_build_leaves_out_stocks_whose_bars_stopped(monkeypatch):
     sessions, btc, stock = history()
     monkeypatch.setattr(bo, "_sessions", lambda start, end: sessions)
-    monkeypatch.setattr(bo, "_btc_bars", lambda start, end: btc)
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {bo.BTC: btc})
     stopped = stock[stock.index <= date(2026, 9, 1)]                   # like BITF's bars, which ended in April 2026
     monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {"CLSK": stock, "BITF": stopped})
-    monkeypatch.setattr(bo, "SYMBOLS", ["CLSK", "BITF"])
+    use_drivers(monkeypatch, {bo.BTC: ["CLSK", "BITF"]})
     out = bo._build(at(2026, 12, 18, 17, 0))
     assert set(out["stocks"]) == {"CLSK"}
     s = out["stocks"]["CLSK"]
     assert s["fit"]["ratio"] == pytest.approx(1.1, abs=0.05) and s["record"]["days"] == bo.RECORD_SESSIONS
     assert s["last_night"][0] == date(2026, 12, 18) and 80 <= s["record"]["inside_pct"] <= 98
     # kept with the build: the stock list, and the last two weeks of sessions (the view needs the last close)
-    assert out["symbols"] == ["CLSK", "BITF"] and out["sessions"][0][0] == date(2026, 12, 4)
+    assert out["symbols"] == ["CLSK", "BITF"] and out["drivers"] == {bo.BTC: ["CLSK", "BITF"]}
+    assert out["sessions"][0][0] == date(2026, 12, 4)
     assert out["sessions"][-1][0] == date(2026, 12, 18)
+
+
+def test_each_stock_is_fitted_to_its_own_coin(monkeypatch):
+    """SBET gaps with ether and not with bitcoin, CLSK the other way round:
+    fitted to the wrong coin, either ratio would be about zero."""
+    rng = np.random.default_rng(5)
+    days = [d.date() for d in pd.bdate_range("2026-01-02", "2026-12-18")]
+    sessions = [(d, at(d.year, d.month, d.day, 9, 30), at(d.year, d.month, d.day, 16, 0)) for d in days]
+    rows = {bo.BTC: {}, bo.ETH: {}}
+    px = {bo.BTC: 100.0, bo.ETH: 50.0}
+    close = {"CLSK": 10.0, "SBET": 20.0}
+    stock = {"CLSK": [], "SBET": []}
+    for d, o, c in sessions:
+        move = {coin: rng.normal(0, 2) for coin in px}
+        for coin in px:
+            opened = px[coin] * (1 + move[coin] / 100)
+            px[coin] = opened * (1 + rng.normal(0, 1) / 100)
+            rows[coin][o], rows[coin][c] = (opened, opened), (px[coin], px[coin])
+        for sym, coin, ratio in (("CLSK", bo.BTC, 1.1), ("SBET", bo.ETH, 0.9)):
+            op = close[sym] * (1 + (ratio * move[coin] + rng.normal(0, 0.5)) / 100)
+            close[sym] = op * (1 + rng.normal(0, 2) / 100)
+            stock[sym].append({"open": op, "close": close[sym]})
+    monkeypatch.setattr(bo, "_sessions", lambda start, end: sessions)
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {coin: bars(r) for coin, r in rows.items()})
+    monkeypatch.setattr(bo, "_daily", lambda syms, n, now_et: {s: pd.DataFrame(v, index=days) for s, v in stock.items()})
+    use_drivers(monkeypatch, {bo.BTC: ["CLSK"], bo.ETH: ["SBET"]})
+    out = bo._build(at(2026, 12, 18, 17, 0))
+    assert out["stocks"]["CLSK"]["fit"]["ratio"] == pytest.approx(1.1, abs=0.05)
+    assert out["stocks"]["SBET"]["fit"]["ratio"] == pytest.approx(0.9, abs=0.05)
 
 
 def test_build_fails_rather_than_cache_an_empty_table(monkeypatch):
     sessions, btc, stock = history()
     monkeypatch.setattr(bo, "_sessions", lambda start, end: sessions)
-    monkeypatch.setattr(bo, "_btc_bars", lambda start, end: btc.iloc[:0])          # bitcoin bars came back empty
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {bo.BTC: btc.iloc[:0]})   # bitcoin bars came back empty
     monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {"CLSK": stock})
     with pytest.raises(RuntimeError):
         bo._build(at(2026, 12, 18, 17, 0))
@@ -256,7 +302,8 @@ def builds(monkeypatch):
         latest = opened[-1] if opened else date(2026, 12, 17)
         stocks = {sym: {**STOCK, "last_night": (date(2026, 12, 1) if sym in st["missing"] else latest, 1.0, 1.0),
                         "n": st["n"]} for sym in ("CLSK", "MARA")}
-        return {"stocks": stocks, "sessions": SESS, "symbols": list(bo.SYMBOLS)}
+        return {"stocks": stocks, "sessions": SESS, "symbols": list(bo.SYMBOLS),
+                "drivers": {coin: list(syms) for coin, syms in bo.DRIVERS.items()}}
 
     def try_run(name, wait, fn, *args):
         st["waits"].append(wait)
@@ -323,6 +370,13 @@ def test_after_a_restart_the_saved_build_is_answered_at_once(builds, saved):
     assert builds["tries"] == 2 and n_of(bo._fits(at(2026, 12, 22, 10, 1))) == 2     # ...and a new one behind it
 
 
+def test_a_change_of_coin_makes_a_new_build(builds, monkeypatch):
+    bo._fits(at(2026, 12, 21, 17, 0))
+    use_drivers(monkeypatch, {bo.BTC: list(bo.SYMBOLS), bo.ETH: []})          # e.g. SBET moved to bitcoin
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 1))) == 1 and builds["tries"] == 2
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 2))) == 2
+
+
 def test_a_saved_build_for_other_stocks_is_answered_and_made_again(builds, saved):
     old = {"built": {"stocks": {"BITF": {**STOCK, "last_night": None}}, "sessions": SESS, "symbols": ["BITF"]},
            "built_at": at(2026, 12, 21, 17, 0), "expires": time.time() + 3600}
@@ -337,7 +391,8 @@ def test_an_unreadable_saved_build_is_ignored(builds, saved):
 
 
 def test_a_saved_build_reads_back_the_same():
-    entry = {"built": {**built(), "symbols": list(bo.SYMBOLS), "built_at": "2026-12-21T17:00-05:00"},
+    entry = {"built": {**built(), "symbols": list(bo.SYMBOLS), "drivers": dict(bo.DRIVERS),
+                       "built_at": "2026-12-21T17:00-05:00"},
              "built_at": at(2026, 12, 21, 17, 0), "expires": 123.5}
     back = bo._parse(bo._dump(entry))
     assert back == entry
@@ -525,6 +580,7 @@ RECORD = {"days": 60, "median_miss": 1.55, "inside_pct": 80.0, "moved_days": 39,
 
 
 def built(last_night=(date(2026, 12, 21), -1.48, -0.8)):
+    """CLSK only; tests add others."""
     sessions = [(date(2026, 12, 18), at(2026, 12, 18, 9, 30), at(2026, 12, 18, 16, 0)),
                 (date(2026, 12, 21), at(2026, 12, 21, 9, 30), at(2026, 12, 21, 16, 0)),
                 (date(2026, 12, 22), at(2026, 12, 22, 9, 30), at(2026, 12, 22, 16, 0))]
@@ -536,19 +592,21 @@ def built(last_night=(date(2026, 12, 21), -1.48, -0.8)):
 def world(monkeypatch):
     st = {"built": built(), "daily_calls": 0, "btc_calls": 0}
     monkeypatch.setattr(bo, "_fits", lambda now_et: st["built"])
-    monkeypatch.setattr(bo, "_btc_bars", lambda start, end: bars({at(2026, 12, 18, 16, 0): (45537.0, 45500.0),
-                                                                  at(2026, 12, 21, 16, 0): (44655.9, 44700.0)}))
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {
+        bo.BTC: bars({at(2026, 12, 18, 16, 0): (45537.0, 45500.0), at(2026, 12, 21, 16, 0): (44655.9, 44700.0)}),
+        bo.ETH: bars({at(2026, 12, 18, 16, 0): (3000.0, 3001.0), at(2026, 12, 21, 16, 0): (2900.0, 2901.0)})})
 
-    def btc_now():
+    def coin_now():
         st["btc_calls"] += 1
-        return 44850.88
+        return {bo.BTC: 44850.88, bo.ETH: 2958.0}                       # bitcoin +0.44%, ether +2.00%
 
     def daily(syms, days, now_et):
         st["daily_calls"] += 1
-        return {"CLSK": pd.DataFrame({"close": [5.0, 5.11, 9.99]},          # 12-22: a partial pre-market bar
-                                     index=[date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)])}
+        index = [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]   # 12-22: a partial pre-market bar
+        return {"CLSK": pd.DataFrame({"close": [5.0, 5.11, 9.99]}, index=index),
+                "SBET": pd.DataFrame({"close": [10.0, 10.5, 99.0]}, index=index)}
 
-    monkeypatch.setattr(bo, "_btc_now", btc_now)
+    monkeypatch.setattr(bo, "_coin_now", coin_now)
     monkeypatch.setattr(bo, "_daily", daily)
     return st
 
@@ -563,6 +621,22 @@ def test_before_the_open(world):
     assert s["last_close"] == 5.11 and s["gap_pct"] == pytest.approx(0.48, abs=0.01) and s["range_miss"] == 2.4
     assert s["low"] == round(5.11 * (1 + (1.1 * move - 2.4) / 100), 2) and s["high"] > s["open"]
     assert s["record"]["inside_pct"] == 80.0 and "today" not in s
+
+
+def test_each_stock_follows_its_own_coin(world):
+    world["built"]["stocks"]["SBET"] = {"fit": {**FIT, "ratio": 1.0}, "record": RECORD, "fit_before_last": FIT,
+                                        "last_night": (date(2026, 12, 21), 1.0, 1.2)}
+    v = bo.view(now=at(2026, 12, 21, 17, 10))
+    assert v["coins"] == {bo.BTC: {"name": "bitcoin", "at_close": 44655.9, "now": 44850.88, "move_pct": 0.44},
+                          bo.ETH: {"name": "ether", "at_close": 2900.0, "now": 2958.0, "move_pct": 2.0}}
+    assert v["btc"] == {"at_close": 44655.9, "now": 44850.88, "move_pct": 0.44}      # for app builds before ether
+    clsk, sbet = v["stocks"]
+    assert (clsk["symbol"], clsk["driver"], clsk["driver_name"]) == ("CLSK", bo.BTC, "bitcoin")
+    assert (sbet["symbol"], sbet["driver"], sbet["driver_name"]) == ("SBET", bo.ETH, "ether")
+    assert clsk["gap_pct"] == pytest.approx(1.1 * 0.4366, abs=0.01) and sbet["gap_pct"] == pytest.approx(2.0, abs=0.01)
+    assert sbet["last_close"] == 10.5 and sbet["open"] == round(10.5 * 1.02, 2)
+    s = bo.view(now=at(2026, 12, 21, 11, 0))["stocks"][1]
+    assert s["today"]["coin_pct"] == 1.0 and s["today"]["btc_pct"] == 1.0 and s["today"]["said_gap_pct"] == 1.1
 
 
 def test_the_view_says_when_the_build_was_made(world):
@@ -605,7 +679,7 @@ def test_during_the_session_what_bitcoin_said_at_930(world):
     v = bo.view(now=at(2026, 12, 21, 11, 0))
     assert v["phase"] == "session" and world["btc_calls"] == 0 and world["daily_calls"] == 0
     (s,) = v["stocks"]
-    assert s["today"] == {"date": "2026-12-21", "btc_pct": -1.48, "said_gap_pct": round(1.1 * -1.48, 2),
+    assert s["today"] == {"date": "2026-12-21", "coin_pct": -1.48, "btc_pct": -1.48, "said_gap_pct": round(1.1 * -1.48, 2),
                           "actual_gap_pct": -0.8, "miss": round(-0.8 - 1.1 * -1.48, 2)}
     assert "gap_pct" not in s
 
@@ -632,16 +706,24 @@ def test_busy_and_failures(world, monkeypatch):
     monkeypatch.setattr(bo, "_fits", lambda now_et: 1 / 0)
     assert bo.view(now=at(2026, 12, 21, 17, 0))["ok"] is False
     monkeypatch.setattr(bo, "_fits", lambda now_et: built())
-    monkeypatch.setattr(bo, "_btc_now", lambda: 1 / 0)
+    monkeypatch.setattr(bo, "_coin_now", lambda: 1 / 0)
     v = bo.view(now=at(2026, 12, 21, 17, 0))
     assert v["ok"] and v["btc"]["move_pct"] is None and "gap_pct" not in v["stocks"][0]   # no live price, no estimate
 
 
 def test_no_bitcoin_price_at_the_close_means_no_estimate(world, monkeypatch):
-    monkeypatch.setattr(bo, "_btc_bars", lambda start, end: bars({}))
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {bo.BTC: bars({}), bo.ETH: bars({})})
     v = bo.view(now=at(2026, 12, 21, 17, 10))
     assert v["ok"] and v["btc"]["at_close"] is None and v["btc"]["move_pct"] is None
     assert "gap_pct" not in v["stocks"][0]
+
+
+def test_the_view_keeps_four_places_under_a_dollar(world, monkeypatch):
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {
+        "CLSK": pd.DataFrame({"close": [0.6, 0.5446]}, index=[date(2026, 12, 18), date(2026, 12, 21)])})
+    (s,) = bo.view(now=at(2026, 12, 21, 17, 10))["stocks"]
+    move = (44850.88 / 44655.9 - 1) * 100
+    assert s["last_close"] == 0.5446 and s["open"] == round(0.5446 * (1 + 1.1 * move / 100), 4)
 
 
 def test_route(monkeypatch):
