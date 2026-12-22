@@ -27,6 +27,15 @@ describe("AlertsScreen", () => {
     expect(await findByText(/\+5\.25%/)).toBeTruthy();
   });
 
+  it("shows a webhook alert, which has no setup", async () => {
+    mockFetchJson([
+      { symbol: "TSLA", action: "SELL", entry: 400, confidence: 0, current_price: 390, pnl_pct: 2.5, pnl_direction: "profit" },
+    ]);
+    const { findByText } = renderWithProviders(<AlertsScreen />);
+    expect(await findByText("TSLA")).toBeTruthy();
+    expect(await findByText(/\+2\.50%/)).toBeTruthy();
+  });
+
   it("shows the empty state when no alerts", async () => {
     mockFetchJson([]);
     const { findByText } = renderWithProviders(<AlertsScreen />);

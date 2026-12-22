@@ -628,7 +628,7 @@ export type IpoCalendarResponse = {
 export type AlertHistoryItem = {
   symbol: string;
   action: string;
-  setup_type: string;
+  setup_type?: string; // missing on TradingView and Zapier webhook alerts
   entry: number;
   target?: number;
   stop_loss?: number;

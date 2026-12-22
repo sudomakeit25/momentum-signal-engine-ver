@@ -1452,6 +1452,30 @@ def journal_stats():
 
 # --- Alert History Endpoints ---
 
+_LONG_ACTIONS = {"BUY", "LONG"}
+_SHORT_ACTIONS = {"SELL", "SHORT"}
+
+
+def _alert_pnl(action, entry, current) -> tuple[float | None, str | None]:
+    """(P&L %, "profit"/"loss"/"flat") of an alert from its entry to the
+    current price, signed by its side: a SELL or SHORT gains when the price
+    falls. None for a missing price or an action that is neither side (a
+    webhook may send EXIT or CLOSE)."""
+    import math
+    try:
+        entry, current = float(entry), float(current)
+    except (TypeError, ValueError):
+        return None, None
+    side = str(action or "").strip().upper()
+    # NaN or inf would make the whole response fail (JSON refuses them)
+    if not (math.isfinite(entry) and math.isfinite(current)) or entry <= 0 or current <= 0 \
+            or side not in _LONG_ACTIONS | _SHORT_ACTIONS:
+        return None, None
+    move = (current - entry) / entry * 100
+    pnl = -move if side in _SHORT_ACTIONS else move
+    return round(pnl, 2), "profit" if pnl > 0 else "loss" if pnl < 0 else "flat"
+
+
 @router.get("/alerts/history")
 def alert_history(
     limit: int = Query(default=100, ge=1, le=500),
@@ -1481,17 +1505,10 @@ def alert_history(
             pass
 
     for a in alerts:
-        sym = a.get("symbol", "")
-        entry = a.get("entry", 0)
-        current = prices.get(sym)
-        if current and entry:
-            a["current_price"] = round(current, 2)
-            a["pnl_pct"] = round((current - entry) / entry * 100, 2)
-            a["pnl_direction"] = "profit" if current > entry else "loss" if current < entry else "flat"
-        else:
-            a["current_price"] = None
-            a["pnl_pct"] = None
-            a["pnl_direction"] = None
+        current = prices.get(a.get("symbol", ""))
+        a["current_price"] = round(current, 2) if current else None
+        # signed by the alert's side: a SELL that the price fell after is a profit
+        a["pnl_pct"], a["pnl_direction"] = _alert_pnl(a.get("action"), a.get("entry"), current)
 
     _scan_cache[cache_key] = (time.time(), alerts)
     return alerts

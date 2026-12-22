@@ -71,7 +71,7 @@ function AlertRow({ item }: { item: AlertHistoryItem }) {
               <Text style={styles.symbol}>{item.symbol}</Text>
             </View>
             <Text style={styles.setup}>
-              {item.setup_type.replace(/_/g, " ")}
+              {(item.setup_type ?? "").replace(/_/g, " ")}
             </Text>
             {item.dispatched_at && (
               <Text style={styles.when}>
