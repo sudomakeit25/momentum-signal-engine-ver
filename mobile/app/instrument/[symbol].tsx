@@ -370,8 +370,11 @@ function BuyCheckCard({ symbol }: { symbol: string }) {
                 <Text style={[styles.mono, { color: colors.bearish }]}>{money(d.plan.stop)}</Text>
               </View>
               <View>
-                <Text style={styles.muted}>Target (2R)</Text>
-                <Text style={[styles.mono, { color: colors.bullish }]}>{money(d.plan.target)}</Text>
+                {/* a V-reversal has no target: it is held to the close */}
+                <Text style={styles.muted}>{d.plan.target != null ? "Target (2R)" : "Exit"}</Text>
+                <Text style={[styles.mono, { color: colors.bullish }]}>
+                  {d.plan.target != null ? money(d.plan.target) : "by the close"}
+                </Text>
               </View>
             </View>
           )}

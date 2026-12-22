@@ -198,9 +198,21 @@ describe("InstrumentScreen", () => {
     expect(getByText("Entry (live)")).toBeTruthy();
     expect(getByText("$99.00")).toBeTruthy();
     expect(getByText("$95.00")).toBeTruthy();
+    expect(getByText("Target (2R)")).toBeTruthy();
     expect(getByText("$107.00")).toBeTruthy();
     expect(getByText(/right at the close 57% of 47/)).toBeTruthy();
     expect(getByText(/Checked 10:47 ET, chart bars to 10:30 ET, live price \$99\.00/)).toBeTruthy();
+  });
+
+  it("Buy now? on a V shows its exit at the close, since a V's plan has no target", async () => {
+    buyCheckReply = { ...BUY_CHECK_BUY, plan: { entry: 99, stop: 95, target: null } };
+    const { findByText, getByText, queryByText } = renderWithProviders(<InstrumentScreen />);
+    expect(await findByText("Buy now?")).toBeTruthy();
+    expect(await findByText("Exit")).toBeTruthy();
+    expect(getByText("by the close")).toBeTruthy();
+    expect(getByText("$95.00")).toBeTruthy();
+    expect(queryByText("Target (2R)")).toBeNull();
+    expect(queryByText("--")).toBeNull();
   });
 
   it("Overview shows the Gaps card with today's gap and each window", async () => {

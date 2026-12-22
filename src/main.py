@@ -601,7 +601,8 @@ def _intraday_scan_loop():
             )
 
             # A plan for each pattern from the live price: entry, a stop where
-            # the pattern is proven wrong, a target at 2R (src/scanner/trade_plan.py).
+            # the pattern is proven wrong, a target at 2R; V-reversals have no target and
+            # are sold at the close (src/scanner/trade_plan.py).
             # Without a live price the plan starts from the bar price.
             try:
                 trade_plan.attach(patterns, live_price.last_trades([p.symbol for p in patterns]))

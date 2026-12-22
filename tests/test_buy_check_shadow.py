@@ -56,7 +56,8 @@ def test_every_stock_gets_a_verdict_in_its_own_store(world):
     assert sh.tick(["AAA", "BBB", "CCC", "DDD", "EEE"], patterns, chop, now=NOW) == 4     # EEE: no price
     recs = by_symbol()
     assert (recs["AAA"]["kind"], recs["AAA"]["direction"]) == (bc.KIND, "up")           # BUY
-    assert recs["AAA"]["price"] == 99.0 and recs["AAA"]["stop"] == 95.0 and recs["AAA"]["target"] == 107.0
+    # a V's plan: its stop, then the close (no target)
+    assert recs["AAA"]["price"] == 99.0 and recs["AAA"]["stop"] == 95.0 and recs["AAA"]["target"] is None
     assert recs["AAA"]["setup"] == "v_reversal" and recs["AAA"]["daily"] == "hold" and recs["AAA"]["chop"] == 30
     assert (recs["BBB"]["kind"], recs["BBB"]["direction"]) == (bc.KIND, "down")         # falling setup: AVOID
     assert recs["BBB"]["stop"] is None and recs["BBB"]["setup"] == "breakdown"
@@ -71,7 +72,7 @@ def test_a_buy_setup_it_holds_back_is_kept_with_its_plan_and_why(world):
     sh.tick(["AAA", "DDD"], [pat("AAA", "v_reversal", 98.0, 95.0)], {}, now=NOW)
     recs = by_symbol()
     assert (recs["AAA"]["kind"], recs["AAA"]["direction"]) == (sh.BLOCKED_KIND, "up")
-    assert recs["AAA"]["why"] == "lost" and recs["AAA"]["stop"] == 95.0 and recs["AAA"]["target"] == 107.0
+    assert recs["AAA"]["why"] == "lost" and recs["AAA"]["stop"] == 95.0 and recs["AAA"]["target"] is None
     assert recs["DDD"]["kind"] == sh.WAIT_KIND and "why" not in recs["DDD"] and recs["DDD"]["stop"] is None
 
 

@@ -145,7 +145,7 @@ export default function ScorecardPage() {
                 {HORIZONS.map((h) => (
                   <TableHead key={h} className="text-right">{data.horizons[h]}</TableHead>
                 ))}
-                <TableHead className="text-right">Target / stop first</TableHead>
+                <TableHead className="text-right">Target / stop / close</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -163,10 +163,12 @@ export default function ScorecardPage() {
                   ))}
                   <TableCell className="text-right text-xs">
                     {row.first_touch ? (
-                      <span title={`${row.first_touch.neither} reached neither that day`}>
+                      <span title="Which came first that day: the target, the stop, or neither (sold at the close)">
                         <span className="text-emerald-400">{row.first_touch.target}</span>
                         {" / "}
                         <span className="text-red-400">{row.first_touch.stop}</span>
+                        {" / "}
+                        <span className="text-zinc-300">{row.first_touch.neither}</span>
                         <span className="text-zinc-600"> of {row.first_touch.n}</span>
                       </span>
                     ) : (
@@ -266,7 +268,10 @@ export default function ScorecardPage() {
         out too much), and leaves out alerts with a beta beyond 4 either way (mostly leveraged and
         inverse funds, plus a few very volatile stocks). What is
         left still holds other shared moves, such as bitcoin&apos;s for crypto stocks, and a beta from 60
-        days is only an estimate. Plain SPY is in the tooltip. Prices are bar closes with no slippage
+        days is only an estimate. Plain SPY is in the tooltip. &quot;Target / stop / close&quot; is which
+        came first that day; R is the result in multiples of the risk (entry to stop). V-reversals since
+        Dec 22 have no target: they keep the stop and are sold at the close, so their R is not capped at
+        2. Prices are bar closes with no slippage
         or fees, so real results would be somewhat worse. Past results do not predict future ones.
       </div>
     </div>

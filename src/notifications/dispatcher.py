@@ -144,6 +144,8 @@ def _format_intraday_body(
         stop, target = getattr(p, "stop_price", None), getattr(p, "target_price", None)
         if stop and target:
             line += f" stop ${stop:.2f}, target ${target:.2f}"
+        elif stop:                    # V-reversals: no target, held to the close (trade_plan.CLOSE_EXIT)
+            line += f" stop ${stop:.2f}, sell by the close"
         if getattr(p, "universe", "core") == "wide":
             line += " (whole-market scan)"
         lines.append(line)

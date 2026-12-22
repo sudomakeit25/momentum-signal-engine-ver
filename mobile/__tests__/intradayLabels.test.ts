@@ -73,6 +73,16 @@ describe("entryPrice and planLabel", () => {
     expect(planLabel(p)).toBe("");
   });
 
+  it("a V-reversal's plan has a stop and no target: it is sold by the close", () => {
+    expect(planLabel({ trigger_price: 98, entry_price: 99, stop_price: 95, target_price: null })).toBe(
+      "stop $95.00 · sell by the close",
+    );
+    expect(planLabel({ trigger_price: 98, stop_price: 95 })).toBe("stop $95.00 · sell by the close");
+    expect(planLabel({ trigger_price: 98, stop_price: 95, target_price: 0 })).toBe("stop $95.00 · sell by the close");
+    // a target without a stop is no plan
+    expect(planLabel({ trigger_price: 98, stop_price: null, target_price: 107 })).toBe("");
+  });
+
   it("ignores zero, negative and non-numbers", () => {
     expect(entryPrice({ trigger_price: 98, entry_price: 0 })).toBe(98);
     expect(planLabel({ trigger_price: 98, stop_price: -1, target_price: 107 })).toBe("");

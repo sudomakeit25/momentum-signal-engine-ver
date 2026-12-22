@@ -64,8 +64,11 @@ export function BuyCheckPanel({ symbol }: { symbol: string }) {
                 <div className="font-mono text-red-300">{money(data.plan.stop)}</div>
               </div>
               <div>
-                <div className="text-zinc-500">Target (2R)</div>
-                <div className="font-mono text-emerald-300">{money(data.plan.target)}</div>
+                {/* a V-reversal has no target: it is held to the close */}
+                <div className="text-zinc-500">{data.plan.target != null ? "Target (2R)" : "Exit"}</div>
+                <div className="font-mono text-emerald-300">
+                  {data.plan.target != null ? money(data.plan.target) : "by the close"}
+                </div>
               </div>
             </div>
           )}

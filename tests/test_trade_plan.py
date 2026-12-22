@@ -44,8 +44,29 @@ def test_unknown_pattern_has_no_stop():
 # --- the plan ----------------------------------------------------------------------
 
 def test_buy_plan_from_the_live_price():
-    plan = tp.make_plan(_p("v_reversal", "BUY", 98.0, 95.0), live=99.0)
+    plan = tp.make_plan(_p("gap_recovery", "BUY", 98.0, 95.0), live=99.0)
     assert plan == {"entry": 99.0, "stop": 95.0, "target": 107.0}        # risk 4, target 2R
+
+
+@pytest.mark.parametrize("kind", ["v_reversal", "v_reversal_wide"])
+def test_a_v_reversal_keeps_its_stop_and_is_held_to_the_close(kind):
+    """No target: the V's gains kept building to the close, and a 2R target sold
+    the winners early (166 real alerts, 11-27 to 12-18)."""
+    assert tp.make_plan(_p(kind, "BUY", 98.0, 95.0), live=99.0) == {"entry": 99.0, "stop": 95.0, "target": None}
+    assert tp.make_plan(_p(kind, "BUY", 98.0, 95.0), live=None) == {"entry": 98.0, "stop": 95.0, "target": None}
+    # the same limits as any plan: none past the stop or over 15% away
+    assert tp.make_plan(_p(kind, "BUY", 98.0, 95.0), live=94.0) is None
+    assert tp.make_plan(_p(kind, "BUY", 100.0, 84.0), live=100.0) is None
+
+
+@pytest.mark.parametrize("kind, action, extreme, move", [
+    ("breakout", "BUY", 103.0, 6.0), ("gap_recovery", "BUY", 95.0, -5.0),      # breakout stop 103 / 1.06
+    ("inverted_v", "SELL", 105.0, 5.0), ("breakdown", "SELL", 104.0, -4.0)])
+def test_every_other_pattern_keeps_its_2r_target(kind, action, extreme, move):
+    plan = tp.make_plan(_p(kind, action, 100.0, extreme, move), live=100.0)
+    assert plan is not None
+    risk = abs(100.0 - plan["stop"])
+    assert plan["target"] == pytest.approx(100.0 + (2 if action == "BUY" else -2) * risk, abs=1e-3)
 
 
 def test_sell_plan_mirrors():
@@ -80,10 +101,12 @@ def test_sell_risk_limit_boundary():
 def test_attach_sets_the_fields_and_counts():
     a, b = _p("v_reversal", "BUY", 98.0, 95.0, symbol="A"), _p("v_reversal", "BUY", 98.0, 95.0, symbol="B")
     assert tp.attach([a, b], {"A": 99.0, "B": 94.0}) == 1
-    assert (a.entry_price, a.stop_price, a.target_price) == (99.0, 95.0, 107.0)
+    assert (a.entry_price, a.stop_price, a.target_price) == (99.0, 95.0, None)      # a V: held to the close
     # B fell under its V's low: no plan, but the live price is still its entry
     assert (b.entry_price, b.stop_price, b.target_price) == (94.0, None, None)
-    assert a.to_dict()["target_price"] == 107.0 and b.to_dict()["stop_price"] is None
+    assert a.to_dict()["stop_price"] == 95.0 and a.to_dict()["target_price"] is None and b.to_dict()["stop_price"] is None
+    g = _p("gap_recovery", "BUY", 98.0, 95.0, symbol="G")
+    assert tp.attach([g], {"G": 99.0}) == 1 and (g.stop_price, g.target_price) == (95.0, 107.0)
 
 
 def test_the_live_price_is_the_entry_even_without_a_plan():
@@ -91,7 +114,7 @@ def test_the_live_price_is_the_entry_even_without_a_plan():
     tp.attach([wide], {"AMD": 101.0})
     assert (wide.entry_price, wide.stop_price, wide.target_price) == (101.0, None, None)
     assert not tp.broken(wide)
-    none = _p("v_reversal", "BUY", 98.0, 95.0)                  # no live price: planned from the trigger
+    none = _p("gap_recovery", "BUY", 98.0, 95.0)                # no live price: planned from the trigger
     tp.attach([none], {})
     assert (none.entry_price, none.stop_price, none.target_price) == (98.0, 95.0, 104.0)
 
@@ -281,7 +304,12 @@ def test_message_shows_the_live_entry_and_the_plan():
     from src.notifications import dispatcher
     p = _p("v_reversal", "BUY", 98.0, 95.0, -5.0)
     tp.attach([p], {"AMD": 99.0})
-    assert "V↑ AMD BUY $99.00 (-5.0%/+40.0%) stop $95.00, target $107.00" in dispatcher._format_intraday_body([p])
+    assert "V↑ AMD BUY $99.00 (-5.0%/+40.0%) stop $95.00, sell by the close" in dispatcher._format_intraday_body([p])
+    assert "target" not in dispatcher._format_intraday_body([p])
+    g = _p("gap_recovery", "BUY", 98.0, 95.0, -5.0)
+    tp.attach([g], {"AMD": 99.0})
+    assert "stop $95.00, target $107.00" in dispatcher._format_intraday_body([g])
+    assert "close" not in dispatcher._format_intraday_body([g])
     bare = _p("v_reversal", "BUY", 98.0, 95.0, -5.0)
     assert "V↑ AMD BUY $98.00 (-5.0%/+40.0%)" in dispatcher._format_intraday_body([bare])
     assert "stop" not in dispatcher._format_intraday_body([bare])
@@ -309,6 +337,64 @@ def test_the_loop_plans_before_it_saves_scores_and_sends():
     assert loop.index("new_patterns, _ = alert_mute.split(") < broke < loop.index(
         "new_patterns, held = alert_rules.claim(new_patterns)")
     assert loop.index("_score(scorecard, [") < broke
+
+
+# --- a plan without a target: the stop, otherwise the close (V-reversals) -----------------
+
+@pytest.mark.parametrize("bars, close, touch, r", [
+    ([(120, 97, 118)], 104.0, "neither", 0.8),     # ran past where a 2R target was: still held, +4% / 5%
+    ([(101, 94, 96)], 105.0, "stop", -1.0),        # stop first, even though it closed up
+    ([(112, 94, 100)], 105.0, "stop", -1.0),       # a high and the stop in one bar: the stop
+    ([(104, 97, 98)], 97.0, "neither", -0.6),      # closed down without touching the stop
+])
+def test_a_plan_without_a_target_is_the_stop_or_the_close(bars, close, touch, r):
+    out = sc.evaluate(_rec(target=None), _bars(bars), _daily(close), today=date(2026, 12, 15))
+    assert out["first_touch"] == touch and out["r"] == r
+
+
+def test_a_sell_without_a_target_is_mirrored():
+    rec = _rec(direction="down", price=100.0, stop=105.0, target=None)
+    out = sc.evaluate(rec, _bars([(101, 80, 90)]), _daily(97.0), today=date(2026, 12, 15))
+    assert out["first_touch"] == "neither" and out["r"] == 0.6           # fell 3% over 5% risk
+    assert sc.evaluate(rec, _bars([(106, 99, 104)]), _daily(97.0), today=date(2026, 12, 15))["r"] == -1.0
+
+
+def test_no_r_without_a_stop_or_before_the_close_even_without_a_target():
+    assert "r" not in sc.evaluate(_rec(stop=None, target=None), _bars([(104, 97, 103)]), _daily(103.0),
+                                  today=date(2026, 12, 15))
+    assert "r" not in sc.evaluate(_rec(target=None), _bars([(104, 97, 103)]), _daily(103.0), today=date(2026, 12, 14))
+    assert sc._r_multiple(_rec(target=None), {"eod": 1.0}) is None                     # no first touch yet
+    assert sc._r_multiple(_rec(target=None), {"first_touch": "neither"}) is None       # no close yet
+    assert sc._r_multiple(_rec(target=None), {"first_touch": "target", "eod": 3.0}) == 0.6   # cannot happen; no crash
+
+
+def test_a_v_without_a_target_gets_its_r_through_the_real_refresh(monkeypatch):
+    """The day after, its 5-minute bars are fetched for the stop, like any plan."""
+    rec = {**_rec(target=None), "outcome": {"m15": 1.0, "h1": 2.0}}
+    store = [rec]
+    monkeypatch.setattr(sc, "_load", lambda: [dict(r, outcome=dict(r["outcome"])) for r in store])
+    monkeypatch.setattr(sc, "_save", lambda recs: store.__setitem__(slice(None), recs))
+
+    def multi_bars(symbols, timeframe=None, days=None, **kw):
+        if timeframe is not None and "Min" in str(timeframe):
+            return {"AMD": _bars([(111, 100, 110)])}
+        return {"AMD": _daily(105.0)}
+
+    monkeypatch.setattr(sc.client, "get_multi_bars", multi_bars)
+    assert sc.refresh_outcomes(now=datetime(2026, 12, 15, 10, 0, tzinfo=sc.ET)) == 1
+    out = store[0]["outcome"]
+    assert out["first_touch"] == "neither" and out["eod"] == 5.0 and out["r"] == 1.0
+
+
+def test_a_v_is_logged_without_a_target(monkeypatch):
+    saved = []
+    monkeypatch.setattr(sc, "_load", lambda: [])
+    monkeypatch.setattr(sc, "_save", lambda recs: saved.extend(recs))
+    p = _p("v_reversal", "BUY", 98.0, 95.0)
+    tp.attach([p], {"AMD": 99.0})
+    sc.log_alerts([{"symbol": "AMD", "kind": "v_reversal", "direction": "up", "price": p.entry_price,
+                    "stop": p.stop_price, "target": p.target_price}])
+    assert (saved[0]["stop"], saved[0]["target"]) == (95.0, None)
 
 
 def test_r_at_the_target_uses_the_alerts_own_target():

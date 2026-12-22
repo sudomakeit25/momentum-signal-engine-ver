@@ -7,8 +7,9 @@ the time. Later the price is looked up at fixed horizons:
     15 minutes, 1 hour, that day's close, 1 session later, 5 sessions later
 
 Returns are signed by the alert's direction, so a positive number always
-means the alert was right. For setups that carried a stop and a target, the
-scorecard also records which was touched first that day.
+means the alert was right. For setups that carried a stop, the scorecard
+also records which of the stop and the target was touched first that day
+(a V-reversal has no target since 12-22: the stop or the close).
 
 Each result also has SPY's move over the same window, signed the same way
 (outcome["spy"]), and the stock's beta to SPY from the daily returns of the
@@ -258,8 +259,9 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
                     if not at.empty:
                         out[name] = _signed(float(at["close"].iloc[0]), entry, direction)
             stop, target = record.get("stop"), record.get("target")
-            if stop and target and "first_touch" not in out and day < today:
-                out["first_touch"] = _first_touch(same, float(stop), float(target), direction)
+            # no target (V-reversals, trade_plan.CLOSE_EXIT): the stop or the close
+            if stop and "first_touch" not in out and day < today:
+                out["first_touch"] = _first_touch(same, float(stop), float(target) if target else None, direction)
 
     if daily is not None and not daily.empty:
         d = daily.sort_index()
@@ -292,10 +294,12 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
 def _r_multiple(record: dict, out: dict) -> float | None:
     """The result in multiples of the risk (entry to stop): the reward at the
     target if it was touched first, -1 at the stop, otherwise the move at the
-    close over the risk. None until both the first touch and the close are in."""
+    close over the risk. A plan without a target (sold at the close) is -1 at
+    the stop, otherwise the close. None until both the first touch and the
+    close are in, and for alerts without a stop."""
     stop, target = record.get("stop"), record.get("target")
     touch, close_move = out.get("first_touch"), out.get("eod")
-    if not stop or not target or touch is None or close_move is None:
+    if not stop or touch is None or close_move is None:
         return None
     entry = float(record["price"])
     risk = abs(entry - float(stop))
@@ -303,15 +307,17 @@ def _r_multiple(record: dict, out: dict) -> float | None:
         return None
     if touch == "stop":
         return -1.0
-    if touch == "target":
+    if touch == "target" and target:
         return round(abs(float(target) - entry) / risk, 2)
     return round(close_move / (risk / entry * 100), 2)
 
 
-def _first_touch(bars: pd.DataFrame, stop: float, target: float, direction: str) -> str:
+def _first_touch(bars: pd.DataFrame, stop: float, target: float | None, direction: str) -> str:
+    """"stop", "target" or "neither" (held to the close). With no target only
+    the stop can be touched."""
     for _, bar in bars.iterrows():
         hi, lo = float(bar["high"]), float(bar["low"])
-        hit_target = hi >= target if direction == "up" else lo <= target
+        hit_target = target is not None and (hi >= target if direction == "up" else lo <= target)
         hit_stop = lo <= stop if direction == "up" else hi >= stop
         if hit_target and hit_stop:
             return "stop"          # both inside one bar: assume the worse
@@ -523,7 +529,7 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
         wanted = {h for h, m in (("m15", 15), ("h1", 60)) if reachable(m)}
         if not wanted <= set(out):
             return True
-        return (age >= 1 and bool(r.get("stop") and r.get("target")) and "first_touch" not in out
+        return (age >= 1 and bool(r.get("stop")) and "first_touch" not in out
                 and when.time() < LAST_BAR)
 
     recent = sorted({r["symbol"] for r in pending if _needs_bars(r)})

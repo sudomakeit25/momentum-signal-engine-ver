@@ -34,8 +34,9 @@ export function recoveryLabel(p: PatternLike): string {
 
 // The alert's trade plan (src/scanner/trade_plan.py): entry is the live
 // price when the alert went out, stop where the pattern is proven wrong,
-// target at 2R. Older patterns and ones without a plan fall back to the
-// scanner's (about 15 minutes delayed) trigger price.
+// target at 2R (none for V-reversals, which are sold by the close). Older
+// patterns and ones without a plan fall back to the scanner's (about 15
+// minutes delayed) trigger price.
 type PlanLike = {
   trigger_price: number;
   entry_price?: number | null;
@@ -50,9 +51,11 @@ export function entryPrice(p: PlanLike): number {
 }
 
 export function planLabel(p: PlanLike): string {
-  return usable(p.stop_price) && usable(p.target_price)
+  if (!usable(p.stop_price)) return "";
+  // a V-reversal's plan has no target: it is held to the close (trade_plan.CLOSE_EXIT)
+  return usable(p.target_price)
     ? `stop $${p.stop_price.toFixed(2)} · target $${p.target_price.toFixed(2)}`
-    : "";
+    : `stop $${p.stop_price.toFixed(2)} · sell by the close`;
 }
 
 

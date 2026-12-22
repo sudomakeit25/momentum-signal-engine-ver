@@ -11,6 +11,8 @@ import { useVReversals, type VRecord, type VRow } from "@/hooks/use-v-reversals"
 const signed = (v: number, d = 2) => `${v >= 0 ? "+" : ""}${v.toFixed(d)}`;
 const tone = (v: number) => (v > 0 ? "text-emerald-400" : v < 0 ? "text-red-400" : "text-zinc-400");
 const money = (v: number | null | undefined) => (v == null ? "--" : `$${v.toFixed(v < 1 ? 4 : 2)}`);
+// how the day's plan ended: "neither" means it was held to the close
+const touchLabel = (t: string | undefined) => (t == null ? "–" : t === "neither" ? "close" : t);
 
 // "10:42" in New York time
 function etTime(iso: string): string {
@@ -65,7 +67,7 @@ function RecordCard({ title, hint, rec, daily }: { title: string; hint: string; 
           <Horizon label="5 days" s={rec.d5} />
           {!daily && rec.r ? (
             <div className="text-xs">
-              <span className="text-zinc-500">Stop/target plan: </span>
+              <span className="text-zinc-500">Trade plan: </span>
               <span className={tone(rec.r.avg)}>{signed(rec.r.avg)}R</span>
               <span className="ml-1 text-zinc-600">n={rec.r.n}</span>
             </div>
@@ -86,7 +88,7 @@ function LatestTable({ rows }: { rows: VRow[] }) {
           <TableHead>Scan</TableHead>
           <TableHead className="text-right">Price</TableHead>
           <TableHead className="text-right">Stop</TableHead>
-          <TableHead className="text-right">Target</TableHead>
+          <TableHead className="text-right">Exit</TableHead>
           <TableHead className="text-right">15 min</TableHead>
           <TableHead className="text-right">1 hour</TableHead>
           <TableHead className="text-right">Close</TableHead>
@@ -109,13 +111,16 @@ function LatestTable({ rows }: { rows: VRow[] }) {
             </TableCell>
             <TableCell className="text-right font-mono tabular-nums">{money(r.price)}</TableCell>
             <TableCell className="text-right font-mono tabular-nums text-zinc-400">{money(r.stop)}</TableCell>
-            <TableCell className="text-right font-mono tabular-nums text-zinc-400">{money(r.target)}</TableCell>
+            {/* since 12-22 a V is held to the close (no target); older alerts had a 2R target */}
+            <TableCell className="text-right font-mono tabular-nums text-zinc-400">
+              {r.target != null ? money(r.target) : r.stop != null ? "close" : "--"}
+            </TableCell>
             <TableCell className="text-right font-mono tabular-nums"><Result v={r.outcome.m15} /></TableCell>
             <TableCell className="text-right font-mono tabular-nums"><Result v={r.outcome.h1} /></TableCell>
             <TableCell className="text-right font-mono tabular-nums"><Result v={r.outcome.eod} /></TableCell>
             <TableCell className="text-right font-mono tabular-nums"><Result v={r.outcome.d1} /></TableCell>
             <TableCell className="text-right text-xs text-zinc-400">
-              {r.outcome.first_touch ? r.outcome.first_touch : "–"}
+              {touchLabel(r.outcome.first_touch)}
               {r.outcome.r != null ? <span className={cn("ml-1", tone(r.outcome.r))}>{signed(r.outcome.r)}R</span> : null}
             </TableCell>
           </TableRow>
@@ -235,8 +240,10 @@ export default function VReversalsPage() {
             V worked, measured from the price when it was found. &quot;vs mkt&quot; takes out the market&apos;s share:
             SPY&apos;s move over the same window times the stock&apos;s beta (from its last 60 sessions). What is left
             still holds other shared moves, such as bitcoin&apos;s for crypto stocks, and a beta is only an estimate.
-            &quot;Plan&quot; is the stop or target touched first, and the result in R (the risk from entry to stop). Full
-            detail on the{" "}
+            Each V&apos;s trade plan is a stop at its low, then sell at the close; in a replay of 166 V alerts that
+            did better than taking profit at a target. Alerts before Dec 22 had a 2R target and are graded on it.
+            &quot;Plan&quot; is how it ended (stop, target or close) and the result in R (the risk from entry to
+            stop). Full detail on the{" "}
             <Link href="/scorecard" className="text-cyan-400 hover:underline">
               Scorecard
             </Link>

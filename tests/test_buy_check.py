@@ -50,6 +50,9 @@ no_mute = lambda k, d: None   # noqa: E731
     ([_p("v_reversal", **PLANNED_V)], AVOID, False, no_mute, True, "wait",
      "V reversal setup now, but the daily trend is rated avoid"),
     ([_p("v_reversal", 100.0, 80.0, entry=101.0)], HOLD, False, no_mute, True, "wait", "its stop is more than 15% away"),
+    # a V's plan has a stop and no target (held to the close): still a BUY
+    ([_p("v_reversal", entry=99.0, stop=95.0)], HOLD, False, no_mute, True, "buy", "V reversal setup now"),
+    ([_p("v_reversal", entry=99.0, target=107.0)], HOLD, False, no_mute, True, "wait", "its stop is more than 15% away"),
     ([_p("v_reversal", **PLANNED_V)], HOLD, False, no_mute, False, "wait", "Outside 09:35-15:45"),
     ([], AVOID, False, no_mute, False, "wait", "Outside 09:35-15:45"),
 ])
@@ -95,7 +98,7 @@ def test_a_buy_has_a_plan_and_is_logged(pieces):
     pieces["patterns"] = [_p("v_reversal", 98.0, 95.0)]
     out = bc.check("amd", now=NOW)
     assert out["verdict"] == "buy" and out["symbol"] == "AMD"
-    assert out["plan"] == {"entry": 99.0, "stop": 95.0, "target": 107.0}
+    assert out["plan"] == {"entry": 99.0, "stop": 95.0, "target": None}           # a V: stop, then the close
     assert out["price"] == 99.0 and out["price_source"] == "live" and out["bars_to"] == "10:45" and out["pattern"]["pattern_type"] == "v_reversal"
     assert out["track_record"] == [
         "V reversal alerts on tapes not Choppy: right at the close 57% of 47 in 30 days, average +0.20R over 30 "
@@ -107,7 +110,7 @@ def test_a_buy_has_a_plan_and_is_logged(pieces):
     assert "its alerts made +0.18R after costs over 30 trades in 30 days" in out["reasons"][0]
     (rec,) = pieces["logged"]
     assert rec == {"symbol": "AMD", "kind": "buy_check", "direction": "up", "price": 99.0, "signal_price": 98.0,
-                   "stop": 95.0, "target": 107.0, "chop": 40, "choppy": False}
+                   "stop": 95.0, "target": None, "chop": 40, "choppy": False}
 
 
 def test_an_avoid_is_logged_down_without_a_plan(pieces):

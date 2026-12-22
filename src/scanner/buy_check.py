@@ -5,8 +5,9 @@ For the stock on screen it combines what the app already measures:
   and rules as the alerts (src/scanner/intraday_patterns.py, gap_recovery.py);
 - the daily trend and grade from the analyzer (src/scanner/analyzer.py);
 - whether the tape is Choppy (src/scanner/chop.py);
-- the live price and a trade plan: entry, stop, target at 2R
-  (src/data/live_price.py, src/scanner/trade_plan.py);
+- the live price and a trade plan: entry, stop, target at 2R (a V-reversal
+  has no target: it is sold at the close) (src/data/live_price.py,
+  src/scanner/trade_plan.py);
 - whether that setup type is muted, and its record on the scorecard.
 
 The verdict, with every reason behind it:
@@ -274,7 +275,7 @@ def decide(patterns: list, daily: dict | None, choppy: bool | None, mute_reason,
     if daily_avoid:
         reasons.insert(0, f"{name.capitalize()} setup now, but the daily trend is rated avoid")
         return "wait", reasons
-    if not (p.stop_price and p.target_price):
+    if not p.stop_price:          # no plan; a V-reversal's plan has a stop and no target (sold at the close)
         reasons.insert(0, f"{name.capitalize()} setup now, but its stop is more than 15% away")
         return "wait", reasons
     paid = ""
