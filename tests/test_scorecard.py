@@ -30,6 +30,9 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(sc, "_get_redis", lambda: None)
     monkeypatch.setattr(sc, "_mem", None)
     monkeypatch.setattr(sc, "_last_refresh", 0.0)
+    # SPY's bars are fetched and tested in tests/test_scorecard_spy.py; here
+    # they would add requests to the counts these tests check
+    monkeypatch.setattr(sc, "_spy_data", lambda: None)
     # Fixed dates are used throughout; do not let the retention window make
     # these tests depend on the day they are run.
     monkeypatch.setattr(sc, "_KEEP_DAYS", 100_000)
@@ -349,9 +352,9 @@ class TestSummary:
         rows = sc.summarize(recs)
         hl = rows[0]
         assert (hl["kind"], hl["direction"], hl["alerts"]) == ("higher_low", "up", 3)
-        assert hl["m15"] == {"n": 3, "win_pct": 67.0, "avg_pct": 1.0}
-        assert hl["eod"] == {"n": 2, "win_pct": 100.0, "avg_pct": 3.0}
-        assert hl["d5"] == {"n": 0, "win_pct": None, "avg_pct": None}
+        assert hl["m15"] == {"n": 3, "win_pct": 67.0, "avg_pct": 1.0, "vs_market": None, "vs_spy": None}
+        assert hl["eod"] == {"n": 2, "win_pct": 100.0, "avg_pct": 3.0, "vs_market": None, "vs_spy": None}
+        assert hl["d5"] == {"n": 0, "win_pct": None, "avg_pct": None, "vs_market": None, "vs_spy": None}
         assert hl["first_touch"] == {"n": 2, "target": 1, "stop": 1, "neither": 0}
         assert rows[1]["first_touch"] is None and rows[1]["m15"]["n"] == 0
 
@@ -403,7 +406,7 @@ class TestNight:
     def test_summary_reports_it(self):
         recs = [{"kind": "overnight_pick", "direction": "up", "outcome": {"night": v}} for v in (0.5, -0.2, 0.3)]
         row = sc.summarize(recs)[0]
-        assert row["night"] == {"n": 3, "win_pct": 67.0, "avg_pct": 0.2}
+        assert row["night"] == {"n": 3, "win_pct": 67.0, "avg_pct": 0.2, "vs_market": None, "vs_spy": None}
 
 
 class TestAnotherStore:

@@ -10,6 +10,23 @@ Returns are signed by the alert's direction, so a positive number always
 means the alert was right. For setups that carried a stop and a target, the
 scorecard also records which was touched first that day.
 
+Each result also has SPY's move over the same window, signed the same way
+(outcome["spy"]), and the stock's beta to SPY from the daily returns of the
+BETA_SESSIONS sessions before the alert. The summary gives the stock's
+result against the market: minus beta x SPY's ("vs_market"), and plainly
+minus SPY's ("vs_spy"). In a rising month every buy alert looks right and
+every sell alert wrong, and the alerted stocks move about twice as much as
+SPY, so subtracting SPY once is not enough.
+
+vs_market is for the daily windows only (MARKET_HORIZONS: a daily beta
+over-subtracts within the hour, where these stocks moved about 1.5 times
+SPY against a daily beta of about 2, 2026-11/12), and leaves out alerts
+with |beta| > BETA_LIMIT (betas of -9 to +9 decided the averages): mostly
+leveraged and inverse funds, plus a few very volatile stocks (BTDR, IREN,
+CRDO in 2026-12). What is left after the market's share still carries other
+common moves (bitcoin's, for crypto stocks) and the error of a beta from
+60 returns.
+
 Nothing here predicts anything. It is the measurement that says which
 detectors deserve attention, alerts, or automation.
 """
@@ -18,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
 from datetime import date, datetime, time as dtime, timedelta
@@ -58,6 +76,13 @@ _loaded_at = 0.0                # when the main store was last read from (or wri
 _mem: list[dict] | None = None      # in-process copy; the store when Redis is absent
 _last_refresh = 0.0
 _BARS5_CHUNK = 10   # symbols per five-minute-bar request when measuring outcomes
+SPY = "SPY"
+SPY_DAYS = 40       # calendar days of SPY bars: the 30 days the page shows and their 5-day results
+BETA_SESSIONS = 60  # daily returns a stock's beta to SPY is measured over, before the alert's day
+BETA_MIN = 30       # fewer returns than this: no beta
+BETA_DAYS = 100     # calendar days of daily bars before SPY_DAYS for it
+BETA_LIMIT = 4.0    # |beta| beyond this (mostly leveraged and inverse funds): left out of vs_market
+MARKET_HORIZONS = ("eod", "d1", "d5", "night")      # where a daily beta fits
 
 
 # -------------------------------------------------------------------- store
@@ -294,6 +319,160 @@ def _first_touch(bars: pd.DataFrame, stop: float, target: float, direction: str)
     return "neither"
 
 
+# ------------------------------------------------------------- against SPY
+
+def prepare_spy(five: pd.DataFrame | None, daily: pd.DataFrame | None) -> dict | None:
+    """SPY's regular-session 5-minute closes by day and its daily bars, for
+    spy_moves. None without both. Pure."""
+    if five is None or five.empty or daily is None or daily.empty:
+        return None
+    b = _to_et(five)
+    b = b[b.index.time < SESSION_CLOSE]
+    bars = {day: g["close"].astype(float) for day, g in b.groupby(b.index.date)}
+    # the request starts SPY_DAYS ago at the time of day it ran, so its first
+    # day may begin late: a wrong price at the time of an alert that morning
+    if len(bars) > 1:
+        from collections import Counter
+        first = min(bars)
+        # the usual first bar (4:00); the latest day may also have overnight bars from 0:00
+        usual = Counter(s.index[0].time() for day, s in bars.items() if day != first).most_common(1)[0][0]
+        if bars[first].index[0].time() > usual:
+            del bars[first]
+    days = _dates(daily)
+    d = daily.sort_index()
+    closes = d["close"].astype(float).tolist()
+    return {"bars": bars, "days": days, "pos": {x: i for i, x in enumerate(days)},
+            "open": d["open"].astype(float).tolist(), "close": closes,
+            "daily_close": pd.Series(closes, index=days)}
+
+
+def _dates(daily: pd.DataFrame) -> list[date]:
+    """Daily bars' dates, as evaluate reads them."""
+    idx = pd.to_datetime(daily.sort_index().index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC")
+    return [ts.date() for ts in idx]
+
+
+def beta_before(stock: pd.Series, spy: pd.Series, day: date) -> float | None:
+    """The stock's beta to SPY: the slope of its daily returns on SPY's over
+    the BETA_SESSIONS sessions before `day` (both closes indexed by date).
+    None with fewer than BETA_MIN returns. Pure."""
+    both = pd.concat([stock.astype(float), spy.astype(float)], axis=1, join="inner").sort_index()
+    both = both[[d < day for d in both.index]]
+    r = both.pct_change().dropna().iloc[-BETA_SESSIONS:]
+    if len(r) < BETA_MIN:
+        return None
+    var = float(r.iloc[:, 1].var())
+    if not var or not math.isfinite(var):
+        return None
+    b = float(r.iloc[:, 0].cov(r.iloc[:, 1])) / var
+    return round(b, 2) if math.isfinite(b) else None
+
+
+def _spy_entry(spy: dict, when: datetime) -> float | None:
+    """SPY when the alert went out: the close of its last 5-minute bar that
+    had ended by then (16:00's for an alert after the close); before the
+    day's first bar, the last session's close. None when the day has no
+    bars (too old, or not a session)."""
+    bars = spy["bars"].get(when.date())
+    if bars is None:
+        return None
+    ended = bars[bars.index <= when - timedelta(minutes=5)]
+    if not ended.empty:
+        return float(ended.iloc[-1])
+    i = spy["pos"].get(when.date())
+    return spy["close"][i - 1] if i else None
+
+
+def spy_moves(record: dict, out: dict, spy: dict) -> dict:
+    """SPY's move, signed by the alert's direction, over each window the
+    alert has a result for: from SPY at the alert's time to the same
+    15-minute and 1-hour bars, that day's close and the closes 1 and 5
+    sessions on; "night" is SPY's next open against that day's close. Keeps
+    what is there. Pure."""
+    have = dict(out.get("spy") or {})
+    direction = record["direction"]
+    when = datetime.fromisoformat(record["ts"]).astimezone(ET)
+    entry = have.get("entry")
+    if entry is None:
+        entry = _spy_entry(spy, when)
+        if entry is None:
+            return have
+        have["entry"] = round(entry, 4)
+    bars = spy["bars"].get(when.date())
+    for name, minutes in (("m15", 15), ("h1", 60)):
+        if name in out and name not in have and bars is not None:
+            at = bars[bars.index >= when + timedelta(minutes=minutes)]
+            if not at.empty:
+                have[name] = _signed(float(at.iloc[0]), entry, direction)
+    i = spy["pos"].get(when.date())
+    if i is not None:
+        if "eod" in out and "eod" not in have:
+            have["eod"] = _signed(spy["close"][i], entry, direction)
+        for name, n in (("d1", 1), ("d5", 5)):
+            if name in out and name not in have and i + n < len(spy["days"]):
+                have[name] = _signed(spy["close"][i + n], entry, direction)
+        if "night" in out and "night" not in have and i + 1 < len(spy["days"]):
+            have["night"] = _signed(spy["open"][i + 1], spy["close"][i], direction)
+    return have
+
+
+def _spy_can(h: str, when: datetime) -> bool:
+    """Whether SPY can have this window: the 15-minute and 1-hour ones only
+    inside the session (records from before 2026-12-12 kept results from
+    after-hours bars that SPY's regular-session bars cannot match)."""
+    minutes = {"m15": 15, "h1": 60}.get(h)
+    if minutes is None:
+        return True
+    at = when + timedelta(minutes=minutes)
+    return at.date() == when.date() and at.time() <= LAST_BAR
+
+
+def _wants_spy(r: dict, spy: dict) -> bool:
+    """A record with a result SPY has no counterpart for yet, or no beta, on
+    a day SPY's bars cover."""
+    out = r.get("outcome") or {}
+    if not any(h in out for h in HORIZONS):
+        return False
+    try:
+        when = datetime.fromisoformat(r["ts"]).astimezone(ET)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if when.date() not in spy["bars"]:
+        return False
+    have = out.get("spy") or {}
+    return ("entry" not in have or "beta" not in have
+            or any(h in out and h not in have and _spy_can(h, when) for h in HORIZONS))
+
+
+def _spy_data() -> dict | None:
+    """SPY's bars for spy_moves; None when they cannot be read."""
+    from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+    try:
+        five = client.get_multi_bars([SPY], timeframe=TimeFrame(5, TimeFrameUnit.Minute), days=SPY_DAYS).get(SPY)
+        daily = client.get_multi_bars([SPY], days=SPY_DAYS + BETA_DAYS).get(SPY)
+    except Exception as e:
+        logger.warning("Scorecard: SPY bars unavailable: %s", str(e)[:160])
+        return None
+    return prepare_spy(five, daily)
+
+
+def _stock_closes(symbols: list[str]) -> dict[str, pd.Series] | None:
+    """Daily closes by date for the betas; None when they cannot be read (a
+    symbol with no bars is simply missing)."""
+    try:
+        bars = client.get_multi_bars(symbols, days=SPY_DAYS + BETA_DAYS)
+    except Exception as e:
+        logger.warning("Scorecard: daily bars for betas unavailable: %s", str(e)[:160])
+        return None
+    out = {}
+    for sym, df in (bars or {}).items():
+        if df is not None and not df.empty:
+            out[sym] = pd.Series(df.sort_index()["close"].astype(float).tolist(), index=_dates(df))
+    return out
+
+
 def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
                      store: Store | None = None) -> int:
     """Look up prices for records that are not final. Returns how many
@@ -311,7 +490,8 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
     with _lock:
         records = _read(store)
     pending = [r for r in records if not r.get("final")]
-    if not pending:
+    spy = _spy_data() if records else None
+    if not pending and not (spy and any(_wants_spy(r, spy) for r in records)):
         return 0
 
     symbols = sorted({r["symbol"] for r in pending})
@@ -345,19 +525,17 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
 
     recent = sorted({r["symbol"] for r in pending if _needs_bars(r)})
     try:
-        daily = client.get_multi_bars(symbols, days=40)
+        daily = client.get_multi_bars(symbols, days=40) if symbols else {}
     except Exception as e:
         logger.warning("Scorecard: price data unavailable: %s", str(e)[:160])
         return 0
 
-    by_id = {r["id"]: r for r in pending}
     by_symbol: dict[str, list[dict]] = {}
     for r in pending:
         by_symbol.setdefault(r["symbol"], []).append(r)
-    changed = 0
+    changed_ids: set[str] = set()
 
     def _score(syms: list[str], bars5: dict[str, pd.DataFrame]) -> None:
-        nonlocal changed
         for sym in syms:
             for r in by_symbol.get(sym, []):
                 try:
@@ -369,7 +547,7 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
                 final = "d5" in new or age > 12        # past 12 days nothing more will arrive
                 if new != (r.get("outcome") or {}) or final != r.get("final"):
                     r["outcome"], r["final"] = new, final
-                    changed += 1
+                    changed_ids.add(r["id"])
 
     recent_set = set(recent)
     _score([s for s in symbols if s not in recent_set], {})
@@ -392,22 +570,72 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
             _score(chunk, bars5)
             del bars5
 
-    if changed:
+    # SPY over the same windows, for every record with a result SPY lacks,
+    # final ones included (the first run fills in the last SPY_DAYS)
+    if spy:
+        want = [r for r in records if _wants_spy(r, spy)]
+        need_beta = sorted({r["symbol"] for r in want if "beta" not in ((r.get("outcome") or {}).get("spy") or {})})
+        closes = _stock_closes(need_beta) if need_beta else {}
+        for r in want:
+            out = r.get("outcome") or {}
+            moves = spy_moves(r, out, spy)
+            # a beta once SPY has a price at the alert; None for a stock with
+            # too little history, left to try again when the bars could not be read
+            if "entry" in moves and "beta" not in moves and closes is not None:
+                stock = closes.get(r["symbol"])
+                day = datetime.fromisoformat(r["ts"]).astimezone(ET).date()
+                moves["beta"] = beta_before(stock, spy["daily_close"], day) if stock is not None else None
+            if moves != (out.get("spy") or {}):
+                r["outcome"] = {**out, "spy": moves}
+                changed_ids.add(r["id"])
+
+    if changed_ids:
+        by_id = {r["id"]: r for r in records if r["id"] in changed_ids}
         with _lock:
             current = _read(store)             # merge: alerts may have been logged meanwhile
             for r in current:
                 if r["id"] in by_id:
                     r["outcome"], r["final"] = by_id[r["id"]]["outcome"], by_id[r["id"]]["final"]
             _write(current, store)
-    return changed
+    return len(changed_ids)
 
 
 # ------------------------------------------------------------------ summary
 
+def _beat(excess: list[float]) -> dict | None:
+    return {"n": len(excess), "avg": round(sum(excess) / len(excess), 2),
+            "beat_pct": round(sum(v > 0 for v in excess) / len(excess) * 100, 0)} if excess else None
+
+
+def _horizon(items: list[dict], h: str) -> dict:
+    """For one horizon: how many measured, the share that went the alert's
+    way, the average signed move, and against the market over the alerts
+    SPY was measured for too: "vs_market", the stock's result minus beta x
+    SPY's (with the average beta and how many alerts were left out for a
+    beta beyond BETA_LIMIT; daily windows only), and "vs_spy", minus SPY's; each with
+    the average and the share that beat it."""
+    outs = [r.get("outcome") or {} for r in items]
+    vals = [o[h] for o in outs if h in o]
+    paired = [o for o in outs if h in o and h in (o.get("spy") or {})]
+    betas = [o for o in paired if isinstance(o["spy"].get("beta"), (int, float))]
+    usable = [o for o in betas if abs(o["spy"]["beta"]) <= BETA_LIMIT]
+    market = _beat([o[h] - o["spy"]["beta"] * o["spy"][h] for o in usable]) if h in MARKET_HORIZONS else None
+    if market:
+        market["beta"] = round(sum(o["spy"]["beta"] for o in usable) / len(usable), 2)
+        market["left_out"] = len(betas) - len(usable)           # beta beyond BETA_LIMIT either way
+    return {
+        "n": len(vals),
+        "win_pct": round(sum(v > 0 for v in vals) / len(vals) * 100, 0) if vals else None,
+        "avg_pct": round(sum(vals) / len(vals), 2) if vals else None,
+        "vs_market": market,
+        "vs_spy": _beat([o[h] - o["spy"][h] for o in paired]),
+    }
+
+
 def summarize(records: list[dict]) -> list[dict]:
     """Per kind and direction: how many alerts, and for each horizon the
-    number measured, the share that went the alert's way, and the average
-    signed move."""
+    number measured, the share that went the alert's way, the average
+    signed move, and the same against the market (_horizon)."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for r in records:
         groups.setdefault((r["kind"], r["direction"]), []).append(r)
@@ -415,12 +643,7 @@ def summarize(records: list[dict]) -> list[dict]:
     for (kind, direction), items in groups.items():
         row: dict = {"kind": kind, "direction": direction, "alerts": len(items)}
         for h in HORIZONS:
-            vals = [r["outcome"][h] for r in items if h in (r.get("outcome") or {})]
-            row[h] = {
-                "n": len(vals),
-                "win_pct": round(sum(v > 0 for v in vals) / len(vals) * 100, 0) if vals else None,
-                "avg_pct": round(sum(vals) / len(vals), 2) if vals else None,
-            }
+            row[h] = _horizon(items, h)
         rs = [r["outcome"]["r"] for r in items if "r" in (r.get("outcome") or {})]
         row["r"] = {"n": len(rs), "avg": round(sum(rs) / len(rs), 2),
                     "win_pct": round(sum(v > 0 for v in rs) / len(rs) * 100, 0)} if rs else None
@@ -448,12 +671,7 @@ def summarize_by_chop(records: list[dict]) -> list[dict]:
         items = [r for r in records if r.get("choppy") is flag]
         row: dict = {"choppy": flag, "alerts": len(items)}
         for h in HORIZONS:
-            vals = [r["outcome"][h] for r in items if h in (r.get("outcome") or {})]
-            row[h] = {
-                "n": len(vals),
-                "win_pct": round(sum(v > 0 for v in vals) / len(vals) * 100, 0) if vals else None,
-                "avg_pct": round(sum(vals) / len(vals), 2) if vals else None,
-            }
+            row[h] = _horizon(items, h)
         rows.append(row)
     return rows
 

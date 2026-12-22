@@ -42,7 +42,40 @@ function Stat({ s }: { s: HorizonStat }) {
         {s.avg_pct >= 0 ? "+" : ""}
         {s.avg_pct.toFixed(2)}%
       </span>
+      {s.vs_market ? <VsMarket m={s.vs_market} spy={s.vs_spy ?? null} /> : null}
       <div className="text-[10px] text-zinc-600">n={s.n}</div>
+    </div>
+  );
+}
+
+const signed2 = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+
+// "vs mkt +0.29 · 55% n=120": the move minus beta x SPY's over the same
+// window, and the share of alerts that beat it; plain SPY in the tooltip
+function VsMarket({
+  m,
+  spy,
+}: {
+  m: NonNullable<HorizonStat["vs_market"]>;
+  spy: HorizonStat["vs_spy"] | null;
+}) {
+  const plain = spy ? `; against SPY alone ${signed2(spy.avg)} points, ${spy.beat_pct.toFixed(0)}% beat it` : "";
+  const funds = m.left_out
+    ? `; ${m.left_out} alerts with a beta beyond 4 either way left out (mostly leveraged or inverse funds, plus a few very volatile stocks)`
+    : "";
+  return (
+    <div
+      className={cn("text-[11px]", m.n < MIN_SAMPLE && "opacity-60")}
+      title={`Against the market over the same windows (${m.n} alerts): the move minus beta x SPY's (average beta ${m.beta.toFixed(
+        1,
+      )}), ${signed2(m.avg)} points on average, ${m.beat_pct.toFixed(0)}% beat it${funds}${plain}`}
+    >
+      <span className="text-zinc-500">vs mkt </span>
+      <span className={tone(m.avg)}>{signed2(m.avg)}</span>
+      <span className={cn("ml-1", m.beat_pct >= 50 ? "text-emerald-400/80" : "text-red-400/80")}>
+        {m.beat_pct.toFixed(0)}%
+      </span>
+      {m.n < MIN_SAMPLE ? <span className="ml-1 text-zinc-600">n={m.n}</span> : null}
     </div>
   );
 }
@@ -225,8 +258,16 @@ export default function ScorecardPage() {
       <div className="rounded-lg border bg-zinc-900/40 p-3 text-xs text-zinc-500">
         Each alert is logged once per symbol, type and day, at the price when it first
         appeared. Moves are signed by the alert&apos;s direction, so a positive number means
-        it was right. Prices are bar closes with no slippage or fees, so real results would be
-        somewhat worse. Past results do not predict future ones.
+        it was right. &quot;vs mkt&quot; is the same move minus the market&apos;s share of it: SPY&apos;s move over
+        the same window times the stock&apos;s beta (how much it has moved with SPY over the 60 sessions
+        before the alert; these stocks average about 2), then the share of alerts that beat it. In a
+        rising month every buy looks right and every sell wrong; this takes out the market&apos;s share.
+        It is shown for the close, next day, 5 days and next open (within the hour a daily beta takes
+        out too much), and leaves out alerts with a beta beyond 4 either way (mostly leveraged and
+        inverse funds, plus a few very volatile stocks). What is
+        left still holds other shared moves, such as bitcoin&apos;s for crypto stocks, and a beta from 60
+        days is only an estimate. Plain SPY is in the tooltip. Prices are bar closes with no slippage
+        or fees, so real results would be somewhat worse. Past results do not predict future ones.
       </div>
     </div>
   );

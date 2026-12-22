@@ -93,6 +93,12 @@ export interface HorizonStat {
   n: number;
   win_pct: number | null;
   avg_pct: number | null;
+  // against the market over the same windows (src/scanner/scorecard.py):
+  // vs_market, the stock's result minus its beta x SPY's (with the average
+  // beta); vs_spy, minus SPY's; each the average and the share that beat it
+  // (daily windows only; left_out: alerts with |beta| > 4, mostly leveraged and inverse funds)
+  vs_market?: { n: number; avg: number; beat_pct: number; beta: number; left_out?: number } | null;
+  vs_spy?: { n: number; avg: number; beat_pct: number } | null;
 }
 
 export interface ScorecardRow {
@@ -119,6 +125,7 @@ export interface ScorecardRecord {
   target: number | null;
   outcome: Partial<Record<"m15" | "h1" | "eod" | "d1" | "d5", number>> & {
     first_touch?: string;
+    spy?: Partial<Record<"m15" | "h1" | "eod" | "d1" | "d5" | "night" | "entry", number>>;
   };
   final: boolean;
 }

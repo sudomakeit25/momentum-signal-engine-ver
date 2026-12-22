@@ -168,6 +168,12 @@ def test_live_prices_never_raise(trades):
 
 # --- the result in R -------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_spy(monkeypatch):
+    """SPY's bars (scorecard._spy_data) would add requests to the ones these tests count."""
+    monkeypatch.setattr(sc, "_spy_data", lambda: None)
+
+
 def _rec(direction="up", price=100.0, stop=95.0, target=110.0, day="2026-12-14", ts="2026-12-14T10:00:00-05:00"):
     return {"id": "x", "ts": ts, "date": day, "symbol": "AMD", "kind": "v_reversal", "direction": direction,
             "price": price, "stop": stop, "target": target, "outcome": {}, "final": False}
