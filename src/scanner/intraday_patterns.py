@@ -72,6 +72,10 @@ class IntradayPattern:
     entry_price: float | None = None
     stop_price: float | None = None
     target_price: float | None = None
+    # "wide": found by the whole-market V scan (src/scanner/wide_v.py), which
+    # sends only some of what it finds (send=False: scored, not sent)
+    universe: str = "core"
+    send: bool = True
 
     def to_dict(self) -> dict:
         return {
@@ -87,6 +91,7 @@ class IntradayPattern:
             "entry_price": None if self.entry_price is None else round(self.entry_price, 2),
             "stop_price": None if self.stop_price is None else round(self.stop_price, 2),
             "target_price": None if self.target_price is None else round(self.target_price, 2),
+            "universe": self.universe,
         }
 
 

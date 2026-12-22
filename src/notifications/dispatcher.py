@@ -106,6 +106,7 @@ def _intraday_arrow(pattern_type: str) -> str:
     """Compact glyph for SMS / push body lines."""
     return {
         "v_reversal": "V↑",
+        "v_reversal_wide": "V↑",
         "inverted_v": "Λ↓",
         "breakdown": "↓",
         "breakout": "↑",
@@ -143,6 +144,8 @@ def _format_intraday_body(
         stop, target = getattr(p, "stop_price", None), getattr(p, "target_price", None)
         if stop and target:
             line += f" stop ${stop:.2f}, target ${target:.2f}"
+        if getattr(p, "universe", "core") == "wide":
+            line += " (whole-market scan)"
         lines.append(line)
     if show_more and len(patterns) > limit:
         lines.append(f"and {len(patterns) - limit} more")

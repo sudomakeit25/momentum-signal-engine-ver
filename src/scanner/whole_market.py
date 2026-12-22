@@ -234,6 +234,7 @@ def build(now: datetime | None = None) -> dict:
     cost = overnight_picks.night_cost()
     spy_typical = gap_stats.trimmed_mean(spy)
     rows, liquid, failed, batches, in_a_row = [], 0, 0, 0, 0
+    liquid_symbols: list[str] = []          # every liquid stock, for the whole-market V scan (src/scanner/wide_v.py)
     t2 = t3 = 0
     total = math.ceil(len(stocks) / BATCH)
     for i in range(0, len(stocks), BATCH):
@@ -259,6 +260,7 @@ def build(now: datetime | None = None) -> dict:
             if row is None:
                 continue
             liquid += 1
+            liquid_symbols.append(sym)
             t = row["t"]
             t2 += t is not None and t >= 2
             t3 += t is not None and t >= 3
@@ -280,6 +282,7 @@ def build(now: datetime | None = None) -> dict:
                     "net20": round(_compound(spy.iloc[-RECENT:] - cost), 1)},
         },
         "rows": rows[:KEEP],
+        "liquid_symbols": sorted(liquid_symbols),
     }
 
 

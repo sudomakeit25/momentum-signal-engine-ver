@@ -35,7 +35,7 @@ def stop_level(p) -> float | None:
     try:
         if p.pattern_type == "breakout":
             return p.extreme_price / (1 + p.move_pct / 100)       # the run's starting low
-        if p.pattern_type in ("v_reversal", "gap_recovery", "inverted_v", "breakdown"):
+        if p.pattern_type in ("v_reversal", "v_reversal_wide", "gap_recovery", "inverted_v", "breakdown"):
             return float(p.extreme_price)
     except (TypeError, ZeroDivisionError):
         return None

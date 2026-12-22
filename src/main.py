@@ -576,6 +576,14 @@ def _intraday_scan_loop():
                 patterns = patterns + heavy.run("gap recoveries", scan_gap_recoveries, pattern_symbols)
             except Exception as e:
                 logger.warning("Gap recovery scan failed: %s", e)
+            # V-reversals on every other liquid stock, every 15 minutes
+            # (src/scanner/wide_v.py): all scored, only the strongest sent.
+            try:
+                from src.scanner import wide_v
+                if wide_v.due() and not heavy.should_skip("wide V scan"):
+                    patterns = patterns + heavy.run("wide V scan", wide_v.scan, pattern_symbols, frozenset(seen_keys))
+            except Exception as e:
+                logger.warning("Wide V scan failed: %s", e)
             logger.info(
                 "Intraday scan: %d patterns from %d symbols (%d most traded and %d movers added today)",
                 len(patterns), len(pattern_symbols), added["most_traded"], added["movers"],
@@ -592,7 +600,8 @@ def _intraday_scan_loop():
             # Cache the full batch for the REST endpoint so the mobile
             # Reversals card always has data, even if every pattern was
             # already seen and not re-dispatched.
-            save_intraday_latest([p.to_dict() for p in patterns])
+            # whole-market Vs come every third cycle: left out here, or the card would flicker
+            save_intraday_latest([p.to_dict() for p in patterns if p.universe != "wide"])
             # The tape of every stock this cycle (src/scanner/chop.py), from the
             # same cached 5-minute bars: logged with each alert, and Choppy
             # stocks get no alert.
@@ -600,6 +609,12 @@ def _intraday_scan_loop():
             from src.scanner.intraday_patterns import DEFAULT_WINDOW_MINUTES
             # same symbols and window as the pattern scan above, so its cached bars are reused
             chop_map = chop.for_symbols(pattern_symbols, minutes_back=DEFAULT_WINDOW_MINUTES + 30)
+            wide_syms = [p.symbol for p in patterns if p.universe == "wide"]
+            if wide_syms:                      # their own small fetch: the list above keeps its cached bars
+                try:
+                    chop_map.update(chop.for_symbols(wide_syms, minutes_back=DEFAULT_WINDOW_MINUTES + 30))
+                except Exception as e:
+                    logger.warning("Chop for whole-market Vs failed: %s", e)
             _score(scorecard, [
                 {"symbol": p.symbol, "kind": p.pattern_type,
                  "direction": _pattern_direction(p.pattern_type),
@@ -613,6 +628,10 @@ def _intraday_scan_loop():
                 p for p in patterns
                 if f"{p.symbol}:{p.pattern_type}" not in seen_keys
             ]
+            # whole-market Vs past the send cap: scored above, marked seen below, not sent
+            new_patterns, unsent = _split_unsent(new_patterns)
+            if unsent:
+                logger.info("Whole-market Vs scored, not sent: %s", ", ".join(p.symbol for p in unsent))
             # No alert that contradicts one on the same stock from the last
             # hour, from any scanner (src/notifications/alert_rules.py). Held
             # patterns stay on the scorecard; only the alert is withheld, and
@@ -648,6 +667,7 @@ def _intraday_scan_loop():
                     )
                 except Exception as e:
                     logger.warning("Intraday dispatch failed: %s", e)
+                _mark_wide_sent(new_patterns, seen_keys)
 
             # Mark all current patterns as seen for this session, so a
             # restart mid-day doesn't re-fire them.
@@ -825,6 +845,25 @@ def _chop_fields(reading: dict | None) -> dict:
     if not reading or reading.get("score") is None:
         return {}
     return {"chop": reading["score"], "choppy": bool(reading.get("choppy"))}
+
+
+def _mark_wide_sent(dispatched: list, seen_keys: set) -> int:
+    """For each whole-market V that went to dispatch: a seen key counting it
+    against the daily cap (kept with the day's seen keys, so restarts keep
+    it), and the stock's core V marked seen, so the same V is not sent twice."""
+    from src.scanner import wide_v
+    wide = [p for p in dispatched if getattr(p, "universe", "core") == "wide"]
+    for p in wide:
+        seen_keys.add(f"{wide_v.SENT_MARK}{p.symbol}")
+        seen_keys.add(f"{p.symbol}:v_reversal")
+    return len(wide)
+
+
+def _split_unsent(patterns: list) -> tuple[list, list]:
+    """(to consider sending, scored only): the whole-market V scan marks
+    the ones past its cap send=False (src/scanner/wide_v.py)."""
+    keep = [p for p in patterns if getattr(p, "send", True)]
+    return keep, [p for p in patterns if not getattr(p, "send", True)]
 
 
 def _drop_choppy(items: list, reading_of, describe) -> tuple[list, list]:

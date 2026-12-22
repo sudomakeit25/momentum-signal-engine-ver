@@ -50,8 +50,8 @@ MAX_LOGGED_PER_DAY = 20        # stocks a day per verdict (BUY, AVOID), from pag
 MIN_RECORD_TRADES = 20         # scored trades a setup needs in RECORD_DAYS before it can say BUY
 RECORD_RETRY_SECONDS = 60      # an unreadable scorecard is asked again this soon
 _TICKER = re.compile(r"[A-Z]{1,5}(\.[A-Z])?")
-BUY_SIDE = ("v_reversal", "breakout", "gap_recovery")
-NAMES = {"v_reversal": "V reversal", "inverted_v": "inverted V", "breakout": "breakout",
+BUY_SIDE = ("v_reversal", "v_reversal_wide", "breakout", "gap_recovery")
+NAMES = {"v_reversal": "V reversal", "v_reversal_wide": "V reversal (whole market)", "inverted_v": "inverted V", "breakout": "breakout",
          "breakdown": "breakdown", "gap_recovery": "gap recovery"}
 
 _lock = threading.Lock()

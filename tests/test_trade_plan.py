@@ -301,7 +301,8 @@ def test_the_loop_plans_before_it_saves_scores_and_sends():
     from src import main
     loop = inspect.getsource(main._intraday_scan_loop)
     plan = loop.index("trade_plan.attach(patterns, live_price.last_trades([p.symbol for p in patterns]))")
-    assert plan < loop.index("save_intraday_latest([p.to_dict() for p in patterns])") < loop.index("_score(scorecard, [")
+    assert plan < loop.index('save_intraday_latest([p.to_dict() for p in patterns if p.universe != "wide"])') < loop.index(
+        "_score(scorecard, [")
     assert '"price": p.entry_price or p.trigger_price, "signal_price": p.trigger_price,' in loop
     assert '"stop": p.stop_price, "target": p.target_price,' in loop
     broke = loop.index("new_patterns, broke = trade_plan.split_broken(new_patterns)")
