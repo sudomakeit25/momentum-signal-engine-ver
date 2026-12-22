@@ -526,6 +526,14 @@ def _intraday_scan_loop():
             except Exception as e:
                 logger.warning("Whole-market scan check failed: %s", e)
 
+            # Daily V bottoms (src/scanner/v_bottoms.py): built in the background
+            # once a session's daily bars are final, then sent and scored.
+            try:
+                from src.scanner import v_bottoms
+                v_bottoms.maybe_build()
+            except Exception as e:
+                logger.warning("V bottoms check failed: %s", e)
+
             # CLSK alerts for a possible 5% or 10% move (src/scanner/stock_alerts.py):
             # bitcoin's overnight move before the open, a wild-days heads-up in
             # the morning, the live move in the session. Runs at any hour.

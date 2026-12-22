@@ -2992,6 +2992,14 @@ def overnight_picks_route():
     return overnight_picks.tonight()
 
 
+@router.get("/v-bottoms")
+def v_bottoms_route():
+    """Daily V bottoms (src/scanner/v_bottoms.py): the latest finished
+    session's list, built after the close."""
+    from src.scanner import v_bottoms
+    return v_bottoms.view()
+
+
 @router.get("/stock-alerts")
 def stock_alerts_route():
     """CLSK's 5%/10% alerts (src/scanner/stock_alerts.py): what would be sent

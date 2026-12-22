@@ -61,7 +61,7 @@ FRESH_SECONDS = 120
 HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
 # Optional fields an alert may carry into its record (the Buy now? verdicts
 # keep the setup they saw and the daily rating, for later study).
-EXTRA_FIELDS = ("setup", "daily", "why")
+EXTRA_FIELDS = ("setup", "daily", "why", "at_close")    # at_close: logged at its session's close (v_bottoms)
 # "night": the next session's open against the alert day's close, the move an
 # overnight hold makes (src/scanner/overnight_picks.py). Measured for every
 # alert; the scorecard page shows the first five.
@@ -273,7 +273,10 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
             i = days.index(day)
             if "night" not in out and opens is not None and i + 1 < len(days) and days[i + 1] <= today:
                 out["night"] = _signed(opens[i + 1], closes[i], direction)
-            if day < today and "eod" not in out:
+            # an alert at or after the close has no move to the close (it would be 0);
+            # at_close covers a session's own early close (13:00)
+            if (day < today and "eod" not in out and when.astimezone(ET).time() < SESSION_CLOSE
+                    and not record.get("at_close")):
                 out["eod"] = _signed(closes[i], entry, direction)
             for name, n in (("d1", 1), ("d5", 5)):
                 j = i + n
