@@ -72,6 +72,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: "Trade",
     items: [
       { href: "/scanner", label: "Scanner", icon: ScanSearch },
+      { href: "/v-reversals", label: "V-Reversals", icon: TrendingUp },
       { href: "/intraday", label: "Intraday Movers", icon: Zap },
       { href: "/catalyst-watch", label: "Catalyst Watch", icon: Flame },
       { href: "/spike-watch", label: "Spike Watch", icon: Activity },

@@ -759,6 +759,8 @@ class NotificationConfig:
     sms_consent_timestamp: str = ""  # ISO 8601 timestamp of consent
     auto_alerts_enabled: bool = False
     min_confidence: float = 0.6  # only alert on signals >= this confidence
+    # intraday alerts: send only V-reversals (src/main.py); the rest are scored, not sent
+    v_only: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -771,6 +773,7 @@ class NotificationConfig:
             "sms_consent_timestamp": self.sms_consent_timestamp,
             "auto_alerts_enabled": self.auto_alerts_enabled,
             "min_confidence": self.min_confidence,
+            "v_only": self.v_only,
         }
 
     @classmethod
@@ -785,6 +788,7 @@ class NotificationConfig:
             sms_consent_timestamp=d.get("sms_consent_timestamp", ""),
             auto_alerts_enabled=d.get("auto_alerts_enabled", False),
             min_confidence=d.get("min_confidence", 0.6),
+            v_only=bool(d.get("v_only", False)),
         )
 
 

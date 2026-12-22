@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { Bell, Send, Check, AlertCircle, MessageSquare, Smartphone, Zap, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -17,6 +18,7 @@ interface NotificationConfig {
   sms_consent_timestamp: string;
   auto_alerts_enabled: boolean;
   min_confidence: number;
+  v_only: boolean;
 }
 
 interface TelegramStatus {
@@ -41,6 +43,7 @@ const DEFAULT_CONFIG: NotificationConfig = {
   sms_consent_timestamp: "",
   auto_alerts_enabled: false,
   min_confidence: 0.6,
+  v_only: false,
 };
 
 const CARRIERS: { key: string; label: string }[] = [
@@ -139,6 +142,7 @@ export default function NotificationsPage() {
           sms_consent_timestamp: data.sms_consent_timestamp || "",
           auto_alerts_enabled: data.auto_alerts_enabled || false,
           min_confidence: data.min_confidence ?? 0.6,
+          v_only: data.v_only || false,
         });
         setMasked(Boolean(data.masked));
         setLoaded(true);
@@ -173,6 +177,7 @@ export default function NotificationsPage() {
         sms_consent: String(config.sms_consent),
         auto_alerts_enabled: String(config.auto_alerts_enabled),
         min_confidence: String(config.min_confidence),
+        v_only: String(config.v_only),
       });
       const res = await fetch(`${apiBase}/notifications/config?${params}`, {
         method: "POST",
@@ -326,6 +331,25 @@ export default function NotificationsPage() {
             <span>50%</span>
             <span>100%</span>
           </div>
+        </div>
+
+        {/* Only V-reversal intraday alerts (src/main.py) */}
+        <div className="flex items-start justify-between gap-4 border-t border-zinc-800 pt-3">
+          <div>
+            <p className="text-sm text-zinc-300">Only V-reversal alerts</p>
+            <p className="text-xs text-zinc-500">
+              Of the trade-signal alerts, send only V-reversals (the 5-minute scan&apos;s and the whole-market
+              scan&apos;s). Not sent: the other intraday patterns and the movers setups (still scored on the
+              Scorecard), the daily scan&apos;s signals (still tracked on the Leaderboard) and the setup watches (box
+              forming, VWAP tag). Still sent: daily V
+              bottoms, the CLSK alerts, overnight picks and the probability-map alerts. The paper auto-trader is not
+              affected.{" "}
+              <Link href="/v-reversals" className="text-cyan-400 hover:underline">
+                V-Reversals page
+              </Link>
+            </p>
+          </div>
+          <Switch checked={config.v_only} onCheckedChange={(checked) => setConfig({ ...config, v_only: checked })} />
         </div>
       </div>
 

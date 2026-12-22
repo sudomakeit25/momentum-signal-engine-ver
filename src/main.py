@@ -253,6 +253,9 @@ def _refresh_loop():
                     len(new_signals),
                 )
                 to_send = []
+            if to_send and _v_only():                 # "Only V alerts" (Notifications page)
+                logger.info("Only V alerts: %d daily-scan signals not sent", len(to_send))
+                to_send = []
             if to_send:
                 to_send, held = alert_rules.claim(to_send)
                 if held:
@@ -640,6 +643,12 @@ def _intraday_scan_loop():
             new_patterns, unsent = _split_unsent(new_patterns)
             if unsent:
                 logger.info("Whole-market Vs scored, not sent: %s", ", ".join(p.symbol for p in unsent))
+            # "Only V alerts" (Notifications page): the other types are scored, not sent
+            v_only = _v_only()
+            if v_only:
+                new_patterns, not_v = _only_vs(new_patterns)
+                if not_v:
+                    logger.info("Only V alerts: not sent %s", ", ".join(f"{p.symbol} {p.pattern_type}" for p in not_v))
             # No alert that contradicts one on the same stock from the last
             # hour, from any scanner (src/notifications/alert_rules.py). Held
             # patterns stay on the scorecard; only the alert is withheld, and
@@ -738,6 +747,11 @@ def _intraday_scan_loop():
                                    "direction": "up" if s.action.value == "BUY" else "down"})
                     to_alert, _ = alert_mute.split(
                         to_alert, lambda s: (s.setup_type.value, "up" if s.action.value == "BUY" else "down"))
+                    # "Only V alerts": movers setups are not Vs (scored above, not sent),
+                    # dropped before claim so an unsent one cannot hold back a V
+                    if v_only and to_alert:
+                        logger.info("Only V alerts: %d movers setups not sent", len(to_alert))
+                        to_alert = []
                     to_alert, held = alert_rules.claim(to_alert)
                     if held:
                         logger.info(
@@ -766,6 +780,9 @@ def _intraday_scan_loop():
                     w for w in mover_watches
                     if f"W:{w.symbol}:{w.watch_type}" not in seen_keys
                 ]
+                if new_watches and v_only:             # "Only V alerts": marked seen below, not sent
+                    logger.info("Only V alerts: %d setup watches not sent", len(new_watches))
+                    new_watches = []
                 if new_watches:
                     logger.info("Dispatching %d new setup watches", len(new_watches))
                     try:
@@ -853,6 +870,30 @@ def _chop_fields(reading: dict | None) -> dict:
     if not reading or reading.get("score") is None:
         return {}
     return {"chop": reading["score"], "choppy": bool(reading.get("choppy"))}
+
+
+V_KINDS = ("v_reversal", "v_reversal_wide")
+
+
+def _v_only() -> bool:
+    """The Notifications page's "only V alerts" switch; off when unreadable.
+    When on, the trade-signal alerts other than V-reversals are not sent:
+    intraday patterns and movers setups (still scored on the Scorecard), the
+    daily scan's signals (still tracked on the Leaderboard) and setup watches
+    (not tracked anywhere). Daily V bottoms, the CLSK alerts, overnight
+    picks and the probability-map alerts are separate and still sent; the
+    paper auto-trader is not an alert and is not affected."""
+    try:
+        from src.notifications.dispatcher import load_config
+        return bool(load_config().v_only)
+    except Exception:
+        return False
+
+
+def _only_vs(patterns: list) -> tuple[list, list]:
+    """(V-reversals, the rest) for the "only V alerts" switch."""
+    return ([p for p in patterns if p.pattern_type in V_KINDS],
+            [p for p in patterns if p.pattern_type not in V_KINDS])
 
 
 def _mark_wide_sent(dispatched: list, seen_keys: set) -> int:

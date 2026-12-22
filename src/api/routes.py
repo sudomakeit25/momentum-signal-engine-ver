@@ -1015,6 +1015,7 @@ def set_notification_config(
     sms_consent: bool = Query(default=False),
     auto_alerts_enabled: bool = Query(default=False),
     min_confidence: float = Query(default=0.6, ge=0, le=1),
+    v_only: bool | None = Query(default=None, description="Send only V-reversal intraday alerts; left out keeps the saved value"),
     x_settings_key: str | None = Header(default=None),
 ):
     """Save notification preferences. Needs the settings key. A phone number
@@ -1045,6 +1046,7 @@ def set_notification_config(
         sms_consent_timestamp=consent_ts,
         auto_alerts_enabled=auto_alerts_enabled,
         min_confidence=min_confidence,
+        v_only=existing.v_only if v_only is None else v_only,
     )
     save_notification_config(config)
     saved = config.to_dict()
@@ -2990,6 +2992,14 @@ def overnight_picks_route():
     (src/scanner/overnight_picks.py). Sent to Telegram once a day, 35 minutes before the close (15:25)."""
     from src.scanner import overnight_picks
     return overnight_picks.tonight()
+
+
+@router.get("/v-reversals")
+def v_reversals_route(days: int = Query(default=30, ge=1, le=90)):
+    """The V page (src/scanner/v_page.py): the latest session's intraday Vs,
+    the daily V bottoms, and the record of each."""
+    from src.scanner import v_page
+    return v_page.view(days)
 
 
 @router.get("/v-bottoms")
