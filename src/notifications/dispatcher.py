@@ -539,6 +539,21 @@ def dispatch_overnight_picks(body: str) -> bool:
         return False
 
 
+def dispatch_stock_alert(body: str) -> bool:
+    """Send a stock alert (src/scanner/stock_alerts.py: CLSK's bitcoin gap,
+    wild-days heads-up and live 5%/10% move) to Telegram. Follows the
+    Notifications page's auto-alert switch. Never raises."""
+    try:
+        config = load_config()
+        if not config.auto_alerts_enabled:
+            logger.info("Auto alerts are off; stock alert not sent")
+            return False
+        return _send_telegram("stock_alert", body)
+    except Exception as e:
+        logger.warning("Stock alert failed: %s", type(e).__name__)
+        return False
+
+
 def dispatch_intraday_watches(watches: list) -> dict:
     """Route forming-setup watches (box forming, VWAP tag) to SMS + push.
 

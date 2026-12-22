@@ -2975,6 +2975,14 @@ def overnight_picks_route():
     return overnight_picks.tonight()
 
 
+@router.get("/stock-alerts")
+def stock_alerts_route():
+    """CLSK's 5%/10% alerts (src/scanner/stock_alerts.py): what would be sent
+    now and what was sent lately. Sends nothing."""
+    from src.scanner import stock_alerts
+    return stock_alerts.status()
+
+
 @router.get("/btc-open")
 def btc_open_route():
     """The crypto miners' opening gaps from bitcoin's move since the last

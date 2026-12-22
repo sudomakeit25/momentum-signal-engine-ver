@@ -526,6 +526,15 @@ def _intraday_scan_loop():
             except Exception as e:
                 logger.warning("Whole-market scan check failed: %s", e)
 
+            # CLSK alerts for a possible 5% or 10% move (src/scanner/stock_alerts.py):
+            # bitcoin's overnight move before the open, a wild-days heads-up in
+            # the morning, the live move in the session. Runs at any hour.
+            try:
+                from src.scanner import stock_alerts
+                stock_alerts.tick()
+            except Exception as e:
+                logger.warning("Stock alerts failed: %s", e)
+
             if not _is_market_hours_et():
                 _stop_event.wait(_INTRADAY_INTERVAL)
                 continue
