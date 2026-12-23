@@ -305,7 +305,11 @@ class AlpacaPaperBroker:
         return {"is_open": bool(c.is_open), "minutes_to_close": minutes}
 
     def positions(self) -> dict[str, float]:
-        return {p.symbol: float(p.qty) for p in self._client().get_all_positions()}
+        # Alpaca's own rows, not the SDK's Position model: the model rejects
+        # the whole list when one holding is on an exchange it does not know
+        # (see paper.raw_positions), and with no positions nothing is closed.
+        from src.trading.paper import raw_positions
+        return {str(p["symbol"]): float(p["qty"]) for p in raw_positions(self._client())}
 
     def quote(self, symbol: str) -> tuple[float, float]:
         from src.data import client as data_client

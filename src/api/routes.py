@@ -720,30 +720,32 @@ def correlation_matrix(
 def daily_risk_report():
     """Daily risk report: portfolio exposure and signal summary."""
     try:
-        from alpaca.trading.client import TradingClient
-        from config.settings import settings
-        tc = TradingClient(settings.alpaca_api_key, settings.alpaca_secret_key, paper=True)
-        positions = tc.get_all_positions()
+        from src.trading import paper
+        tc = paper._get_trading_client()
+        # Alpaca's own rows: the SDK's model rejects the whole list when one
+        # holding is on an exchange it does not know (see paper.raw_positions).
+        positions = paper.raw_positions(tc)
         account = tc.get_account()
+        num = paper._num
 
-        total_exposure = sum(abs(float(p.market_value)) for p in positions)
+        total_exposure = sum(abs(num(p.get("market_value"))) for p in positions)
         equity = float(account.equity)
         cash = float(account.cash)
 
-        long_exposure = sum(float(p.market_value) for p in positions if float(p.market_value) > 0)
-        short_exposure = abs(sum(float(p.market_value) for p in positions if float(p.market_value) < 0))
-        unrealized_pl = sum(float(p.unrealized_pl) for p in positions)
+        long_exposure = sum(num(p.get("market_value")) for p in positions if num(p.get("market_value")) > 0)
+        short_exposure = abs(sum(num(p.get("market_value")) for p in positions if num(p.get("market_value")) < 0))
+        unrealized_pl = sum(num(p.get("unrealized_pl")) for p in positions)
 
         position_list = []
         for p in positions:
-            mv = float(p.market_value)
+            mv = num(p.get("market_value"))
             pct = (mv / equity * 100) if equity > 0 else 0
             position_list.append({
-                "symbol": p.symbol,
+                "symbol": p["symbol"],
                 "market_value": mv,
                 "pct_of_portfolio": round(pct, 1),
-                "unrealized_pl": float(p.unrealized_pl),
-                "unrealized_plpc": float(p.unrealized_plpc) * 100,
+                "unrealized_pl": num(p.get("unrealized_pl")),
+                "unrealized_plpc": num(p.get("unrealized_plpc")) * 100,
             })
         position_list.sort(key=lambda x: abs(x["pct_of_portfolio"]), reverse=True)
 
@@ -774,25 +776,25 @@ def daily_risk_report():
 def portfolio():
     """Get open positions from Alpaca paper account."""
     try:
-        from alpaca.trading.client import TradingClient
-        from config.settings import settings
-        tc = TradingClient(settings.alpaca_api_key, settings.alpaca_secret_key, paper=True)
-        positions = tc.get_all_positions()
+        from src.trading import paper
+        tc = paper._get_trading_client()
+        positions = paper.raw_positions(tc)          # not the SDK's model: see paper.raw_positions
         account = tc.get_account()
+        num = paper._num
         return {
             "equity": float(account.equity),
             "cash": float(account.cash),
             "buying_power": float(account.buying_power),
             "positions": [
                 {
-                    "symbol": p.symbol,
-                    "qty": float(p.qty),
-                    "avg_entry": float(p.avg_entry_price),
-                    "current_price": float(p.current_price),
-                    "market_value": float(p.market_value),
-                    "unrealized_pl": float(p.unrealized_pl),
-                    "unrealized_plpc": float(p.unrealized_plpc) * 100,
-                    "side": p.side.value,
+                    "symbol": p["symbol"],
+                    "qty": num(p.get("qty")),
+                    "avg_entry": num(p.get("avg_entry_price")),
+                    "current_price": num(p.get("current_price")),
+                    "market_value": num(p.get("market_value")),
+                    "unrealized_pl": num(p.get("unrealized_pl")),
+                    "unrealized_plpc": num(p.get("unrealized_plpc")) * 100,
+                    "side": str(p.get("side") or ("long" if num(p.get("qty")) >= 0 else "short")),
                 }
                 for p in positions
             ],
@@ -1914,9 +1916,19 @@ def trading_positions():
 
 
 @router.get("/trading/orders")
-def trading_orders(status: str = Query(default="open")):
-    """Get recent orders."""
+def trading_orders(status: str = Query(default="open", pattern="^(open|closed|all)$")):
+    """Get recent orders: open, closed or all."""
     return get_orders(status=status)
+
+
+def _order_result(result: dict) -> dict:
+    """A hand order that was not carried out is an HTTP error, so the page
+    that sent it can tell: 400 when the request itself was wrong, 502 when
+    Alpaca refused it or could not be reached. These used to answer 200."""
+    if isinstance(result, dict) and "error" in result:
+        raise HTTPException(status_code=400 if result.get("invalid") else 502,
+                            detail=str(result["error"])[:300])
+    return result
 
 
 class OrderRequest(PydanticBaseModel):
@@ -1932,7 +1944,7 @@ class OrderRequest(PydanticBaseModel):
 @router.post("/trading/order")
 def trading_place_order(req: OrderRequest):
     """Place a paper trade order."""
-    return place_order(
+    return _order_result(place_order(
         symbol=req.symbol,
         qty=req.qty,
         side=req.side,
@@ -1940,19 +1952,19 @@ def trading_place_order(req: OrderRequest):
         limit_price=req.limit_price,
         stop_price=req.stop_price,
         time_in_force=req.time_in_force,
-    )
+    ))
 
 
 @router.post("/trading/close/{symbol}")
 def trading_close_position(symbol: str):
     """Close an open position."""
-    return close_position(symbol)
+    return _order_result(close_position(symbol))
 
 
 @router.post("/trading/cancel/{order_id}")
 def trading_cancel_order(order_id: str):
     """Cancel an open order."""
-    return cancel_order(order_id)
+    return _order_result(cancel_order(order_id))
 
 
 # --- Auto-trader (paper) ---
@@ -2613,7 +2625,7 @@ def bracket_order(
     take_profit: float = Query(...),
 ):
     """Submit a bracket order (entry + stop + target)."""
-    return build_bracket_order(symbol, qty, entry, stop_loss, take_profit)
+    return _order_result(build_bracket_order(symbol, qty, entry, stop_loss, take_profit))
 
 
 # --- Comparison & Global Markets (55, 63-64, 69) ---

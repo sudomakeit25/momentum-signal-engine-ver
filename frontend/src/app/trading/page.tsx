@@ -42,6 +42,14 @@ export default function TradingPage() {
         <Button variant="outline" size="sm" onClick={() => setShowOrder(!showOrder)} className="text-xs">New Order</Button>
       </div>
 
+      {/* A refused order or close used to show nothing at all */}
+      {(placeOrder.error || closePos.error) && (
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-3 text-xs text-red-300">
+          {placeOrder.error && <p>Order not placed: {placeOrder.error.message}</p>}
+          {closePos.error && <p>Position not closed: {closePos.error.message}</p>}
+        </div>
+      )}
+
       {/* Account Summary */}
       {account && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

@@ -165,7 +165,7 @@ def build_bracket_order(symbol: str, qty: float, entry: float, stop_loss: float,
     """Build and submit a bracket order (entry + stop + target)."""
     from alpaca.trading.requests import MarketOrderRequest
     from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass
-    from src.data.client import _get_trading_client
+    from src.trading.paper import _get_trading_client      # always the paper account
 
     try:
         client = _get_trading_client()
