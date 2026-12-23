@@ -112,3 +112,37 @@ def test_an_unknown_library_layout_warns_once_and_still_returns_the_client(mse_l
 
 def test_no_redis_configured_is_still_none():
     assert redis_store._get_redis() is None
+
+
+def test_the_dispatchers_client_carries_the_limit_too(monkeypatch):
+    """It used to build its own client, with no limit, for the notification
+    settings every dispatch reads."""
+    from src.notifications import dispatcher
+    _configured(monkeypatch, "http://127.0.0.1:9")
+    timeout = dispatcher._get_redis()._http._client.timeout
+    assert timeout.connect == 5.0 and timeout.read == 10.0
+    monkeypatch.undo()
+
+
+def test_reading_the_notification_settings_gives_up(monkeypatch, silent_server, tmp_path):
+    from src.notifications import dispatcher
+    monkeypatch.setattr(redis_store, "REDIS_READ_SECONDS", 0.3)
+    monkeypatch.setattr(redis_store, "REDIS_CONNECT_SECONDS", 0.3)
+    monkeypatch.setattr("upstash_redis.http.time.sleep", lambda s: None)
+    monkeypatch.setattr(dispatcher, "_CONFIG_PATH", tmp_path / "none.json")
+    _configured(monkeypatch, silent_server)
+    started = time.monotonic()
+    config = dispatcher.load_config()                       # the failed read is handled inside
+    assert time.monotonic() - started < 5.0
+    assert config is not None
+
+
+def test_only_one_place_builds_a_redis_client():
+    """Every other module must go through redis_store._get_redis, or its
+    requests have no time limit."""
+    import pathlib
+    import re
+    root = pathlib.Path(redis_store.__file__).resolve().parents[1]
+    builds = re.compile(r"\bRedis\(|^\s*(from|import)\s+upstash_redis", re.M)       # a call or an import, not a mention
+    builders = [str(p.relative_to(root)) for p in root.rglob("*.py") if builds.search(p.read_text())]
+    assert builders == ["data/redis_store.py"]

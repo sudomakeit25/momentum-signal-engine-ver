@@ -2,7 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Wallet } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiPost } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -34,21 +34,20 @@ function usePortfolio() {
   });
 }
 
-function useTrade() {
+// Close asks the broker to close the position itself, whatever it is. It used
+// to send a SELL of the share count to /trade, which is refused for a
+// fractional or a short position, and a refusal showed nothing.
+function useClose() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (params: { symbol: string; qty: number; side: string }) =>
-      fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/trade?symbol=${params.symbol}&qty=${params.qty}&side=${params.side}`,
-        { method: "POST" }
-      ).then((r) => r.json()),
+    mutationFn: (symbol: string) => apiPost(`/trading/close/${encodeURIComponent(symbol)}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["portfolio"] }),
   });
 }
 
 export default function PortfolioPage() {
   const { data, isLoading } = usePortfolio();
-  const trade = useTrade();
+  const close = useClose();
 
   return (
     <div className="space-y-4">
@@ -68,6 +67,11 @@ export default function PortfolioPage() {
           {data.error && (
             <div className="rounded-lg border border-red-800 bg-red-950/30 p-3 text-sm text-red-400">
               {data.error}
+            </div>
+          )}
+          {close.error && (
+            <div role="alert" className="rounded-lg border border-red-800 bg-red-950/30 p-3 text-sm text-red-400">
+              Position not closed: {close.error.message}
             </div>
           )}
 
@@ -120,8 +124,8 @@ export default function PortfolioPage() {
                           variant="outline"
                           size="sm"
                           className="text-xs text-red-400 border-red-800 hover:bg-red-950"
-                          onClick={() => trade.mutate({ symbol: p.symbol, qty: p.qty, side: "SELL" })}
-                          disabled={trade.isPending}
+                          onClick={() => close.mutate(p.symbol)}
+                          disabled={close.isPending}
                         >
                           Close
                         </Button>

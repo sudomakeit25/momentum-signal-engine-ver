@@ -407,7 +407,8 @@ def _refresh_loop():
                 from datetime import datetime as _dt
                 from src.scanner import premarket, scorecard as _sc
                 et_now = _dt.now(tz=premarket.ET)
-                if et_now.weekday() < 5 and premarket.PRE_OPEN <= et_now.time() < premarket.CLOSE:
+                # to the day's own close (13:00 on a half-day), and not on a holiday
+                if premarket.in_scan_hours(et_now):
                     gaps = heavy.run("pre-market gaps", premarket.scan_premarket_gaps)
                     if et_now.hour >= 9 and gaps.get("gaps"):
                         _score(_sc, premarket.scorecard_alerts(gaps))

@@ -28,11 +28,13 @@ REGULAR_CLOSE = dtime(16, 0)
 BACK_DAYS = 100          # the scorecard grades alerts up to 40 days back and reads 90 days
 AHEAD_DAYS = 14
 RETRY_SECONDS = 300
+WAIT_SECONDS = 5.0       # how long a caller waits for another thread's read before falling back
 
-_lock = threading.Lock()
+_lock = threading.Lock()                   # guards the names below; never held across the request
 _closes: dict[date, dtime] = {}            # session date -> its close
 _known: tuple[date, date] | None = None    # the dates the calendar has been read for
 _retry_at = 0.0
+_reading = False                           # a thread is asking Alpaca right now
 
 
 def _read(start: date, end: date) -> dict[date, dtime]:
@@ -52,31 +54,52 @@ def _fallback(day: date) -> dtime | None:
 
 
 def close_of(day: date) -> dtime | None:
-    """The regular close of `day`, New York time; None when it is not a session."""
-    global _known, _retry_at
+    """The regular close of `day`, New York time; None when it is not a session.
+
+    One thread at a time asks Alpaca, without holding the lock: the request
+    can take a minute when Alpaca does not answer, and the callers include
+    the auto-trader's 30-second guard. A caller that finds another thread
+    asking waits up to WAIT_SECONDS for its answer, then uses the fallback."""
+    global _known, _retry_at, _reading
     if isinstance(day, datetime):
         day = day.date()
-    with _lock:
-        if _known is not None and _known[0] <= day <= _known[1]:
-            return _closes.get(day)
-        if time.monotonic() < _retry_at:
+    give_up = time.monotonic() + WAIT_SECONDS
+    while True:
+        with _lock:
+            if _known is not None and _known[0] <= day <= _known[1]:
+                return _closes.get(day)
+            if time.monotonic() < _retry_at:
+                return _fallback(day)
+            if not _reading:
+                _reading = True
+                # Read once for every day asked so far and this one, so asking
+                # about an old day and then today again does not read twice.
+                start, end = day - timedelta(days=BACK_DAYS), day + timedelta(days=AHEAD_DAYS)
+                if _known is not None:
+                    start, end = min(start, _known[0]), max(end, _known[1])
+                break
+        if time.monotonic() >= give_up:
             return _fallback(day)
-        # Read once for every day asked so far and this one, so asking about
-        # an old day and then today again does not read twice.
-        start, end = day - timedelta(days=BACK_DAYS), day + timedelta(days=AHEAD_DAYS)
-        if _known is not None:
-            start, end = min(start, _known[0]), max(end, _known[1])
-        try:
-            closes = _read(start, end)
-        except Exception as e:
-            _retry_at = time.monotonic() + RETRY_SECONDS
-            logger.warning("Exchange calendar unreadable (%s: %s); assuming weekdays close at 16:00",
-                           type(e).__name__, str(e).splitlines()[0][:120] if str(e) else "")
-            return _fallback(day)
-        _closes.clear()
-        _closes.update(closes)
-        _known = (start, end)
-        return _closes.get(day)
+        time.sleep(0.02)
+    closes, error = None, None
+    try:
+        closes = _read(start, end)
+    except Exception as e:
+        error = e
+    finally:
+        with _lock:
+            _reading = False
+            if closes is not None:
+                _closes.clear()
+                _closes.update(closes)
+                _known = (start, end)
+            else:
+                _retry_at = time.monotonic() + RETRY_SECONDS
+    if closes is None:
+        logger.warning("Exchange calendar unreadable (%s: %s); assuming weekdays close at 16:00",
+                       type(error).__name__, str(error).splitlines()[0][:120] if str(error) else "")
+        return _fallback(day)
+    return closes.get(day)
 
 
 def is_session(day: date) -> bool:

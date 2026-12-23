@@ -721,18 +721,11 @@ _REDIS_KEY = "mse:notification_config"
 
 
 def _get_redis():
-    """Get Upstash Redis client, or None if not configured."""
-    from config.settings import settings
-    if settings.upstash_redis_rest_url and settings.upstash_redis_rest_token:
-        try:
-            from upstash_redis import Redis
-            return Redis(
-                url=settings.upstash_redis_rest_url,
-                token=settings.upstash_redis_rest_token,
-            )
-        except Exception as e:
-            logger.warning("Redis connection failed, falling back to file: %s", e)
-    return None
+    """The Upstash Redis client, or None if not configured. Built in one
+    place (src.data.redis_store), so every request carries its time limit:
+    this module used to build its own, with none."""
+    from src.data.redis_store import _get_redis as shared
+    return shared()
 
 # Email-to-SMS carrier gateways (phone_number@gateway → delivers as SMS)
 CARRIER_GATEWAYS: dict[str, str] = {

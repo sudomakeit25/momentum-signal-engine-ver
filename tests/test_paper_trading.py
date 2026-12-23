@@ -519,3 +519,59 @@ class TestRoutes:
         c = self._app(monkeypatch, client=Fine())
         assert c.post("/trading/close/nvda").json() == {"status": "closed", "symbol": "NVDA"}
         assert c.post("/trading/cancel/o1").json() == {"status": "cancelled", "order_id": "o1"}
+
+
+class TestTradeRoute:
+    """POST /trade (whole shares, market): the same rules as /trading/order."""
+
+    def _app(self, monkeypatch, client):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        monkeypatch.setattr(paper, "_get_trading_client", lambda: client)
+        app = FastAPI()
+        app.include_router(router)
+        return TestClient(app)
+
+    @pytest.mark.parametrize("side, sent", [("BUY", "buy"), ("SELL", "sell"), ("buy", "buy"), ("sell", "sell")])
+    def test_a_placed_order(self, monkeypatch, side, sent):
+        client = _Orders()
+        c = self._app(monkeypatch, client)
+        r = c.post("/trade", params={"symbol": "nvda", "qty": 3, "side": side})
+        assert r.status_code == 200
+        assert r.json() == {"status": "submitted", "order_id": "61e69015-8549-4bfd-b9c3-01e75843f47d", "symbol": "NVDA"}
+        req = client.requests[0]
+        assert req.side.value == sent and float(req.qty) == 3.0 and type(req).__name__ == "MarketOrderRequest"
+
+    @pytest.mark.parametrize("side", ["long", "short", "SELL SHORT", "x", "B"])
+    def test_an_unknown_side_is_refused_not_sold(self, monkeypatch, side):
+        """Anything but BUY used to be sent as a SELL."""
+        client = _Orders()
+        c = self._app(monkeypatch, client)
+        r = c.post("/trade", params={"symbol": "NVDA", "qty": 3, "side": side})
+        assert r.status_code == 400 and "side" in r.json()["detail"] and client.requests == []
+
+    @pytest.mark.parametrize("qty", ["0", "-2", "1.5", "nan", "many"])
+    def test_whole_positive_share_counts_only(self, monkeypatch, qty):
+        client = _Orders()
+        c = self._app(monkeypatch, client)
+        assert c.post("/trade", params={"symbol": "NVDA", "qty": qty, "side": "BUY"}).status_code == 422
+        assert client.requests == []
+
+    def test_a_refused_order_is_a_502_with_the_reason(self, monkeypatch):
+        class Refusing:
+            def submit_order(self, req):
+                raise RuntimeError("insufficient buying power")
+
+        c = self._app(monkeypatch, Refusing())
+        r = c.post("/trade", params={"symbol": "NVDA", "qty": 3, "side": "BUY"})
+        assert r.status_code == 502 and r.json()["detail"] == "insufficient buying power"
+
+    def test_it_is_always_the_paper_account(self, monkeypatch):
+        from config.settings import settings
+        monkeypatch.setattr(settings, "alpaca_base_url", "https://api.alpaca.markets")
+        used = []
+        c = self._app(monkeypatch, _Orders())
+        monkeypatch.setattr(paper, "_get_trading_client", lambda: used.append("paper") or _Orders())
+        assert c.post("/trade", params={"symbol": "NVDA", "qty": 1, "side": "BUY"}).status_code == 200
+        assert used == ["paper"]

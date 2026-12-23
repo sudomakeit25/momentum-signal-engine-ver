@@ -72,26 +72,16 @@ _mem: dict[str, str] = {}
 _levels_lock = threading.Lock()   # the API and the checker both change the levels
 _digest_done_for: str | None = None
 _open_done: dict[str, set] = {}   # date -> stocks already checked at the open (memory copy)
-_closes: dict[str, dtime] = {}    # date -> that session's close (Alpaca's calendar)
 
 
 def session_close(day: date) -> dtime:
-    """The session's closing time from Alpaca's calendar (13:00 on half-days);
-    16:00 when the calendar cannot be read."""
-    key = day.isoformat()
-    if key not in _closes:
-        close = SESSION_CLOSE
-        try:
-            from alpaca.trading.requests import GetCalendarRequest
-            from src.data.client import _get_trading_client
-            days = _get_trading_client().get_calendar(GetCalendarRequest(start=day, end=day))
-            if days:
-                c = days[0].close
-                close = c.time() if hasattr(c, "time") else close
-        except Exception as e:
-            logger.debug("Calendar unreadable for %s: %s", day, e)
-        _closes[key] = close
-    return _closes[key]
+    """The session's closing time from the exchange calendar (13:00 on
+    half-days); 16:00 when it cannot be read or the day is not a session.
+    From src.data.sessions, which every other gate uses and which asks
+    again after a failed read (this used to keep a failed read's 16:00 for
+    the day)."""
+    from src.data import sessions
+    return sessions.close_of(day) or SESSION_CLOSE
 
 
 # ---------------------------------------------------------------- storage

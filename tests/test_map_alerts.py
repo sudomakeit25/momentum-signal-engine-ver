@@ -694,20 +694,19 @@ class TestReviewFixes:
         ma._save(ma.LEVELS_KEY, {"CLSK": [{"price": 6.5, "side": "above", "ref": 6.2, "added": "2026-11-26T10:00-05:00", "hit": None}]})
         assert ma.check_levels(at(day, 13, 30)) == [] and called == []
 
-    def test_session_close_reads_alpacas_calendar(self, monkeypatch):
-        from src.data import client as dc
-
-        class Day:
-            close = datetime(2026, 11, 27, 13, 0)
-
-        class Trading:
-            def get_calendar(self, req):
-                return [Day()]
-
-        monkeypatch.setattr(dc, "_get_trading_client", lambda: Trading())
+    def test_session_close_reads_the_exchange_calendar(self, calendar, monkeypatch):
+        from datetime import time as dtime
+        from src.data import sessions
+        calendar({date(2026, 11, 27): dtime(13, 0), date(2026, 11, 26): None})
         assert REAL_SESSION_CLOSE(date(2026, 11, 27)).strftime("%H:%M") == "13:00"
-        monkeypatch.setattr(dc, "_get_trading_client", lambda: (_ for _ in ()).throw(RuntimeError("down")))
         assert REAL_SESSION_CLOSE(date(2026, 11, 30)).strftime("%H:%M") == "16:00"
+        assert REAL_SESSION_CLOSE(date(2026, 11, 26)).strftime("%H:%M") == "16:00"      # a holiday: the regular close
+        # unreadable: 16:00, and not kept once the calendar is back
+        monkeypatch.setattr(sessions, "_known", None)
+        monkeypatch.setattr(sessions, "_read", lambda s, e: (_ for _ in ()).throw(RuntimeError("down")))
+        assert REAL_SESSION_CLOSE(date(2026, 11, 27)).strftime("%H:%M") == "16:00"
+        calendar({date(2026, 11, 27): dtime(13, 0)})
+        assert REAL_SESSION_CLOSE(date(2026, 11, 27)).strftime("%H:%M") == "13:00"
 
     def test_session_bars_stop_at_the_close(self, monkeypatch):
         from src.data import client as dc

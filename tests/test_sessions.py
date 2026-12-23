@@ -131,6 +131,133 @@ class TestCloseOf:
         assert sessions.is_open(datetime(2026, 12, 24, 18, 30)) is False    # 13:30 New York
 
 
+class TestConcurrentReads:
+    """The calendar request can take a minute when Alpaca does not answer;
+    the lock must not be held across it."""
+
+    def _slow(self, monkeypatch, seconds, answer=None, fail=False):
+        import threading
+        import time
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def read(start, end):
+            calls.append((start, end))
+            started.set()
+            release.wait(seconds)
+            if fail:
+                raise RuntimeError("calendar down")
+            return answer if answer is not None else {HALF: dtime(13, 0), FULL: dtime(16, 0)}
+
+        monkeypatch.setattr(sessions, "_read", read)
+        return started, release, calls
+
+    def test_a_second_caller_does_not_wait_for_a_slow_read(self, monkeypatch):
+        import threading
+        import time
+        monkeypatch.setattr(sessions, "WAIT_SECONDS", 0.2)
+        started, release, calls = self._slow(monkeypatch, 10)
+        first = {}
+        t = threading.Thread(target=lambda: first.setdefault("close", sessions.close_of(HALF)), daemon=True)
+        t.start()
+        assert started.wait(2)
+        began = time.monotonic()
+        assert sessions.close_of(HALF) == dtime(16, 0)                   # the fallback, after WAIT_SECONDS
+        assert 0.15 < time.monotonic() - began < 2.0
+        assert len(calls) == 1                                           # and it did not start a second request
+        release.set()
+        t.join(2)
+        assert first["close"] == dtime(13, 0)
+        assert sessions.close_of(HALF) == dtime(13, 0)                   # the answer is there for everyone now
+
+    def test_a_second_caller_gets_the_answer_of_a_quick_read(self, monkeypatch):
+        import threading
+        started, release, calls = self._slow(monkeypatch, 10)
+        got = {}
+        t1 = threading.Thread(target=lambda: got.setdefault("a", sessions.close_of(HALF)), daemon=True)
+        t1.start()
+        assert started.wait(2)
+        t2 = threading.Thread(target=lambda: got.setdefault("b", sessions.close_of(HALF)), daemon=True)
+        t2.start()
+        release.set()                                                    # the read finishes while the second waits
+        t1.join(2)
+        t2.join(2)
+        assert got == {"a": dtime(13, 0), "b": dtime(13, 0)} and len(calls) == 1
+
+    def test_the_lock_is_free_while_alpaca_is_asked(self, monkeypatch):
+        import threading
+        started, release, _ = self._slow(monkeypatch, 10)
+        t = threading.Thread(target=lambda: sessions.close_of(HALF), daemon=True)
+        t.start()
+        assert started.wait(2)
+        assert sessions._lock.acquire(timeout=0.5)
+        sessions._lock.release()
+        assert sessions._reading is True
+        release.set()
+        t.join(2)
+        assert sessions._reading is False
+
+    def test_a_failed_read_frees_the_next_one(self, monkeypatch, calendar):
+        started, release, calls = self._slow(monkeypatch, 0, fail=True)
+        assert sessions.close_of(HALF) == dtime(16, 0)
+        assert sessions._reading is False and len(calls) == 1
+        assert sessions.close_of(HALF) == dtime(16, 0) and len(calls) == 1    # inside the retry pause
+        calendar(SPECIAL)                                                      # the pause over, the calendar back
+        assert sessions.close_of(HALF) == dtime(13, 0)
+
+    def test_a_read_that_dies_does_not_leave_everyone_waiting(self, monkeypatch):
+        class Stop(BaseException):
+            pass
+
+        def read(start, end):
+            raise Stop()
+
+        monkeypatch.setattr(sessions, "_read", read)
+        with pytest.raises(Stop):
+            sessions.close_of(HALF)
+        assert sessions._reading is False
+
+
+class TestPreMarketHours:
+    @pytest.mark.parametrize("h,m,expected", [(3, 59, False), (4, 0, True), (9, 0, True), (12, 59, True), (13, 0, False),
+                                              (14, 30, False), (15, 59, False)])
+    def test_half_day(self, calendar, h, m, expected):
+        from src.scanner import premarket
+        calendar(SPECIAL)
+        assert premarket.in_scan_hours(at(HALF, h, m)) is expected
+
+    @pytest.mark.parametrize("h,m,expected", [(4, 0, True), (13, 0, True), (15, 59, True), (16, 0, False)])
+    def test_full_day_is_unchanged(self, calendar, h, m, expected):
+        from src.scanner import premarket
+        calendar(SPECIAL)
+        assert premarket.in_scan_hours(at(FULL, h, m)) is expected
+
+    def test_not_on_a_holiday_or_a_weekend(self, calendar):
+        from src.scanner import premarket
+        calendar(SPECIAL)
+        assert not premarket.in_scan_hours(at(HOLIDAY, 9, 0))
+        assert not premarket.in_scan_hours(at(date(2026, 12, 26), 9, 0))
+
+    def test_the_background_loop_uses_it(self):
+        import inspect
+        import src.main as main
+        src = inspect.getsource(main._refresh_loop)
+        assert "if premarket.in_scan_hours(et_now):" in src and "premarket.CLOSE" not in src
+
+    def test_the_page_says_holiday_and_after_the_half_day_close(self, calendar, monkeypatch):
+        from src.scanner import premarket
+        calendar(SPECIAL)
+        monkeypatch.setattr(premarket, "_cache", {})
+        got = premarket.scan_premarket_gaps(now=at(HOLIDAY, 9, 0))
+        assert got["phase"] == "closed" and got["gaps"] == [] and "holiday" in got["notes"][0].lower()
+        # after 13:00 on the half-day the session is over
+        monkeypatch.setattr(premarket, "_reporters", lambda today: {})
+        monkeypatch.setattr(premarket.client, "get_intraday_multi_bars", lambda *a, **k: {})
+        monkeypatch.setattr(premarket.client, "get_multi_bars", lambda *a, **k: {})
+        assert premarket.scan_premarket_gaps(symbols=["AAA"], now=at(HALF, 13, 30))["phase"] == "after"
+        assert premarket.scan_premarket_gaps(symbols=["AAA"], now=at(HALF, 12, 30))["phase"] == "open"
+        assert premarket.scan_premarket_gaps(symbols=["AAA"], now=at(FULL, 13, 30))["phase"] == "open"
+
+
 class TestIntradayLoopGate:
     """src.main._is_market_hours_et: 9:35 to 15 minutes before the close."""
 

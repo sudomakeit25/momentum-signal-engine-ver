@@ -35,6 +35,17 @@ _MAX_UNIVERSE = 500
 _cache: dict[str, tuple[float, dict]] = {}
 
 
+def in_scan_hours(now: datetime | None = None) -> bool:
+    """When the background loop keeps the gap list warm and logs it: from
+    4:00 AM New York time to the day's close (13:00 on a half-day), on
+    trading days only. With a fixed 16:00 it logged gaps at after-hours
+    prices on a half-day afternoon, and ran on holidays."""
+    from src.data import sessions
+    n = (now or datetime.now(tz=ET)).astimezone(ET)
+    close = sessions.close_of(n.date())
+    return close is not None and PRE_OPEN <= n.time() < close
+
+
 def _reporters(today) -> dict[str, dict]:
     """Companies that reported after yesterday's close or before today's
     open (market cap $1B+). Empty if the calendar cannot be read."""
@@ -121,10 +132,14 @@ def scan_premarket_gaps(
 
     if n.weekday() >= 5:
         return {**base, "phase": "closed", "notes": ["Weekend: no pre-market session."]}
+    from src.data import sessions
+    close = sessions.close_of(today)          # 13:00 on a half-day; None on a holiday
+    if close is None:
+        return {**base, "phase": "closed", "notes": ["Market holiday: no session today."]}
     if n.time() < PRE_OPEN:
         return {**base, "phase": "closed",
                 "notes": ["Pre-market trading starts at 4:00 AM ET."]}
-    phase = "premarket" if n.time() < OPEN else ("open" if n.time() < CLOSE else "after")
+    phase = "premarket" if n.time() < OPEN else ("open" if n.time() < close else "after")
 
     from src.scanner.spike_reversal import _plain, default_universe
     reporters = _reporters(today)

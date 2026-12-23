@@ -151,7 +151,6 @@ def _fresh_map_alerts(monkeypatch):
     monkeypatch.setattr(map_alerts, "_mem", {})
     monkeypatch.setattr(map_alerts, "_digest_done_for", None)
     monkeypatch.setattr(map_alerts, "_open_done", {})
-    monkeypatch.setattr(map_alerts, "_closes", {})
     # No calendar lookups over the network in tests: a normal 16:00 close
     # unless a test sets its own.
     from datetime import time as _t

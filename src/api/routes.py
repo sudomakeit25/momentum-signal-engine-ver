@@ -910,22 +910,12 @@ def place_trade(
     qty: int = Query(..., ge=1),
     side: str = Query(...),
 ):
-    """Place a paper trade via Alpaca."""
-    try:
-        from alpaca.trading.client import TradingClient
-        from alpaca.trading.requests import MarketOrderRequest
-        from alpaca.trading.enums import OrderSide, TimeInForce
-        from config.settings import settings
-        tc = TradingClient(settings.alpaca_api_key, settings.alpaca_secret_key, paper=True)
-        order = tc.submit_order(MarketOrderRequest(
-            symbol=symbol.upper(),
-            qty=qty,
-            side=OrderSide.BUY if side.upper() == "BUY" else OrderSide.SELL,
-            time_in_force=TimeInForce.DAY,
-        ))
-        return {"status": "submitted", "order_id": str(order.id), "symbol": order.symbol}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    """Place a paper market order for whole shares via Alpaca. The same
+    checks and answers as /trading/order: any side but buy or sell is
+    refused (it used to be sold), and a refused order is an HTTP error (it
+    used to answer 200 with a message the page did not show)."""
+    result = _order_result(place_order(symbol=symbol, qty=qty, side=side))
+    return {"status": "submitted", "order_id": result["order_id"], "symbol": result["symbol"]}
 
 
 # --- Notification Config Endpoints ---
