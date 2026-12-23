@@ -1549,17 +1549,22 @@ def watchlist_get():
 
 
 @router.post("/watchlist/server")
-def watchlist_save(symbols: str = Query(..., description="Comma-separated symbols")):
-    """Save watchlist to Redis."""
-    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+def watchlist_save(symbols: str = Query(..., max_length=4000, description="Comma-separated symbols")):
+    """Save watchlist to Redis. Names that are not ticker-shaped are left
+    out and the list is cut to redis_store.WATCHLIST_MAX; the answer shows
+    what was kept."""
+    from src.data.redis_store import clean_watchlist
+    sym_list = clean_watchlist(symbols.split(","))
     ok = save_watchlist(sym_list)
     return {"status": "saved" if ok else "error", "symbols": sym_list}
 
 
 @router.post("/watchlist/sync")
-def watchlist_sync(symbols: str = Query(..., description="Comma-separated symbols")):
-    """Sync frontend watchlist to server for alert monitoring."""
-    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+def watchlist_sync(symbols: str = Query(..., max_length=4000, description="Comma-separated symbols")):
+    """Sync frontend watchlist to server for alert monitoring. `count` is how
+    many names were kept (see watchlist_save)."""
+    from src.data.redis_store import clean_watchlist
+    sym_list = clean_watchlist(symbols.split(","))
     ok = save_watchlist(sym_list)
     return {"status": "synced" if ok else "error", "count": len(sym_list)}
 

@@ -585,7 +585,14 @@ def _intraday_scan_loop():
             # and biggest movers (src/scanner/pattern_universe.py); the screens
             # further down keep `symbols`.
             pattern_symbols, added = pattern_universe(symbols)
-            patterns = heavy.run("intraday patterns", scan_intraday_patterns, pattern_symbols)
+            # A failed pattern scan must not cost the cycle everything after
+            # it (gap recoveries, the movers screen and the paper bot's
+            # entries, spike watch, big-open alerts, overnight picks).
+            try:
+                patterns = heavy.run("intraday patterns", scan_intraday_patterns, pattern_symbols)
+            except Exception as e:
+                logger.warning("Intraday pattern scan failed: %s", str(e)[:200])
+                patterns = []
             # Gap-down recoveries (src/scanner/gap_recovery.py): the drop came
             # before the open, which the 90-minute window above cannot see.
             # A failure here must not cost the cycle its other patterns.

@@ -6,6 +6,7 @@ Falls back gracefully if Redis is not configured.
 
 import json
 import logging
+import re
 from datetime import datetime
 
 logger = logging.getLogger("mse.redis_store")
@@ -174,6 +175,35 @@ def get_alert_history(limit: int = 100) -> list[dict]:
 
 # --- Server-side Watchlist ---
 
+# The watchlist goes straight into both scan universes, and it is saved by an
+# endpoint anyone can call. It used to take any text, of any length: one name
+# the data API refuses stopped every scan, and a list of thousands would have
+# been scanned every five minutes on a 512 MB host.
+WATCHLIST_MAX = 200
+_WATCHLIST_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-/=^]{0,14}\Z")    # AAPL, BRK.B, BTC/USD, ^GSPC, GC=F
+
+
+def clean_watchlist(symbols) -> list[str]:
+    """The list as the watchlist keeps it: upper-case, ticker-shaped names
+    only, no repeats, the first WATCHLIST_MAX. Applied when it is saved and
+    again when it is read, so a list saved before this check cannot hurt."""
+    if not isinstance(symbols, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for s in symbols:
+        if not isinstance(s, str):
+            continue
+        s = s.strip().upper()
+        if s in seen or not _WATCHLIST_SYMBOL.match(s):
+            continue
+        seen.add(s)
+        out.append(s)
+        if len(out) >= WATCHLIST_MAX:
+            break
+    return out
+
+
 def get_watchlist() -> list[str]:
     """Get the watchlist from Redis."""
     redis = _get_redis()
@@ -182,7 +212,7 @@ def get_watchlist() -> list[str]:
     try:
         data = redis.get(_WATCHLIST_KEY)
         if data:
-            return json.loads(data) if isinstance(data, str) else data
+            return clean_watchlist(json.loads(data) if isinstance(data, str) else data)
         return []
     except Exception as e:
         logger.warning("Failed to load watchlist: %s", e)
@@ -190,12 +220,12 @@ def get_watchlist() -> list[str]:
 
 
 def save_watchlist(symbols: list[str]) -> bool:
-    """Save the watchlist to Redis."""
+    """Save the watchlist to Redis (cleaned: see clean_watchlist)."""
     redis = _get_redis()
     if not redis:
         return False
     try:
-        redis.set(_WATCHLIST_KEY, json.dumps(symbols))
+        redis.set(_WATCHLIST_KEY, json.dumps(clean_watchlist(symbols)))
         return True
     except Exception as e:
         logger.warning("Failed to save watchlist: %s", e)

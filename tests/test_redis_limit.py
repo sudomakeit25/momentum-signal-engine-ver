@@ -106,7 +106,8 @@ def test_an_unknown_library_layout_warns_once_and_still_returns_the_client(mse_l
     first, second = Odd(), Odd()
     assert redis_store._limit(first) is first
     assert redis_store._limit(second) is second
-    assert len([r for r in mse_logs.records if "no time limit" in r.getMessage()]) == 1
+    # by identity: the same record can reach the capture through two loggers
+    assert len({id(r) for r in mse_logs.records if "no time limit" in r.getMessage()}) == 1
 
 
 def test_no_redis_configured_is_still_none():

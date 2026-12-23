@@ -1,7 +1,11 @@
+import json
+import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pandas as pd
+from alpaca.common.exceptions import APIError
 from alpaca.data.historical import StockHistoricalDataClient, CryptoHistoricalDataClient
 from alpaca.data.enums import Adjustment
 from alpaca.data.requests import StockBarsRequest, StockLatestQuoteRequest, CryptoBarsRequest
@@ -22,6 +26,90 @@ _intraday_cache: dict[str, tuple[float, dict]] = {}
 _INTRADAY_TTL_SECONDS = 60
 
 _STOCK_CHUNK_SIZE = 200  # Alpaca URL length safe limit for batched bars
+
+logger = logging.getLogger("mse.data")
+
+# Alpaca refuses a WHOLE batched bars request when one symbol has a shape it
+# does not take ({"message": "invalid symbol: BRK-B"}, HTTP 400), naming only
+# the first. One such name in the watchlist stopped the daily scan and every
+# intraday cycle. Checked against both APIs on 2026-12-23:
+#   stocks: letters and dots pass (BRK.B, CFR.PRB; an unknown but well-formed
+#           ticker is simply left out); a digit, dash, slash, space or anything
+#           else fails the batch.
+#   crypto: the refusal quotes the rule itself, ^[A-Z]+x?/[A-Z]+$ (BTC/USD);
+#           an unknown pair of that shape is left out.
+_STOCK_SYMBOL = re.compile(r"[A-Z][A-Z.]{0,11}\Z")
+_CRYPTO_SYMBOL = re.compile(r"[A-Z]{1,12}x?/[A-Z]{1,12}\Z")
+_MAX_REFUSALS = 10                  # symbols dropped from one request before giving up
+_refused: set[str] = set()          # refused by Alpaca since the start: not sent again
+_noted: set[str] = set()            # logged once each
+
+
+def stock_symbol_ok(symbol) -> bool:
+    """Whether Alpaca's stock data API can take this symbol in a batch."""
+    return isinstance(symbol, str) and bool(_STOCK_SYMBOL.match(symbol)) and symbol not in _refused
+
+
+def crypto_symbol_ok(symbol) -> bool:
+    """Whether Alpaca's crypto data API can take this pair in a batch."""
+    return isinstance(symbol, str) and bool(_CRYPTO_SYMBOL.match(symbol)) and symbol not in _refused
+
+
+def _sendable(symbols: list[str], ok=stock_symbol_ok) -> list[str]:
+    """The symbols a batched request may carry; the rest are left out (and
+    logged once), so they cost only themselves."""
+    keep = []
+    for s in symbols:
+        if ok(s):
+            keep.append(s)
+        elif s not in _noted and len(_noted) < 500:
+            _noted.add(s)
+            logger.warning("Left out of market data requests (Alpaca would refuse the whole batch): %r", str(s)[:24])
+    return keep
+
+
+def _refused_symbol(error: Exception) -> str | None:
+    """The symbol an "invalid symbol: X" answer names; None for any other
+    error. The crypto API adds " does not match <its rule>" after the name."""
+    try:
+        message = json.loads(str(error)).get("message", "")
+    except Exception:
+        return None
+    prefix = "invalid symbol: "
+    if not isinstance(message, str) or not message.startswith(prefix):
+        return None
+    return message[len(prefix):].split(" does not match ", 1)[0]
+
+
+def _without_refused(fetch, symbols: list[str]) -> tuple[list[str], pd.DataFrame]:
+    """One batched bars request, fetch(symbols) -> frame: (the symbols it was
+    answered for, the frame).
+
+    If Alpaca refuses a symbol after all (its rules may change), that symbol is
+    dropped and remembered and the request repeated without it. Any other
+    error is raised as before."""
+    symbols = list(symbols)
+    for _ in range(_MAX_REFUSALS):
+        if not symbols:
+            break
+        try:
+            return symbols, fetch(symbols)
+        except APIError as e:
+            bad = _refused_symbol(e)
+            if bad is None or bad not in symbols:
+                raise
+            _refused.add(bad)
+            logger.warning("Alpaca refused %r; it is left out of market data requests from now on", bad[:24])
+            symbols = [s for s in symbols if s != bad]
+    else:
+        raise RuntimeError(f"Alpaca refused more than {_MAX_REFUSALS} symbols in one request")
+    return [], pd.DataFrame()
+
+
+def _stock_bars(data_client, symbols: list[str], **fields) -> tuple[list[str], pd.DataFrame]:
+    """One stock-bars request without the symbols Alpaca refuses."""
+    return _without_refused(
+        lambda syms: data_client.get_stock_bars(StockBarsRequest(symbol_or_symbols=syms, **fields)).df, symbols)
 
 
 def _get_data_client() -> StockHistoricalDataClient:
@@ -163,11 +251,11 @@ def get_multi_bars(
     start = datetime.now() - timedelta(days=days)
     result: dict[str, pd.DataFrame] = {}
 
-    stock_symbols = [
+    stock_symbols = _sendable([
         s for s in symbols
         if not _is_crypto(s) and not _use_fmp_historical(s)
-    ]
-    crypto_symbols = [s for s in symbols if _is_crypto(s)]
+    ])
+    crypto_symbols = _sendable([s for s in symbols if _is_crypto(s)], crypto_symbol_ok)
     fmp_symbols = [s for s in symbols if _use_fmp_historical(s)]
 
     if fmp_symbols and str(timeframe) == "1Day":
@@ -193,13 +281,7 @@ def get_multi_bars(
         client = _get_data_client()
 
         def _fetch_chunk(chunk: list[str]) -> tuple[list[str], pd.DataFrame]:
-            request = StockBarsRequest(
-                symbol_or_symbols=chunk,
-                timeframe=timeframe,
-                start=start,
-                adjustment=Adjustment.ALL,
-            )
-            return chunk, client.get_stock_bars(request).df
+            return _stock_bars(client, chunk, timeframe=timeframe, start=start, adjustment=Adjustment.ALL)
 
         chunks = [
             stock_symbols[i : i + _STOCK_CHUNK_SIZE]
@@ -211,12 +293,11 @@ def get_multi_bars(
 
     if crypto_symbols:
         crypto_client = _get_crypto_client()
-        request = CryptoBarsRequest(
-            symbol_or_symbols=crypto_symbols,
-            timeframe=timeframe,
-            start=start,
-        )
-        _parse_barset(crypto_client.get_crypto_bars(request).df, crypto_symbols)
+        kept, crypto_df = _without_refused(
+            lambda syms: crypto_client.get_crypto_bars(
+                CryptoBarsRequest(symbol_or_symbols=syms, timeframe=timeframe, start=start)).df,
+            crypto_symbols)
+        _parse_barset(crypto_df, kept)
 
     _cache.set(cache_key, result)
 
@@ -247,10 +328,10 @@ def get_intraday_multi_bars(
 
     # Skip non-Alpaca symbols — Alpaca handles US equities; FMP intraday
     # is a separate paid endpoint we don't currently use.
-    stock_symbols = [
+    stock_symbols = _sendable([
         s for s in symbols
         if not _is_crypto(s) and not _use_fmp_historical(s)
-    ]
+    ])
     if not stock_symbols:
         return {}
 
@@ -282,13 +363,7 @@ def get_intraday_multi_bars(
     result: dict[str, pd.DataFrame] = {}
 
     def _fetch_chunk(chunk: list[str]) -> tuple[list[str], pd.DataFrame]:
-        request = StockBarsRequest(
-            symbol_or_symbols=chunk,
-            timeframe=timeframe,
-            start=start,
-            adjustment=Adjustment.ALL,
-        )
-        return chunk, client.get_stock_bars(request).df
+        return _stock_bars(client, chunk, timeframe=timeframe, start=start, adjustment=Adjustment.ALL)
 
     chunks = [
         stock_symbols[i : i + _STOCK_CHUNK_SIZE]
