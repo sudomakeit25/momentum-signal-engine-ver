@@ -621,9 +621,15 @@ class TestHandleNewSetups:
 
     @pytest.mark.parametrize("method", ["account", "positions", "clock", "account_orders"])
     def test_any_broker_read_failure_skips_cycle(self, method):
+        """No order, and the day's log says why: such a cycle used to leave
+        no record at all, which looked like a quiet day."""
         b = FakeBroker(quotes=Q)
         b.fail.add(method)
-        assert _run(b) == [] and b.submitted == []
+        records = _run(b, [_sig(), _sig(symbol="AMD")])
+        assert b.submitted == []
+        assert [(r["type"], r["symbol"], r["reason"]) for r in records] == [
+            ("skip", "NVDA", "the broker could not be read"), ("skip", "AMD", "the broker could not be read")]
+        assert [s["symbol"] for s in at.load_state().skips] == ["NVDA", "AMD"]       # saved for the status page
 
     def test_earlier_trade_is_saved_before_a_later_one_blows_up(self):
         b = FakeBroker(quotes={"A": QUOTE, "B": QUOTE})
@@ -661,8 +667,11 @@ class TestHandleNewSetups:
         _run(b)
         b.expire_legs()                       # close was missed on Monday
         b.today = "2026-11-10"
-        assert _run(b, [_sig(symbol="AMD")], now=TUE_10) == []
-        assert len(b.submitted) == 1
+        records = _run(b, [_sig(symbol="AMD")], now=TUE_10)
+        assert len(b.submitted) == 1                                        # Monday's entry only
+        assert [(r["type"], r["symbol"]) for r in records] == [("skip", "AMD")]
+        assert "earlier day is still open" in records[0]["reason"]
+        assert at.load_state().skips[-1]["symbol"] == "AMD"
 
 
 # ------------------------------------------- broker is the source of truth

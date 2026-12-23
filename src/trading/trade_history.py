@@ -74,6 +74,14 @@ def build_trades(orders: list[dict], positions: dict[str, float] | None = None) 
     for f in flats:
         flats_by_owner[at._flat_owner(f["client_order_id"])].append(f)
 
+    # Entries the bot still owns shares of. A trade is "open" only then: by
+    # the symbol being held now, an old trade that was sold by hand read
+    # "open" again whenever the bot bought the stock another day.
+    try:
+        still_owned = {h.entry_coid for h in at.owned_holdings(orders, positions) if h.qty > 0}
+    except Exception:
+        still_owned = None                     # orders too thin to tell: fall back to the position
+
     trades, unfilled = [], 0
     for e in entries:
         qty_in = _qty(e)
@@ -119,7 +127,7 @@ def build_trades(orders: list[dict], positions: dict[str, float] | None = None) 
         held = positions.get(sym_key, 0.0) * sign
         if left <= 0:
             outcome = "closed"
-        elif held > 0:
+        elif (coid in still_owned) if still_owned is not None else held > 0:
             outcome = "open"
         else:
             outcome = "closed outside the bot"   # sold by hand, or by another feature

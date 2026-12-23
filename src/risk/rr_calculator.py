@@ -48,4 +48,5 @@ def find_target_for_rr(
         Target price.
     """
     risk = abs(entry - stop_loss)
-    return round(entry + risk * desired_rr, 2)
+    # below the entry for a short (a stop above the entry)
+    return round(entry - risk * desired_rr if stop_loss > entry else entry + risk * desired_rr, 2)

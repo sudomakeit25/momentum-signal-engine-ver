@@ -38,10 +38,15 @@ def calculate_position_size(
     dollar_risk = account_size * (risk_pct / 100)
     shares = int(dollar_risk / risk_per_share)
 
+    # A stop above the entry is a short: its target is below the entry and
+    # its reward is the fall. (It used to get a target above the entry, and a
+    # real short target came out as a negative reward.)
+    short = stop_loss > entry
     if target is None:
-        target = entry + 2 * risk_per_share  # Default 2:1 R:R
+        target = entry - 2 * risk_per_share if short else entry + 2 * risk_per_share  # Default 2:1 R:R
 
-    rr_ratio = (target - entry) / risk_per_share if risk_per_share > 0 else 0
+    reward = (entry - target) if short else (target - entry)
+    rr_ratio = reward / risk_per_share if risk_per_share > 0 else 0
 
     return PositionSize(
         symbol="",

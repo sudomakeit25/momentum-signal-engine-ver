@@ -619,6 +619,7 @@ class Holding:
     cancel_ids: list[str]     # the bot's own still-open orders for this entry
     flat_attempts: int        # closing orders already sent for this entry
     position: float           # actual same-direction position in the symbol
+    outside: float = 0.0      # shares of this entry given up to fills that were not the bot's own
 
 
 def _fill_time(order: dict) -> float:
@@ -651,6 +652,7 @@ def owned_holdings(orders: list[dict], positions: dict[str, float]) -> list[Hold
         return []
     flats = [o for o in orders if o["client_order_id"].startswith(FLAT_PREFIX)]
     remaining = {e["client_order_id"]: float(e["filled_qty"]) for e in entries}
+    outside = {e["client_order_id"]: 0.0 for e in entries}
     by_coid = {e["client_order_id"]: e for e in entries}
     leg_owner = {
         leg["order_id"]: e["client_order_id"] for e in entries for leg in e["legs"]
@@ -684,6 +686,8 @@ def owned_holdings(orders: list[dict], positions: dict[str, float]) -> list[Hold
                         continue    # sold before this entry existed
                     take = min(qty, remaining[lot["client_order_id"]])
                     remaining[lot["client_order_id"]] -= take
+                    if own is None:               # a sale by hand, or by another feature
+                        outside[lot["client_order_id"]] += take
                     qty -= take
 
             pos = positions.get(sym, 0.0)
@@ -705,7 +709,7 @@ def owned_holdings(orders: list[dict], positions: dict[str, float]) -> list[Hold
                 out.append(Holding(
                     symbol=sym, entry_coid=coid, entry_date=e["date"], side=side,
                     qty=owned, cancel_ids=cancel_ids, flat_attempts=len(mine),
-                    position=same_side,
+                    position=same_side, outside=outside[coid],
                 ))
     return out
 
@@ -841,7 +845,7 @@ def evaluate(
     is_buy = signal.action == SignalAction.BUY
     if not is_buy and not cfg.allow_shorts:
         return Decision(False, "shorts disabled")
-    if signal.confidence < cfg.min_confidence:
+    if not (signal.confidence >= cfg.min_confidence):      # written this way round so a NaN does not pass
         return Decision(False, f"confidence {signal.confidence:.2f} below minimum")
 
     if row is not None and row.earnings_soon:
@@ -935,6 +939,15 @@ def _rejection_reason(e: Exception) -> str:
         return ("order rejected: price already past the stop when ordering"
                 + (f" (broker saw {seen.group(1)})" if seen else ""))
     return f"order rejected: {text}"[:200]
+
+
+def _skip_all(state: DayState, signals: list[Signal], reason: str, now: datetime) -> list[dict]:
+    """A skip record for every setup of a cycle that ends before any is
+    judged, so the day's log says why nothing was traded. Such a cycle used
+    to return nothing at all, and the page showed what looked like a quiet day."""
+    records = [_skip(state, s, reason, now) for s in signals]
+    save_state(state)
+    return records
 
 
 def _skip(state: DayState, signal: Signal, reason: str, now: datetime) -> dict:
@@ -1038,6 +1051,11 @@ def cancel_stale_entries(broker: Broker | None = None, cfg: AutoTradeConfig | No
         except Exception as e:
             logger.warning("Auto-trader: could not cancel stale entry %s: %s", coid, e)
             continue
+        # Shares can fill while the cancel is on its way; the bracket is gone
+        # with the entry, so they have no stop. maybe_flatten's leftover check
+        # finds them: let it run at the next tick, not in up to five minutes.
+        global _last_stale_check
+        _last_stale_check = float("-inf")
         if filled > 0:
             outcome = _close_partial(broker, o, n)
             if outcome == "retry":
@@ -1091,9 +1109,18 @@ def _close_partial(broker: Broker, o: dict, n: datetime) -> str:
 
 
 def _order_exists(broker: Broker, coid: str, since: datetime) -> bool:
-    """After a failed submit: did the order reach the broker anyway?"""
+    """After a failed submit: did the order reach the broker anyway?
+
+    An order of that id that is dead and never filled does not count. It is
+    an earlier attempt the entry sweep cancelled, or the broker's own
+    refusal; counting it logged "submitted (confirmed after error)" for a
+    trade that does not exist."""
     try:
-        return any(o["client_order_id"] == coid for o in broker.account_orders(since))
+        return any(
+            o["client_order_id"] == coid
+            and not (o.get("status") in _DEAD and float(o.get("filled_qty") or 0) <= 0)
+            for o in broker.account_orders(since)
+        )
     except Exception:
         return False
 
@@ -1142,7 +1169,7 @@ def handle_new_setups(
         orders = broker.account_orders(n - timedelta(days=_LOOKBACK_DAYS))
     except Exception as e:
         logger.warning("Auto-trader: broker unavailable, no entries this cycle: %s", e)
-        return []
+        return _skip_all(state, signals, "the broker could not be read", n)
 
     if not clock.get("is_open"):
         logger.info("Auto-trader: market is closed, no entries")
@@ -1154,7 +1181,8 @@ def handle_new_setups(
         # An earlier day's position is still open (the close was missed).
         # The flatten guard deals with it; take nothing new until it has.
         logger.warning("Auto-trader: earlier position still open, no new entries")
-        return []
+        return _skip_all(state, signals,
+                         "a position from an earlier day is still open; nothing new until it is closed", n)
 
     todays = [e for e in _entries(orders) if e["date"] == today and _counts_as_trade(e)]
     # An entry limit still waiting to fill becomes a position if it fills,
@@ -1362,10 +1390,33 @@ def maybe_flatten(
             _last_stale_check = time.monotonic()
     except Exception as e:
         logger.warning("Auto-trader flatten: broker unavailable: %s", e)
+        left = _minutes_to_session_close(n)
+        if left is not None and 0 <= left <= cfg.flatten_lead_min:
+            add_notice("", "The broker could not be read in the minutes before the close, so the bot could not "
+                           "check or close its positions. It tries again every 30 seconds until the bell. "
+                           "Check the account yourself.", n.date().isoformat())
         return []
 
     today = n.date().isoformat()
     holdings = owned_holdings(orders, positions)
+
+    # The bot gave up PART of its claim because the stock was also traded by
+    # hand, and shares it does not claim are open. It will close only its
+    # own; the rest stay, with no stop once its bracket is gone. (When its
+    # claim reaches zero the notice further down covers it.)
+    by_side: dict[tuple[str, str], list[Holding]] = {}
+    for h in holdings:
+        by_side.setdefault((h.symbol, h.side), []).append(h)
+    for (sym, _side), group in by_side.items():
+        claimed, position = sum(h.qty for h in group), group[0].position
+        if claimed > 0 and sum(h.outside for h in group) > 0 and position - claimed > 1e-9:
+            add_notice(
+                sym,
+                f"{sym} was also traded by hand: the bot manages {claimed:g} of the {position:g} shares "
+                f"open and will close only those. The other {position - claimed:g} have no stop from the "
+                "bot once it has closed its own. Check this position yourself.",
+                today,
+            )
 
     # Shares remain but the bot no longer claims them, because the symbol was
     # also traded by hand. Its bracket legs must not go on selling shares it
@@ -1437,12 +1488,39 @@ def maybe_flatten(
                 f"{FLAT_PREFIX}{suffix}-{fresh.flat_attempts + 1}",
             )
             closed.append(h.symbol)
+            if h.entry_date and h.entry_date < today:
+                add_notice(
+                    h.symbol,
+                    f"{h.symbol}: {fresh.qty:g} shares from {h.entry_date} were still open today (that day's "
+                    "close did not happen, for example the server was down). A closing order has been sent.",
+                    today,
+                )
         except Exception as e:
             logger.warning("Auto-trader flatten failed for %s: %s", h.symbol, e)
+            # The stop and target were cancelled above to free the shares: if
+            # the close does not go through, nothing protects the position.
+            # (No error text in the notice: it would differ every 30 seconds.)
+            add_notice(
+                h.symbol,
+                f"{h.symbol}: the closing order could not be sent. The bot tries again every 30 seconds "
+                "until the bell. If the position is still open after the close it has no stop from the "
+                "bot: check it yourself.",
+                today,
+            )
 
     if closed:
         logger.info("Auto-trader sent closing orders: %s", ", ".join(closed))
     return closed
+
+
+def _minutes_to_session_close(n: datetime) -> float | None:
+    """Minutes from `n` (New York time) to the session's close by the
+    exchange calendar; None when today is not a session."""
+    from src.data import sessions
+    close = sessions.close_of(n.date())
+    if close is None:
+        return None
+    return (close.hour * 60 + close.minute) - (n.hour * 60 + n.minute + n.second / 60.0)
 
 
 def _data_delay() -> dict:
