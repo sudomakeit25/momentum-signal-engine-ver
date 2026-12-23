@@ -59,7 +59,7 @@ class TestMobileTokenEndpoints:
     def test_register_valid_token(self, client, fake_redis):
         r = client.post(
             "/mobile/register-token",
-            params={"token": "ExponentPushToken[abc]", "platform": "ios"},
+            params={"token": "ExponentPushToken[abcabcabcabcabcabcabcd]", "platform": "ios"},
         )
         assert r.status_code == 200
         assert r.json()["status"] == "registered"
@@ -84,11 +84,11 @@ class TestMobileTokenEndpoints:
     def test_register_then_count_reflects(self, client, fake_redis):
         client.post(
             "/mobile/register-token",
-            params={"token": "ExponentPushToken[x]", "platform": "android"},
+            params={"token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]", "platform": "android"},
         )
         client.post(
             "/mobile/register-token",
-            params={"token": "ExponentPushToken[y]", "platform": "ios"},
+            params={"token": "ExponentPushToken[yyyyyyyyyyyyyyyyyyyyyy]", "platform": "ios"},
         )
         r = client.get("/mobile/token-count")
         assert r.json() == {"count": 2}
@@ -96,11 +96,11 @@ class TestMobileTokenEndpoints:
     def test_unregister_removes(self, client, fake_redis):
         client.post(
             "/mobile/register-token",
-            params={"token": "ExponentPushToken[z]"},
+            params={"token": "ExponentPushToken[zzzzzzzzzzzzzzzzzzzzzz]"},
         )
         r = client.post(
             "/mobile/unregister-token",
-            params={"token": "ExponentPushToken[z]"},
+            params={"token": "ExponentPushToken[zzzzzzzzzzzzzzzzzzzzzz]"},
         )
         assert r.json()["status"] == "removed"
         assert client.get("/mobile/token-count").json()["count"] == 0
@@ -108,7 +108,7 @@ class TestMobileTokenEndpoints:
     def test_unregister_unknown_token(self, client, fake_redis):
         r = client.post(
             "/mobile/unregister-token",
-            params={"token": "ExponentPushToken[never-seen]"},
+            params={"token": "ExponentPushToken[never-seen-0000000000]"},
         )
         assert r.json()["status"] == "not_found"
 

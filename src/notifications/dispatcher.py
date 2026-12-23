@@ -84,6 +84,41 @@ def _fingerprint_of_body(body: str) -> str:
 
 
 _EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+_EXPO_BATCH = 100       # Expo refuses a request with more messages, all of it
+
+
+def _post_expo(messages: list[dict]) -> bool:
+    """Send push messages through Expo, at most _EXPO_BATCH a request. True
+    when any request was accepted. A token Expo reports as no longer
+    registered (the app was removed) is deleted, so it stops being sent to."""
+    if not messages:
+        return False
+    accepted = False
+    for i in range(0, len(messages), _EXPO_BATCH):
+        batch = messages[i:i + _EXPO_BATCH]
+        resp = http_requests.post(
+            _EXPO_PUSH_URL,
+            json=batch,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            timeout=10,
+        )
+        if not 200 <= resp.status_code < 300:
+            logger.warning("Expo push failed: HTTP %d: %s", resp.status_code, str(getattr(resp, "text", ""))[:200])
+            continue
+        accepted = True
+        try:
+            tickets = (resp.json() or {}).get("data") or []
+        except Exception:
+            tickets = []
+        for message, ticket in zip(batch, tickets if isinstance(tickets, list) else []):
+            if isinstance(ticket, dict) and (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
+                try:
+                    from src.data.redis_store import remove_push_token
+                    remove_push_token(message.get("to", ""))
+                    logger.info("Push token no longer registered with Expo: removed")
+                except Exception as e:
+                    logger.debug("Dead push token not removed: %s", e)
+    return accepted
 
 
 # Suffix for alert headers, set by the caller for the duration of a dispatch
@@ -189,18 +224,10 @@ def send_expo_push_intraday(tokens: list[str], patterns: list) -> bool:
         for t in tokens
     ]
     try:
-        resp = http_requests.post(
-            _EXPO_PUSH_URL,
-            json=messages,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            timeout=10,
-        )
-        ok = 200 <= resp.status_code < 300
+        ok = _post_expo(messages)
         if ok:
             _record_sms_fingerprint(fp)
             logger.info("Intraday push sent to %d tokens (%d chars)", len(tokens), len(body))
-        else:
-            logger.warning("Intraday push failed: HTTP %d: %s", resp.status_code, resp.text[:200])
         return ok
     except Exception as e:
         logger.warning("Intraday push error: %s", e)
@@ -631,17 +658,9 @@ def dispatch_intraday_watches(watches: list) -> dict:
                     }
                     for t in tokens
                 ]
-                resp = http_requests.post(
-                    _EXPO_PUSH_URL,
-                    json=messages,
-                    headers={"Content-Type": "application/json", "Accept": "application/json"},
-                    timeout=10,
-                )
-                if 200 <= resp.status_code < 300:
+                if _post_expo(messages):
                     _record_sms_fingerprint(fp)
                     results["push"] = True
-                else:
-                    logger.warning("Watch push failed: HTTP %d", resp.status_code)
     except Exception as e:
         logger.debug("Watch push dispatch failed: %s", e)
 
@@ -695,18 +714,10 @@ def send_expo_push(tokens: list[str], signals: list) -> bool:
     ]
 
     try:
-        resp = http_requests.post(
-            _EXPO_PUSH_URL,
-            json=messages,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            timeout=10,
-        )
-        ok = 200 <= resp.status_code < 300
+        ok = _post_expo(messages)
         if ok:
             _record_sms_fingerprint(fp)
             logger.info("Expo push sent to %d tokens (%d chars)", len(tokens), len(body))
-        else:
-            logger.warning("Expo push failed: HTTP %d: %s", resp.status_code, resp.text[:200])
         return ok
     except Exception as e:
         logger.warning("Expo push error: %s", e)

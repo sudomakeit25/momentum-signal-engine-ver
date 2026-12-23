@@ -40,11 +40,11 @@ class TestTokenStore:
     def test_add_valid_token(self, monkeypatch):
         fake = _FakeRedis()
         monkeypatch.setattr(redis_store, "_get_redis", lambda: fake)
-        ok = redis_store.add_push_token("ExponentPushToken[abc123]", "ios")
+        ok = redis_store.add_push_token("ExponentPushToken[abc123abc123abc123abcd]", "ios")
         assert ok is True
         tokens = redis_store.get_push_tokens()
-        assert "ExponentPushToken[abc123]" in tokens
-        assert tokens["ExponentPushToken[abc123]"]["platform"] == "ios"
+        assert "ExponentPushToken[abc123abc123abc123abcd]" in tokens
+        assert tokens["ExponentPushToken[abc123abc123abc123abcd]"]["platform"] == "ios"
 
     def test_reject_invalid_token(self, monkeypatch):
         fake = _FakeRedis()
@@ -55,14 +55,14 @@ class TestTokenStore:
     def test_remove_token(self, monkeypatch):
         fake = _FakeRedis()
         monkeypatch.setattr(redis_store, "_get_redis", lambda: fake)
-        redis_store.add_push_token("ExponentPushToken[x]", "android")
-        assert redis_store.remove_push_token("ExponentPushToken[x]") is True
+        redis_store.add_push_token("ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]", "android")
+        assert redis_store.remove_push_token("ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]") is True
         assert redis_store.get_push_tokens() == {}
 
     def test_no_redis_returns_empty(self, monkeypatch):
         monkeypatch.setattr(redis_store, "_get_redis", lambda: None)
         assert redis_store.get_push_tokens() == {}
-        assert redis_store.add_push_token("ExponentPushToken[x]") is False
+        assert redis_store.add_push_token("ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]") is False
 
 
 class TestExpoPushSend:
@@ -70,7 +70,7 @@ class TestExpoPushSend:
         assert dispatcher.send_expo_push([], [_Signal("AAPL", "BUY", "brk", 200, 0.8)]) is False
 
     def test_empty_signals_returns_false(self):
-        assert dispatcher.send_expo_push(["ExponentPushToken[x]"], []) is False
+        assert dispatcher.send_expo_push(["ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"], []) is False
 
     def test_posts_to_expo_and_suppresses_duplicate(self, monkeypatch):
         fake = _FakeRedis()
@@ -92,15 +92,15 @@ class TestExpoPushSend:
         monkeypatch.setattr(dispatcher.http_requests, "post", _fake_post)
 
         sigs = [_Signal("AAPL", "BUY", "brk", 200.0, 0.8)]
-        ok1 = dispatcher.send_expo_push(["ExponentPushToken[x]"], sigs)
-        ok2 = dispatcher.send_expo_push(["ExponentPushToken[x]"], sigs)
+        ok1 = dispatcher.send_expo_push(["ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"], sigs)
+        ok2 = dispatcher.send_expo_push(["ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"], sigs)
         assert ok1 is True
         # Second call with same body is suppressed by the fingerprint window.
         assert ok2 is False
         assert len(calls) == 1
         # Body format sanity
         msg = calls[0]["json"][0]
-        assert msg["to"] == "ExponentPushToken[x]"
+        assert msg["to"] == "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
         assert "AAPL" in msg["body"]
 
     def test_propagates_http_failure(self, monkeypatch):
@@ -117,7 +117,199 @@ class TestExpoPushSend:
             lambda *a, **kw: _Resp(),
         )
         ok = dispatcher.send_expo_push(
-            ["ExponentPushToken[x]"],
+            ["ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"],
             [_Signal("AAPL", "BUY", "brk", 200.0, 0.8)],
         )
         assert ok is False
+
+
+# ---------------------------------------------------------------------------
+# Registration is open to anyone (the phone app has no secret to send), and
+# every alert is pushed to every stored token.
+
+def _token(n) -> str:
+    return f"ExponentPushToken[{n:022d}]"
+
+
+class _Redis:
+    def __init__(self):
+        self.store = {}
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def set(self, key, value, **kw):
+        self.store[key] = value
+
+
+import pytest
+
+
+@pytest.fixture
+def tokens(monkeypatch):
+    fake = _Redis()
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: fake)
+    return fake
+
+
+class TestTokenShape:
+    @pytest.mark.parametrize("token", ["ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]", _token(7), "ExponentPushToken[abc_DEF-123456]"])
+    def test_a_real_token_is_stored(self, tokens, token):
+        assert redis_store.push_token_ok(token) and redis_store.add_push_token(token, "ios") is True
+
+    @pytest.mark.parametrize("token", [
+        "ExponentPushToken", "ExponentPushToken[x]", "ExponentPushToken[]", "ExponentPushTokenAnything at all",
+        "ExponentPushToken[" + "x" * 81 + "]", "ExponentPushToken[has space inside it]", "ExponentPushToken[abc$%^&*()1234]",
+        "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx] trailing", " ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]",
+        "exponentpushtoken[xxxxxxxxxxxxxxxxxxxxxx]", "", None, 5, ["ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"],
+    ])
+    def test_anything_else_is_refused(self, tokens, token):
+        """Any text starting with "ExponentPushToken" used to be stored."""
+        assert redis_store.push_token_ok(token) is False
+        assert redis_store.add_push_token(token, "ios") is False and tokens.store == {}
+
+    def test_the_endpoint_refuses_it_too(self, tokens):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        api = TestClient(app)
+        r = api.post("/mobile/register-token", params={"token": "ExponentPushTokenAnything", "platform": "ios"})
+        assert r.json()["status"] == "error" and tokens.store == {}
+        r = api.post("/mobile/register-token", params={"token": _token(1), "platform": "ios"})
+        assert r.json() == {"status": "registered"}
+
+    def test_the_platform_text_is_cut(self, tokens):
+        redis_store.add_push_token(_token(1), "p" * 500)
+        assert len(redis_store.get_push_tokens()[_token(1)]["platform"]) == 20
+
+
+class TestTokenCap:
+    def test_only_the_newest_are_kept(self, tokens):
+        """Hundreds of made-up registrations used to be stored and sent to;
+        past 100 Expo refuses the whole request."""
+        for n in range(redis_store.MAX_PUSH_TOKENS + 25):
+            assert redis_store.add_push_token(_token(n), "ios") is True
+        kept = list(redis_store.get_push_tokens())
+        assert len(kept) == redis_store.MAX_PUSH_TOKENS == 10
+        assert kept == [_token(n) for n in range(25, 35)]
+
+    def test_opening_the_app_again_puts_a_phone_back_at_the_front(self, tokens):
+        owner = _token(999)
+        redis_store.add_push_token(owner, "ios")
+        for n in range(9):
+            redis_store.add_push_token(_token(n), "ios")
+        redis_store.add_push_token(owner, "ios")                         # the app opens again
+        for n in range(9, 18):
+            redis_store.add_push_token(_token(n), "ios")                 # nine more strangers
+        assert owner in redis_store.get_push_tokens()                    # still there: it was the newest of the ten
+        redis_store.add_push_token(_token(18), "ios")                    # a tenth pushes it out, until the app opens again
+        assert owner not in redis_store.get_push_tokens()
+
+    def test_registering_twice_is_one_token(self, tokens):
+        redis_store.add_push_token(_token(1), "ios")
+        redis_store.add_push_token(_token(1), "android")
+        assert list(redis_store.get_push_tokens()) == [_token(1)]
+        assert redis_store.get_push_tokens()[_token(1)]["platform"] == "android"
+
+
+class _Expo:
+    """Expo's push endpoint: refuses more than 100 messages, answers a ticket per message."""
+
+    def __init__(self, dead=()):
+        self.dead, self.requests = set(dead), []
+
+    def __call__(self, url, json=None, headers=None, timeout=None):
+        messages = list(json)                  # (a class body below defines its own `json`)
+        self.requests.append(messages)
+        dead = self.dead
+
+        class Resp:
+            status_code = 200 if len(messages) <= 100 else 400
+            text = "" if len(messages) <= 100 else "PUSH_TOO_MANY_NOTIFICATIONS"
+
+            def json(self):
+                return {"data": [{"status": "error", "details": {"error": "DeviceNotRegistered"}} if m["to"] in dead
+                                 else {"status": "ok", "id": "x"} for m in messages]}
+
+        return Resp()
+
+
+class TestSending:
+    def _messages(self, n):
+        return [{"to": _token(i), "title": "t", "body": "b"} for i in range(n)]
+
+    def test_at_most_a_hundred_a_request(self, monkeypatch):
+        expo = _Expo()
+        monkeypatch.setattr(dispatcher.http_requests, "post", expo)
+        assert dispatcher._post_expo(self._messages(250)) is True
+        assert [len(r) for r in expo.requests] == [100, 100, 50]
+        assert [m["to"] for r in expo.requests for m in r] == [_token(i) for i in range(250)]
+
+    def test_in_one_request_expo_would_have_refused_them_all(self, monkeypatch):
+        """The control: what the old single request got back."""
+        expo = _Expo()
+        assert expo("url", json=self._messages(122)).status_code == 400
+
+    def test_nothing_to_send(self, monkeypatch):
+        expo = _Expo()
+        monkeypatch.setattr(dispatcher.http_requests, "post", expo)
+        assert dispatcher._post_expo([]) is False and expo.requests == []
+
+    def test_a_refused_request_is_false_and_a_later_batch_still_goes(self, monkeypatch):
+        calls = []
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls.append(len(json))
+
+            class Resp:
+                status_code = 500 if len(calls) == 1 else 200
+                text = "down"
+
+                def json(self):
+                    return {"data": []}
+
+            return Resp()
+
+        monkeypatch.setattr(dispatcher.http_requests, "post", post)
+        assert dispatcher._post_expo(self._messages(150)) is True and calls == [100, 50]
+        calls.clear()
+        monkeypatch.setattr(dispatcher.http_requests, "post",
+                            lambda *a, **k: type("R", (), {"status_code": 500, "text": "down", "json": lambda s: {}})())
+        assert dispatcher._post_expo(self._messages(3)) is False
+
+    def test_a_token_expo_no_longer_knows_is_removed(self, tokens, monkeypatch):
+        for n in range(3):
+            redis_store.add_push_token(_token(n), "ios")
+        expo = _Expo(dead={_token(1)})
+        monkeypatch.setattr(dispatcher.http_requests, "post", expo)
+        assert dispatcher._post_expo(self._messages(3)) is True
+        assert list(redis_store.get_push_tokens()) == [_token(0), _token(2)]
+
+    @pytest.mark.parametrize("answer", [None, {}, {"data": None}, {"data": "oops"}, {"data": [None, 5, {"status": "error"}]}, []])
+    def test_an_odd_answer_from_expo_removes_nothing(self, tokens, monkeypatch, answer):
+        for n in range(3):
+            redis_store.add_push_token(_token(n), "ios")
+
+        def post(url, json=None, headers=None, timeout=None):
+            return type("R", (), {"status_code": 200, "text": "", "json": lambda s: answer})()
+
+        monkeypatch.setattr(dispatcher.http_requests, "post", post)
+        assert dispatcher._post_expo(self._messages(3)) is True
+        assert len(redis_store.get_push_tokens()) == 3
+
+    def test_an_answer_that_is_not_json_still_counts_as_sent(self, monkeypatch):
+        def post(url, json=None, headers=None, timeout=None):
+            def boom(self):
+                raise ValueError("not json")
+            return type("R", (), {"status_code": 200, "text": "ok", "json": boom})()
+
+        monkeypatch.setattr(dispatcher.http_requests, "post", post)
+        assert dispatcher._post_expo(self._messages(2)) is True
+
+    def test_all_three_alert_kinds_send_through_it(self):
+        import inspect
+        src = inspect.getsource(dispatcher)
+        assert src.count("_post_expo(messages)") == 3
+        assert src.count("_EXPO_PUSH_URL,") == 1                          # the one request, inside _post_expo

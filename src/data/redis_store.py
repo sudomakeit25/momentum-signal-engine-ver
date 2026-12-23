@@ -457,19 +457,37 @@ def get_push_tokens() -> dict[str, dict]:
         return {}
 
 
+# Registration is an open endpoint (the phone app has no secret to send), and
+# every alert is pushed to every stored token. Any text starting with
+# "ExponentPushToken" used to be stored, without limit: past 100 tokens Expo
+# refuses the whole request, so a few hundred made-up registrations silenced
+# the owner's phone. Only the shape of a real token is stored now, and only
+# the newest MAX_PUSH_TOKENS; a phone registers again each time the app
+# opens, which puts it back at the front.
+MAX_PUSH_TOKENS = 10
+_PUSH_TOKEN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_\-]{10,80}\]\Z")
+
+
+def push_token_ok(token) -> bool:
+    return isinstance(token, str) and bool(_PUSH_TOKEN.match(token))
+
+
 def add_push_token(token: str, platform: str = "unknown") -> bool:
     """Register (or refresh) an Expo push token."""
-    if not token or not token.startswith("ExponentPushToken"):
+    if not push_token_ok(token):
         return False
     redis = _get_redis()
     if not redis:
         return False
     try:
         tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {})
+        tokens.pop(token, None)                       # registering again makes it the newest
         tokens[token] = {
             "added_at": datetime.now().isoformat(),
-            "platform": platform,
+            "platform": str(platform or "unknown")[:20],
         }
+        while len(tokens) > MAX_PUSH_TOKENS:          # the oldest registrations make room
+            tokens.pop(next(iter(tokens)))
         redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
         return True
     except Exception as e:

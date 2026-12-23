@@ -281,8 +281,8 @@ def mobile_register_token(
     Tokens are stored in Redis; the dispatch loop reads them and sends
     alerts to every registered device.
     """
-    from src.data.redis_store import add_push_token
-    if not token.startswith("ExponentPushToken"):
+    from src.data.redis_store import add_push_token, push_token_ok
+    if not push_token_ok(token):
         return {"status": "error", "message": "Not a valid Expo push token"}
     ok = add_push_token(token, platform)
     return {"status": "registered" if ok else "error"}
