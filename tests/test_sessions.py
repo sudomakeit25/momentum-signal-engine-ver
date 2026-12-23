@@ -294,3 +294,75 @@ class TestScorecardOnAHalfDay:
         spy = sc.prepare_spy(five, self._daily(100.0))
         assert spy["bars"][HALF].index[-1].time() == dtime(12, 55)
         assert spy["bars"][FULL].index[-1].time() == dtime(15, 55)
+
+    def test_an_alert_after_the_half_day_close_has_no_move_to_the_close(self, calendar):
+        """At 13:30 the session is over: the day's close is behind the alert."""
+        from src.scanner import scorecard as sc
+        calendar(SPECIAL)
+        late = self._record(at(HALF, 13, 30))
+        out = sc.evaluate(late, bars(HALF), self._daily(100.5), today=date(2026, 12, 29))
+        assert "eod" not in out and "m15" not in out and "first_touch" not in out
+        assert out["d1"] == pytest.approx(2.0)                            # the next session's close still counts
+        # the control: half an hour before the close it does have one
+        early = self._record(at(HALF, 12, 30))
+        assert sc.evaluate(early, bars(HALF), self._daily(100.5), today=date(2026, 12, 28))["eod"] == pytest.approx(0.5)
+
+    def test_spy_windows_end_with_the_half_day(self, calendar):
+        from src.scanner import scorecard as sc
+        calendar(SPECIAL)
+        assert sc._spy_can("m15", at(HALF, 12, 40)) is True               # 12:55, the last bar
+        assert sc._spy_can("m15", at(HALF, 12, 41)) is False
+        assert sc._spy_can("h1", at(HALF, 11, 55)) is True
+        assert sc._spy_can("h1", at(HALF, 12, 20)) is False               # 13:20 is after the close
+        assert sc._spy_can("h1", at(FULL, 12, 20)) is True                # a full day: unchanged
+        assert sc._spy_can("eod", at(HALF, 12, 59)) is True
+
+    def test_a_half_day_record_stops_asking_for_bars_it_can_never_get(self, calendar, monkeypatch):
+        """Alerted at 12:20 on a half-day: no 1-hour result can come (13:20 is
+        after the close), so once the rest is in no 5-minute bars are fetched."""
+        from src.scanner import scorecard as sc
+        calendar(SPECIAL)
+        monkeypatch.setattr(sc, "_regrade_retry_at", {})
+        r = self._record(at(HALF, 12, 20), id="2026-12-24:AAA:v_reversal:up", final=False,
+                         outcome={"m15": 0.4, "first_touch": "neither"})
+        store = [r]
+        monkeypatch.setattr(sc, "_load", lambda: [dict(x, outcome=dict(x.get("outcome") or {})) for x in store])
+        monkeypatch.setattr(sc, "_save", lambda recs: store.__setitem__(slice(None), recs))
+        monkeypatch.setattr(sc, "_spy_data", lambda: None)
+        asked = []
+        monkeypatch.setattr(sc.client, "get_multi_bars",
+                            lambda symbols, timeframe=None, days=None, **kw: asked.append(str(timeframe)) or {})
+        monkeypatch.setattr(sc, "_last_refresh", 0.0)
+        sc.refresh_outcomes(now=at(date(2026, 12, 28), 10, 0))
+        assert asked and not any("Min" in tf for tf in asked)
+        # the control: the same alert on a full day still waits for its 1-hour result
+        full = self._record(at(FULL, 12, 20), id="2026-12-23:AAA:v_reversal:up", final=False,
+                            outcome={"m15": 0.4, "first_touch": "neither"})
+        store[:] = [full]
+        asked.clear()
+        monkeypatch.setattr(sc, "_last_refresh", 0.0)
+        sc.refresh_outcomes(now=at(date(2026, 12, 28), 10, 0))
+        assert any("Min" in tf for tf in asked)
+
+    def test_a_half_day_record_late_in_the_session_needs_no_first_touch_bars(self, calendar, monkeypatch):
+        """At 12:55 or later nothing of the session is left to walk."""
+        from src.scanner import scorecard as sc
+        calendar(SPECIAL)
+        monkeypatch.setattr(sc, "_regrade_retry_at", {})
+        r = self._record(at(HALF, 12, 56), id="2026-12-24:AAA:v_reversal:up", final=False, outcome={})
+        store = [r]
+        monkeypatch.setattr(sc, "_load", lambda: [dict(x, outcome=dict(x.get("outcome") or {})) for x in store])
+        monkeypatch.setattr(sc, "_save", lambda recs: store.__setitem__(slice(None), recs))
+        monkeypatch.setattr(sc, "_spy_data", lambda: None)
+        asked = []
+        monkeypatch.setattr(sc.client, "get_multi_bars",
+                            lambda symbols, timeframe=None, days=None, **kw: asked.append(str(timeframe)) or {})
+        monkeypatch.setattr(sc, "_last_refresh", 0.0)
+        sc.refresh_outcomes(now=at(date(2026, 12, 28), 10, 0))
+        assert asked and not any("Min" in tf for tf in asked)
+
+
+def test_display_numbers_never_carry_nan():
+    from src.trading import paper
+    assert paper._num("nan") == 0.0 and paper._num("inf") == 0.0 and paper._num(None) == 0.0
+    assert paper._num("abc") == 0.0 and paper._num("12.5") == 12.5 and paper._num(-3) == -3.0
