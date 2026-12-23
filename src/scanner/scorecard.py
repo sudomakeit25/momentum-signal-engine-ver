@@ -136,7 +136,7 @@ def _load(store: Store | None = None) -> list[dict]:
     """The records: the copy in memory while it is fresh, otherwise read
     again from Redis.
 
-    A read can fail (a timeout, an error, a value that is not a list). Until
+    A read can fail (a timeout, an error). Until
     the stored records have been read once, _save keeps what it is given in
     memory and does not write: after a restart, one failed first read used
     to be answered with an empty list, the new alert was added to it, and
@@ -154,9 +154,16 @@ def _load(store: Store | None = None) -> list[dict]:
         if redis is not None:
             try:
                 raw = redis.get(_KEY if store is None else store.key)
-                data = json.loads(raw) if isinstance(raw, str) else (raw or [])
-                if not isinstance(data, list):
-                    raise ValueError(f"the stored value is a {type(data).__name__}, not a list")
+                try:
+                    data = json.loads(raw) if isinstance(raw, str) else (raw or [])
+                    if not isinstance(data, list):
+                        raise ValueError(f"a {type(data).__name__}, not a list")
+                except ValueError as e:
+                    # It will not decode next time either. Treated as read and
+                    # empty, so the next write replaces it; waiting for it
+                    # would mean nothing is ever written again.
+                    logger.error("Scorecard: the stored records cannot be decoded (%s); starting again", str(e)[:120])
+                    data = []
                 if cached:
                     have = {r.get("id") for r in data if isinstance(r, dict)}
                     unsaved = [r for r in cached if r.get("id") not in have]

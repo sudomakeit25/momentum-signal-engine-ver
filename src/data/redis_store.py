@@ -288,6 +288,16 @@ def get_user_data(user_id: str, key: str) -> list | dict | None:
         return None
 
 
+def user_list_for_update(user_id: str, key: str) -> list:
+    """A user's stored list for code that will change it and write it back.
+    Raises ReadFailed when it cannot be read (get_user_data answers that
+    with None, which callers took for an empty list)."""
+    redis = _get_redis()
+    if not redis:
+        return []
+    return _read_for_update(redis, f"mse:user:{user_id}:{key}", [])
+
+
 def set_user_data(user_id: str, key: str, data) -> bool:
     """Set user-scoped data in Redis."""
     redis = _get_redis()
@@ -356,20 +366,31 @@ def _load_seen(key: str, date_key: str, what: str) -> tuple[set[str], str] | Non
     """(keys, stored date); (empty, "") when Redis is absent or holds none;
     None when the read FAILED. The loops must tell those apart: a failed
     read used to look like "nothing was sent today", and the loop then
-    saved that empty set over the stored one and sent everything again."""
+    saved that empty set over the stored one and sent everything again.
+
+    Only a request that failed is None. A stored value that cannot be
+    decoded will not decode next time either: it reads as an empty list (and
+    is logged), so the loop goes on and writes a good one over it. Waiting
+    for it would stop the loop for good."""
     redis = _get_redis()
     if not redis:
         return set(), ""
     try:
         raw = redis.get(key)
         date = redis.get(date_key) or ""
-        if not raw:
-            return set(), str(date)
-        keys = json.loads(raw) if isinstance(raw, str) else raw
-        return {str(k) for k in (keys or [])}, str(date)
     except Exception as e:
         logger.warning("Failed to load %s: %s", what, str(e)[:160])
         return None
+    if not raw:
+        return set(), str(date)
+    try:
+        keys = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(keys, (list, tuple, set)):
+            raise ValueError(f"a {type(keys).__name__}, not a list")
+        return {str(k) for k in keys}, str(date)
+    except Exception as e:
+        logger.error("Stored %s cannot be decoded (%s); starting it again", what, str(e)[:120])
+        return set(), str(date)
 
 
 def load_seen_signals() -> tuple[set[str], str] | None:

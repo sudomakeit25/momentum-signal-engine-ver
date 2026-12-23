@@ -126,9 +126,32 @@ class TestJournal:
         app = FastAPI()
         app.include_router(router)
         redis.data[redis_store._TRADES_KEY] = THREE
+        api = TestClient(app)
         redis.fail_next_gets = 1
-        assert TestClient(app).delete("/journal/trades/t1").json() == {"status": "error"}
+        assert api.delete("/journal/trades/t1").status_code == 503
         assert redis.data[redis_store._TRADES_KEY] == THREE
+
+    def test_a_change_that_was_not_stored_is_a_503_not_a_200(self, redis):
+        """These answered 200 with {"status": "error"}, and the web and phone
+        pages clear their form on any 200: the trade vanished without a word."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        api = TestClient(app)
+        redis.data[redis_store._TRADES_KEY] = THREE
+        new = {"symbol": "TSLA", "shares": "5", "entry_price": "400"}
+        redis.fail_next_gets = 1
+        assert api.post("/journal/trades", params=new).status_code == 503
+        redis.fail_set = True
+        assert api.post("/journal/trades", params=new).status_code == 503
+        assert api.post("/journal/trades/t1/close", params={"exit_price": "10"}).status_code == 503
+        assert api.delete("/journal/trades/t1").status_code == 503
+        assert redis.data[redis_store._TRADES_KEY] == THREE
+        redis.fail_set = False
+        assert api.post("/journal/trades", params=new).json() == {"status": "saved"}
+        assert api.delete("/journal/trades/t1").json() == {"status": "deleted"}
 
 
 # -------------------------------------------------------------------------- push tokens
@@ -298,10 +321,15 @@ class TestSentLists:
         monkeypatch.setattr(redis_store, "_get_redis", lambda: None)
         assert load() == (set(), "")
 
+    @pytest.mark.parametrize("stored", ["{not json", '{"a": 1}', "5", '"text"'])
     @pytest.mark.parametrize("load, key, date_key", LOADERS)
-    def test_an_unparseable_list_is_a_failed_read(self, redis, load, key, date_key):
-        redis.data[key] = "{not json"
-        assert load() is None
+    def test_a_stored_list_that_cannot_be_decoded_reads_as_empty_not_as_failed(self, redis, mse_logs, load, key, date_key, stored):
+        """It will not decode next time either. Read as failed, the loop
+        would wait for it for good; read as empty, the loop goes on and
+        writes a good list over it."""
+        redis.data[key], redis.data[date_key] = stored, "2026-12-23"
+        assert load() == (set(), "2026-12-23")
+        assert any("cannot be decoded" in r.getMessage() for r in mse_logs.records)
 
     def test_seen_record(self, redis):
         import src.main as main
@@ -313,28 +341,7 @@ class TestSentLists:
         assert main._seen_record(lambda: (_ for _ in ()).throw(RuntimeError("boom"))) == (False, set(), "")
         assert main._seen_record(lambda: (set(), "")) == (True, set(), "")
 
-    def test_the_intraday_loop_waits_for_a_readable_list_and_saves_nothing_meanwhile(self):
-        """With the list unreadable the cycle ends before any scan, send or save."""
-        import inspect
-        import src.main as main
-        src = inspect.getsource(main._intraday_scan_loop)
-        gate = src.index("if not seen_known:")
-        wait = src.index("continue", gate)
-        assert "_seen_record(load_intraday_seen)" in src[gate:wait]
-        assert wait < src.index("save_intraday_seen(") < src.index("scan_intraday_patterns, pattern_symbols")
-        assert src.index("if not _is_market_hours_et():") < gate
-
-    def test_the_daily_loop_records_nothing_while_its_list_is_unreadable(self):
-        import inspect
-        import src.main as main
-        src = inspect.getsource(main._refresh_loop)
-        save = src.index("_seen_signal_keys.update(current_keys)")
-        assert "if _seen_known:" in src[save - 120:save]
-        assert src.count("save_seen_signals(") == 3                      # rollover, first start, and that one
-        for call in ("_seen_signal_keys = set(current_keys)\n                _seen_date = today_str",
-                     "_seen_signal_keys = set(current_keys)\n                save_seen_signals(_seen_signal_keys, today_str)"):
-            at = src.index(call)
-            assert "elif" in src[src.rindex("\n            el", 0, at):at]   # both sit behind `if not _seen_known:`
+    # The loops' use of it is run for real in tests/test_daily_alerts.py.
 
 
 class _Sig:
@@ -376,12 +383,8 @@ class TestNewDailySignals:
         today = [_Sig("AMD"), _Sig("TSLA"), _Sig("NVDA", "SELL")]
         assert self._keys(main._new_daily_signals(today, yesterday)) == ["TSLA:BUY", "NVDA:SELL"]
 
-    def test_the_rollover_no_longer_sends_nothing(self):
-        import inspect
-        import src.main as main
-        src = inspect.getsource(main._refresh_loop)
-        assert "new_signals = []  # do not re-fire on rollover" not in src
-        assert "new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known, floor)" in src
+    # The first scan of a new day is run for real in tests/test_daily_alerts.py
+    # (TestTheFirstScanOfADay).
 
 
 # ------------------------------------------------------------------ notification settings
@@ -659,13 +662,17 @@ class TestScorecardStore:
         assert sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now) == 0
 
     @pytest.mark.parametrize("stored", ["{not json", '{"a": 1}', "5"])
-    def test_a_stored_value_that_is_not_a_list_is_not_written_over(self, sc, redis, stored):
+    def test_a_stored_value_that_cannot_be_decoded_is_started_again(self, sc, redis, mse_logs, stored):
+        """It will not decode next time either: waiting for it would mean
+        nothing is ever written again. (A failed request is another matter:
+        see the first test.)"""
         from datetime import datetime
         from zoneinfo import ZoneInfo
         redis.data[sc._KEY] = stored
         now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
         sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
-        assert redis.data[sc._KEY] == stored
+        assert [r["symbol"] for r in self._stored(redis, sc)] == ["NEW"]
+        assert any("cannot be decoded" in r.getMessage() for r in mse_logs.records)
 
     def test_nothing_stored_yet_is_a_good_read(self, sc, redis):
         from datetime import datetime
@@ -941,3 +948,48 @@ class TestPhoneWatchlistSave:
         redis.fail_get = True
         with pytest.raises(ReadFailed):
             redis_store.watchlist_for_update()
+
+
+class TestPerUserTrades:
+    """POST /user/trades wrote back a list read through a forgiving reader."""
+
+    @pytest.fixture
+    def api(self, redis, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        from src.auth import users
+        monkeypatch.setattr(users, "_get_redis", lambda: redis)
+        users.register("me@example.com", "secret1")
+        token = users.login("me@example.com", "secret1")["token"]
+        user_id = users.login("me@example.com", "secret1")["user_id"]
+        app = FastAPI()
+        app.include_router(router)
+        return TestClient(app), {"Authorization": f"Bearer {token}"}, f"mse:user:{user_id}:trades"
+
+    def test_a_trade_added_during_a_failed_read_keeps_the_others(self, api, redis):
+        """One failed read used to leave only the new trade."""
+        client, auth, key = api
+        new = {"symbol": "TSLA", "shares": "5", "entry_price": "400"}
+        for sym in ("NVDA", "AMD", "MU"):
+            assert client.post("/user/trades", params={**new, "symbol": sym}, headers=auth).json() == {"status": "saved"}
+        before = redis.data[key]
+        redis.fail_next_gets = 1
+        assert client.post("/user/trades", params=new, headers=auth).status_code == 503
+        assert redis.data[key] == before
+        assert client.post("/user/trades", params=new, headers=auth).json() == {"status": "saved"}
+        assert [t["symbol"] for t in json.loads(redis.data[key])] == ["NVDA", "AMD", "MU", "TSLA"]
+
+    def test_a_trade_that_was_not_stored_is_a_503(self, api, redis):
+        client, auth, key = api
+        redis.fail_set = True
+        r = client.post("/user/trades", params={"symbol": "TSLA", "shares": "5", "entry_price": "400"}, headers=auth)
+        assert r.status_code == 503 and key not in redis.data
+
+    def test_user_list_for_update(self, redis):
+        assert redis_store.user_list_for_update("u1", "trades") == []
+        redis.data["mse:user:u1:trades"] = json.dumps([{"id": 1}])
+        assert redis_store.user_list_for_update("u1", "trades") == [{"id": 1}]
+        redis.fail_get = True
+        with pytest.raises(ReadFailed):
+            redis_store.user_list_for_update("u1", "trades")

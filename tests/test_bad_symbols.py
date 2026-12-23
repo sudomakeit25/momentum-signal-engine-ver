@@ -428,14 +428,5 @@ class TestWatchlistRoutes:
         assert c.post("/watchlist/sync", params={"symbols": many}).json() == {"status": "synced", "count": 200}
 
 
-def test_a_failed_pattern_scan_does_not_end_the_cycle():
-    """In the intraday loop the pattern scan runs inside its own guard, so the
-    movers screen, spike watch and the rest still run when it fails."""
-    import src.main as main
-    src = inspect.getsource(main._intraday_scan_loop)
-    call = src.index('heavy.run("intraday patterns", scan_intraday_patterns, pattern_symbols)')
-    guard = src.rindex("try:", 0, call)
-    handler = src.index("except Exception", call)
-    assert src[guard:call].count("\n") == 1                                # the try is the line before the call
-    assert "patterns = []" in src[handler:handler + 200]
-    assert handler < src.index('heavy.run("intraday movers"')
+# A failed pattern scan no longer ends the cycle: run for real in
+# tests/test_daily_alerts.py (TestAFailedPatternScan).

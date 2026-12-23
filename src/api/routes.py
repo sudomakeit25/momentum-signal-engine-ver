@@ -1420,7 +1420,16 @@ def journal_add_trade(
         "r_multiple": None,
     }
     ok = save_trade(trade)
-    return {"status": "saved" if ok else "error"}
+    return _saved_or_503(ok, {"status": "saved"})
+
+
+def _saved_or_503(ok: bool, answer: dict) -> dict:
+    """The answer when the change was stored; HTTP 503 when it was not. These
+    endpoints used to answer 200 with {"status": "error"}, and the web and
+    phone pages clear their form on any 200: the entry vanished without a word."""
+    if not ok:
+        raise HTTPException(status_code=503, detail="Could not be saved just now. Nothing was changed; try again.")
+    return answer
 
 
 @router.post("/journal/trades/{trade_id}/close")
@@ -1461,14 +1470,14 @@ def journal_close_trade(
         "pnl": round(pnl, 2),
         "r_multiple": r_multiple,
     })
-    return {"status": "closed" if ok else "error", "pnl": round(pnl, 2)}
+    return _saved_or_503(ok, {"status": "closed", "pnl": round(pnl, 2)})
 
 
 @router.delete("/journal/trades/{trade_id}")
 def journal_delete_trade(trade_id: str):
     """Delete a trade from the journal."""
     ok = delete_trade(trade_id)
-    return {"status": "deleted" if ok else "error"}
+    return _saved_or_503(ok, {"status": "deleted"})
 
 
 @router.post("/journal/import-alpaca")
@@ -1758,7 +1767,11 @@ def user_add_trade(
     user: dict = Depends(get_current_user),
 ):
     """Add a trade for the authenticated user."""
-    trades = get_user_data(user["user_id"], "trades") or []
+    from src.data.redis_store import user_list_for_update
+    try:
+        trades = user_list_for_update(user["user_id"], "trades")     # written back whole below
+    except Exception:
+        raise HTTPException(status_code=503, detail="Your trades could not be read. Nothing was changed; try again.")
     trade = {
         "id": f"t_{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
         "symbol": symbol.upper(),
@@ -1779,7 +1792,7 @@ def user_add_trade(
     }
     trades.append(trade)
     ok = set_user_data(user["user_id"], "trades", trades)
-    return {"status": "saved" if ok else "error"}
+    return _saved_or_503(ok, {"status": "saved"})
 
 
 @router.get("/user/watchlist")

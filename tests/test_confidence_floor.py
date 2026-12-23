@@ -154,18 +154,15 @@ class TestMinConfidence:
 
 
 class TestTheLoopsUseIt:
-    def test_the_daily_loop(self):
-        src = inspect.getsource(main._refresh_loop)
-        floor = src.index("floor = _min_confidence()")
-        assert floor < src.index("current_keys = _daily_keys(all_signals, floor)")
-        assert "_new_daily_signals(all_signals, _seen_signal_keys, _seen_known, floor)" in src
-        # the floor is applied before the claim
+    def test_the_daily_step(self):
+        """Its behaviour is run for real in tests/test_daily_alerts.py
+        (TestWeakSignals); this pins the order of the two steps that matter."""
+        src = inspect.getsource(main._daily_alerts)
         split = src.index("to_send, too_weak = _above_floor(new_signals, floor)")
         assert split < src.index("to_send, held = alert_rules.claim(to_send)")
         # what the leaderboard gets is worked out before a new day replaces the record
-        track = src.index("to_track = [s for s in new_signals if WEAK_KEY + signal_key(s) not in _seen_signal_keys]")
-        assert track < src.index("_seen_signal_keys = set(current_keys)")
-        assert "track_signals(to_track)" in src
+        track = src.index("to_track = [s for s in new_signals if WEAK_KEY + signal_key(s) not in seen.keys]")
+        assert track < src.index("seen.keys = set(current_keys)")
 
     def test_the_movers_alerts(self):
         src = inspect.getsource(main._intraday_scan_loop)

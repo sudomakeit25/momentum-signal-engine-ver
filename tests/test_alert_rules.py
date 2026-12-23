@@ -222,10 +222,12 @@ class TestWiring:
         return inspect.getsource(getattr(main, name))
 
     def test_daily_signals_are_held_outside_market_hours_and_on_conflict(self):
-        src = self._src("_refresh_loop")
+        # the daily loop's record-and-send step (run for real in tests/test_daily_alerts.py)
+        src = self._src("_daily_alerts")
         assert src.index("alert_rules.market_open()") < src.index("dispatch_alerts(to_send)")
         assert src.index("alert_rules.claim(to_send)") < src.index("dispatch_alerts(to_send)")
         assert "track_signals(to_track)" in src                     # still recorded (once each: test_confidence_floor.py)
+        assert "_daily_alerts(all_signals, seen, today_str)" in self._src("_refresh_loop")
 
     def test_intraday_patterns_and_setups_pass_the_conflict_rule(self):
         src = self._src("_intraday_scan_loop")

@@ -201,6 +201,144 @@ def _new_daily_signals(all_signals: list, seen: set[str], known: bool = True, fl
     return out
 
 
+MAX_CATCH_UP_DAYS = 4       # a stored record older than this (a long weekend) is not caught up from
+
+
+class _SeenRecord:
+    """A scan loop's record of what it has sent, as stored in Redis: the keys
+    and the day they are for.
+
+    `known` is False while the stored record could not be read. The loop then
+    asks again each cycle (ensure) and meanwhile sends nothing and saves
+    nothing: saving would put an empty list over the stored one."""
+
+    def __init__(self, load):
+        self._load = load
+        self.known, self.keys, self.date = _seen_record(load)
+
+    def ensure(self) -> bool:
+        if not self.known:
+            self.known, self.keys, self.date = _seen_record(self._load)
+        return self.known
+
+
+def _record_recent(record_day: str, today: str) -> bool:
+    """Whether a stored record is recent enough to catch up from: its day is
+    at most MAX_CATCH_UP_DAYS before today."""
+    from datetime import date
+    try:
+        gap = (date.fromisoformat(today) - date.fromisoformat(record_day)).days
+    except (TypeError, ValueError):
+        return False
+    return 0 <= gap <= MAX_CATCH_UP_DAYS
+
+
+def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
+    """Record the daily scan's signals and send the new ones. Returns the
+    signals handed to the dispatcher.
+
+    New is judged against the stored record (_new_daily_signals). On the first
+    scan of a new day that is the last day's record, provided it is recent
+    (_record_recent): after a night with the server down, the morning's
+    signals are sent instead of being recorded as seen. A record from days ago
+    is not caught up from (everything live would go out at once); the day
+    then starts from the live keys, as on a first start. While the record
+    cannot be read nothing is sent and nothing is saved."""
+    from src.data.redis_store import save_seen_signals
+    from src.notifications import alert_rules
+    from src.notifications.dispatcher import dispatch_alerts
+
+    floor = _min_confidence()
+    current_keys = _daily_keys(all_signals, floor)
+    known = seen.ensure()
+    new_day = known and today != seen.date
+    judge = known and (not new_day or _record_recent(seen.date, today))
+    new_signals = _new_daily_signals(all_signals, seen.keys, judge, floor)
+    # For the leaderboard, once each: not again when a signal recorded while
+    # weak becomes strong enough to send. (Worked out here, before a new day
+    # replaces the record below.)
+    to_track = [s for s in new_signals if WEAK_KEY + signal_key(s) not in seen.keys]
+    if not known:
+        logger.warning(
+            "The record of sent signals is unreadable: %d live signals neither sent nor recorded this cycle",
+            len(current_keys),
+        )
+    elif new_day:
+        logger.info(
+            "Daily rollover: clearing %d seen keys (was %s -> %s), %d signals new since then",
+            len(seen.keys), seen.date or "none", today, len(new_signals),
+        )
+        seen.keys = set(current_keys)
+        seen.date = today
+        save_seen_signals(seen.keys, seen.date)
+    elif not seen.keys:
+        # Cold start with no persisted state: seed, don't re-fire.
+        logger.info(
+            "Cold-start seed: recording %d current keys without dispatching",
+            len(current_keys),
+        )
+        seen.keys = set(current_keys)
+        save_seen_signals(seen.keys, today)
+
+    # --- Track signals for leaderboard ---
+    if to_track:
+        try:
+            from src.scanner.leaderboard import track_signals, check_outcomes
+            tracked = track_signals(to_track)
+            if tracked:
+                logger.info("Leaderboard: tracked %d new signals", tracked)
+            # Check outcomes for older signals every cycle
+            check_outcomes(lookback_days=10)
+        except Exception as e:
+            logger.debug("Leaderboard tracking failed: %s", e)
+
+    # Alerts only while the market is open, and none that contradict an alert
+    # on the same stock from the last hour (src/notifications/alert_rules.py).
+    # Signals outside market hours are still tracked above and marked seen
+    # below; they are just not sent.
+    # Under the minimum confidence: tracked above, never sent, and out before
+    # the claim so they cannot hold back an opposite alert.
+    to_send, too_weak = _above_floor(new_signals, floor)
+    if too_weak:
+        logger.info("Under the minimum confidence (%.0f%%), not sent: %d signals", floor * 100, len(too_weak))
+    if to_send and not alert_rules.market_open():
+        logger.info(
+            "Market closed: %d new signals recorded, not sent "
+            "(alerts go out 09:30-16:00 New York time on trading days)",
+            len(to_send),
+        )
+        to_send = []
+    if to_send and _v_only():                 # "Only V alerts" (Notifications page)
+        logger.info("Only V alerts: %d daily-scan signals not sent", len(to_send))
+        to_send = []
+    if to_send:
+        to_send, held = alert_rules.claim(to_send)
+        if held:
+            logger.info("Held back %d signals that contradict an alert within the hour: %s",
+                        len(held), alert_rules.describe(held))
+    if to_send:
+        logger.info("Dispatching %d new signals...", len(to_send))
+        try:
+            dispatch_results = dispatch_alerts(to_send)
+            logger.info(
+                "Auto-dispatch result: telegram=%s, webhook=%s, sms=%s",
+                dispatch_results.get("telegram"),
+                dispatch_results["webhook"], dispatch_results["sms"],
+            )
+        except Exception as e:
+            logger.warning("Auto-dispatch failed: %s", e)
+    elif not new_signals:
+        logger.info("No new signals to dispatch")
+
+    # Record every currently-live key as seen and persist, so the next cycle's
+    # dedup sees them even after a restart mid-day. Not while the stored
+    # record is unreadable: it would be replaced.
+    if known:
+        seen.keys.update(current_keys)
+        save_seen_signals(seen.keys, today)
+    return to_send
+
+
 def _above_floor(signals: list, floor: float) -> tuple[list, list]:
     """(signals the dispatcher will send, signals under the minimum
     confidence). The dispatcher drops the weak ones anyway; taken out before
@@ -240,19 +378,17 @@ def _refresh_loop():
     from src.signals.patterns import detect_patterns
     from src.data.models import ScanResult
     from concurrent.futures import ThreadPoolExecutor
-    from src.notifications.dispatcher import dispatch_alerts
-    from src.notifications import alert_rules
 
-    from src.data.redis_store import load_seen_signals, save_seen_signals
+    from src.data.redis_store import load_seen_signals
 
     # Load persisted dedup state on boot so a Render restart doesn't mass-refire.
     # None means the read failed: it is asked again every cycle, and until it
     # answers no signal is sent or recorded. (A failed read used to count as
     # "nothing recorded": every live signal was then recorded as seen, unsent.)
-    _seen_known, _seen_signal_keys, _seen_date = _seen_record(load_seen_signals)
+    seen = _SeenRecord(load_seen_signals)
     logger.info(
         "Auto-dispatch boot: loaded %d seen keys (date=%s)%s",
-        len(_seen_signal_keys), _seen_date or "none", "" if _seen_known else " [record unreadable]",
+        len(seen.keys), seen.date or "none", "" if seen.known else " [record unreadable]",
     )
 
     # `signal_key` is defined at module scope so it's importable by tests.
@@ -295,98 +431,10 @@ def _refresh_loop():
 
             logger.info("Signal check: %d total signals from %d results", len(all_signals), len(results))
 
-            floor = _min_confidence()
-            current_keys = _daily_keys(all_signals, floor)
-
-            # What is new is judged against the stored record (_new_daily_signals).
-            # On a new day the record then starts again from the live keys.
+            # Record them and send the new ones (_daily_alerts).
             from datetime import datetime
             today_str = datetime.now().strftime("%Y-%m-%d")
-            if not _seen_known:
-                _seen_known, _seen_signal_keys, _seen_date = _seen_record(load_seen_signals)
-            new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known, floor)
-            # For the leaderboard, once each: not again when a signal recorded
-            # while weak becomes strong enough to send. (Worked out here, before
-            # a new day replaces the record below.)
-            to_track = [s for s in new_signals if WEAK_KEY + signal_key(s) not in _seen_signal_keys]
-            if not _seen_known:
-                logger.warning(
-                    "The record of sent signals is unreadable: %d live signals neither sent nor recorded this cycle",
-                    len(current_keys),
-                )
-            elif today_str != _seen_date:
-                logger.info(
-                    "Daily rollover: clearing %d seen keys (was %s -> %s), %d signals new since then",
-                    len(_seen_signal_keys), _seen_date or "none", today_str, len(new_signals),
-                )
-                _seen_signal_keys = set(current_keys)
-                _seen_date = today_str
-                save_seen_signals(_seen_signal_keys, _seen_date)
-            elif not _seen_signal_keys:
-                # Cold start with no persisted state: seed, don't re-fire.
-                logger.info(
-                    "Cold-start seed: recording %d current keys without dispatching",
-                    len(current_keys),
-                )
-                _seen_signal_keys = set(current_keys)
-                save_seen_signals(_seen_signal_keys, today_str)
-
-            # --- Track signals for leaderboard ---
-            if to_track:
-                try:
-                    from src.scanner.leaderboard import track_signals, check_outcomes
-                    tracked = track_signals(to_track)
-                    if tracked:
-                        logger.info("Leaderboard: tracked %d new signals", tracked)
-                    # Check outcomes for older signals every cycle
-                    check_outcomes(lookback_days=10)
-                except Exception as e:
-                    logger.debug("Leaderboard tracking failed: %s", e)
-
-            # Alerts only while the market is open, and none that contradict an
-            # alert on the same stock from the last hour (src/notifications/
-            # alert_rules.py). Signals outside market hours are still tracked
-            # above and marked seen below; they are just not sent.
-            # Under the minimum confidence: tracked above, never sent, and out
-            # before the claim so they cannot hold back an opposite alert.
-            to_send, too_weak = _above_floor(new_signals, floor)
-            if too_weak:
-                logger.info("Under the minimum confidence (%.0f%%), not sent: %d signals", floor * 100, len(too_weak))
-            if to_send and not alert_rules.market_open():
-                logger.info(
-                    "Market closed: %d new signals recorded, not sent "
-                    "(alerts go out 09:30-16:00 New York time on trading days)",
-                    len(to_send),
-                )
-                to_send = []
-            if to_send and _v_only():                 # "Only V alerts" (Notifications page)
-                logger.info("Only V alerts: %d daily-scan signals not sent", len(to_send))
-                to_send = []
-            if to_send:
-                to_send, held = alert_rules.claim(to_send)
-                if held:
-                    logger.info("Held back %d signals that contradict an alert within the hour: %s",
-                                len(held), alert_rules.describe(held))
-            if to_send:
-                logger.info("Dispatching %d new signals...", len(to_send))
-                try:
-                    dispatch_results = dispatch_alerts(to_send)
-                    logger.info(
-                        "Auto-dispatch result: telegram=%s, webhook=%s, sms=%s",
-                        dispatch_results.get("telegram"),
-                        dispatch_results["webhook"], dispatch_results["sms"],
-                    )
-                except Exception as e:
-                    logger.warning("Auto-dispatch failed: %s", e)
-            elif not new_signals:
-                logger.info("No new signals to dispatch")
-
-            # Record every currently-live key as seen and persist, so the next
-            # cycle's dedup sees them even after a restart mid-day. Not while
-            # the stored record is unreadable: it would be replaced.
-            if _seen_known:
-                _seen_signal_keys.update(current_keys)
-                save_seen_signals(_seen_signal_keys, today_str)
+            _daily_alerts(all_signals, seen, today_str)
 
             # (The previous 'watchlist alerts' block here double-dispatched
             # the same signals that had just gone out in the main block above.
@@ -702,11 +750,12 @@ def _intraday_scan_loop():
             # A failed pattern scan must not cost the cycle everything after
             # it (gap recoveries, the movers screen and the paper bot's
             # entries, spike watch, big-open alerts, overnight picks).
+            scan_ok = True
             try:
                 patterns = heavy.run("intraday patterns", scan_intraday_patterns, pattern_symbols)
             except Exception as e:
                 logger.warning("Intraday pattern scan failed: %s", str(e)[:200])
-                patterns = []
+                patterns, scan_ok = [], False
             # Gap-down recoveries (src/scanner/gap_recovery.py): the drop came
             # before the open, which the 90-minute window above cannot see.
             # A failure here must not cost the cycle its other patterns.
@@ -740,7 +789,9 @@ def _intraday_scan_loop():
             # Reversals card always has data, even if every pattern was
             # already seen and not re-dispatched.
             # whole-market Vs come every third cycle: left out here, or the card would flicker
-            save_intraday_latest([p.to_dict() for p in patterns if p.universe != "wide"])
+            # (after a failed scan the last batch stays: "no patterns" would be a guess)
+            if scan_ok:
+                save_intraday_latest([p.to_dict() for p in patterns if p.universe != "wide"])
             # The tape of every stock this cycle (src/scanner/chop.py), from the
             # same cached 5-minute bars: logged with each alert, and Choppy
             # stocks get no alert.
