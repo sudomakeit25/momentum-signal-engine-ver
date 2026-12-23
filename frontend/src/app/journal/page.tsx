@@ -42,7 +42,7 @@ function TradeRow({
   onClose,
 }: {
   trade: Trade;
-  onClose: (id: string) => void;
+  onClose: (id: string, exitPrice: number) => void;
 }) {
   const [exitPrice, setExitPrice] = useState("");
   const [showClose, setShowClose] = useState(false);
@@ -104,7 +104,9 @@ function TradeRow({
                 size="sm"
                 className="h-6 px-2 text-xs"
                 onClick={() => {
-                  if (exitPrice) onClose(trade.id);
+                  // the typed price: this used to close every trade at $0
+                  const price = Number(exitPrice);
+                  if (Number.isFinite(price) && price > 0) onClose(trade.id, price);
                   setShowClose(false);
                 }}
               >
@@ -293,8 +295,8 @@ export default function JournalPage() {
                 <TradeRow
                   key={trade.id}
                   trade={trade}
-                  onClose={(id) =>
-                    closeTrade.mutate({ tradeId: id, exitPrice: 0 })
+                  onClose={(id, exitPrice) =>
+                    closeTrade.mutate({ tradeId: id, exitPrice })
                   }
                 />
               ))}

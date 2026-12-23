@@ -1024,6 +1024,12 @@ app = FastAPI(
 
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 
+# Size limits on every request, and a validation answer that cannot itself
+# fail (src/api/limits.py). Added before CORS, so the CORS layer wraps it and
+# a refusal still carries the headers a browser needs.
+from src.api import limits as _limits
+_limits.install(app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,

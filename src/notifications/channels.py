@@ -241,6 +241,9 @@ def send_email_digest(to_email: str, subject: str, body: str) -> bool:
 
 # --- 48. Escalation Alerts ---
 
+ESCALATION_KEEP_SECONDS = 7 * 24 * 60 * 60
+
+
 def check_escalation(symbol: str, current_confidence: float) -> dict:
     """Check if a signal strengthened since last alert."""
     redis = _get_redis()
@@ -251,7 +254,8 @@ def check_escalation(symbol: str, current_confidence: float) -> dict:
         data = redis.get(key)
         prev = float(data) if data else 0
         escalate = current_confidence > prev + 0.1
-        redis.set(key, str(current_confidence))
+        # kept a week, not for good: one key per symbol ever asked about
+        redis.set(key, str(current_confidence), ex=ESCALATION_KEEP_SECONDS)
         return {"escalate": escalate, "previous": prev, "current": current_confidence}
     except Exception:
         return {"escalate": False}

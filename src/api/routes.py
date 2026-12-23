@@ -1,6 +1,7 @@
 """FastAPI routes for the Momentum Signal Engine."""
 
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -109,7 +110,7 @@ def alert_levels():
 @router.post("/alerts/levels")
 def add_alert_level(
     symbol: str = Query(..., min_length=1, max_length=12),
-    price: float = Query(..., gt=0),
+    price: float = Query(..., gt=0, allow_inf_nan=False),
     x_settings_key: str | None = Header(default=None),
 ):
     """Add a price level: Telegram and SMS the first time the stock trades
@@ -123,7 +124,7 @@ def add_alert_level(
 @router.delete("/alerts/levels")
 def delete_alert_level(
     symbol: str = Query(..., min_length=1, max_length=12),
-    price: float = Query(..., gt=0),
+    price: float = Query(..., gt=0, allow_inf_nan=False),
     x_settings_key: str | None = Header(default=None),
 ):
     """Remove a price level. Needs the settings key."""
@@ -168,8 +169,8 @@ def probability_map_record_route():
 def scanner_catalyst_watch(
     days_ahead: int = Query(default=5, ge=1, le=10),
     days_back: int = Query(default=5, ge=1, le=10),
-    min_days_to_cover: float = Query(default=3.0, ge=0),
-    min_market_cap: float = Query(default=300_000_000, ge=0),
+    min_days_to_cover: float = Query(default=3.0, ge=0, allow_inf_nan=False),
+    min_market_cap: float = Query(default=300_000_000, ge=0, allow_inf_nan=False),
 ):
     """Two lists: stocks with earnings in the next few sessions and heavy
     short interest (set up to move hard, direction unknown), and stocks that
@@ -201,7 +202,7 @@ def data_freshness():
 
 @router.get("/scanner/premarket-gaps")
 def scanner_premarket_gaps(
-    min_gap_pct: float = Query(default=2.0, ge=0.5, le=50),
+    min_gap_pct: float = Query(default=2.0, ge=0.5, le=50, allow_inf_nan=False),
 ):
     """Stocks gapping before the open on real volume, with the headline and
     whether the company just reported. After the open it stays as the day's
@@ -239,10 +240,10 @@ def scorecard_records(days: int = Query(default=30, ge=1, le=90)):
 @router.get("/intraday-screener", response_model=list[IntradayResult])
 def intraday_screener(
     top: int = Query(default=25, ge=1, le=100),
-    min_price: float = Query(default=20.0, ge=0),
+    min_price: float = Query(default=20.0, ge=0, allow_inf_nan=False),
     min_avg_volume: int = Query(default=2_000_000, ge=0),
-    min_change_pct: float = Query(default=2.0, ge=0),
-    min_rvol: float = Query(default=1.5, ge=0),
+    min_change_pct: float = Query(default=2.0, ge=0, allow_inf_nan=False),
+    min_rvol: float = Query(default=1.5, ge=0, allow_inf_nan=False),
 ):
     """Intraday movers screen: liquidity + volatility + a trigger.
 
@@ -271,8 +272,8 @@ def intraday_screener(
 
 @router.post("/mobile/register-token")
 def mobile_register_token(
-    token: str = Query(..., description="Expo push token (ExponentPushToken[...])"),
-    platform: str = Query(default="unknown", description="ios | android | web"),
+    token: str = Query(..., description="Expo push token (ExponentPushToken[...])", max_length=200),
+    platform: str = Query(default="unknown", description="ios | android | web", max_length=20),
 ):
     """Register or refresh an Expo push token for the mobile app.
 
@@ -289,7 +290,7 @@ def mobile_register_token(
 
 @router.post("/mobile/unregister-token")
 def mobile_unregister_token(
-    token: str = Query(..., description="Expo push token to remove"),
+    token: str = Query(..., description="Expo push token to remove", max_length=200),
 ):
     from src.data.redis_store import remove_push_token
     ok = remove_push_token(token)
@@ -334,8 +335,8 @@ def mobile_test_push():
 @router.get("/scan", response_model=list[ScanResult])
 def scan(
     top: int = Query(default=20, ge=1, le=100, description="Number of top results"),
-    min_price: float = Query(default=5.0, ge=0),
-    max_price: float = Query(default=10_000.0, ge=0),
+    min_price: float = Query(default=5.0, ge=0, allow_inf_nan=False),
+    max_price: float = Query(default=10_000.0, ge=0, allow_inf_nan=False),
     min_volume: int = Query(default=500_000, ge=0),
 ):
     """Run momentum scanner on the default universe."""
@@ -661,10 +662,10 @@ def market_breadth():
 
 @router.get("/backtest", response_model=BacktestResult)
 def backtest(
-    symbol: str = Query(default="SPY"),
+    symbol: str = Query(default="SPY", max_length=15),
     days: int = Query(default=365, ge=30, le=1000),
-    capital: float = Query(default=100_000, ge=1000),
-    risk_pct: float = Query(default=2.0, ge=0.1, le=10),
+    capital: float = Query(default=100_000, ge=1000, allow_inf_nan=False),
+    risk_pct: float = Query(default=2.0, ge=0.1, le=10, allow_inf_nan=False),
 ):
     """Run backtest on a symbol with momentum strategy."""
     df = client.get_bars(symbol.upper(), days=days)
@@ -673,11 +674,11 @@ def backtest(
 
 @router.get("/risk/position-size", response_model=PositionSize)
 def position_size(
-    account: float = Query(..., ge=0, description="Account size in dollars"),
-    risk: float = Query(default=2.0, ge=0.1, le=10, description="Risk % per trade"),
-    entry: float = Query(..., ge=0, description="Entry price"),
-    stop: float = Query(..., ge=0, description="Stop-loss price"),
-    target: float | None = Query(default=None, ge=0, description="Target price"),
+    account: float = Query(..., ge=0, description="Account size in dollars", allow_inf_nan=False),
+    risk: float = Query(default=2.0, ge=0.1, le=10, description="Risk % per trade", allow_inf_nan=False),
+    entry: float = Query(..., ge=0, description="Entry price", allow_inf_nan=False),
+    stop: float = Query(..., ge=0, description="Stop-loss price", allow_inf_nan=False),
+    target: float | None = Query(default=None, ge=0, description="Target price", allow_inf_nan=False),
 ):
     """Calculate position size."""
     return calculate_position_size(account, risk, entry, stop, target)
@@ -686,7 +687,7 @@ def position_size(
 
 @router.get("/correlation")
 def correlation_matrix(
-    symbols: str = Query(default="AAPL,MSFT,GOOGL,AMZN,NVDA,META,TSLA,AMD,JPM,XOM"),
+    symbols: str = Query(default="AAPL,MSFT,GOOGL,AMZN,NVDA,META,TSLA,AMD,JPM,XOM", max_length=2000),
     days: int = Query(default=90, ge=30, le=365),
 ):
     """Compute correlation matrix for a set of symbols."""
@@ -805,8 +806,8 @@ def portfolio():
 
 @router.post("/webhook/test")
 def test_webhook(
-    url: str = Query(...),
-    platform: str = Query(default="discord"),
+    url: str = Query(..., max_length=2000),
+    platform: str = Query(default="discord", max_length=20),
     x_settings_key: str | None = Header(default=None),
 ):
     """Test a webhook URL by sending a sample message. Needs the settings key:
@@ -852,8 +853,8 @@ def test_webhook(
 
 @router.post("/webhook/notify")
 def notify_signals(
-    url: str = Query(...),
-    platform: str = Query(default="discord"),
+    url: str = Query(..., max_length=2000),
+    platform: str = Query(default="discord", max_length=20),
     top: int = Query(default=5, ge=1, le=20),
     x_settings_key: str | None = Header(default=None),
 ):
@@ -906,9 +907,9 @@ def notify_signals(
 
 @router.post("/trade")
 def place_trade(
-    symbol: str = Query(...),
+    symbol: str = Query(..., max_length=15),
     qty: int = Query(..., ge=1),
-    side: str = Query(...),
+    side: str = Query(..., max_length=10),
 ):
     """Place a paper market order for whole shares via Alpaca. The same
     checks and answers as /trading/order: any side but buy or sell is
@@ -966,6 +967,19 @@ def _require_settings_key(key: str | None) -> None:
         raise HTTPException(status_code=403, detail=why)
 
 
+_TICKER_SHAPE = re.compile(r"[A-Z]{1,6}(\.[A-Z]{1,3})?\Z")
+
+
+def _ticker_or_400(symbol: str) -> str:
+    """The symbol in upper case if it is shaped like a US ticker (AAPL,
+    BRK.B), else HTTP 400. For endpoints where any text was costly: it went
+    into a paid model's prompt, or became a stored key."""
+    sym = str(symbol or "").strip().upper()
+    if not _TICKER_SHAPE.match(sym):
+        raise HTTPException(status_code=400, detail="Not a ticker symbol.")
+    return sym
+
+
 def _mask_phone(value: str) -> str:
     digits = "".join(c for c in (value or "") if c.isdigit())
     return f"{_MASK_DOT * 7}{digits[-2:]}" if digits else ""
@@ -999,14 +1013,14 @@ def get_notification_config(x_settings_key: str | None = Header(default=None)):
 
 @router.post("/notifications/config")
 def set_notification_config(
-    webhook_url: str = Query(default=""),
-    webhook_platform: str = Query(default="discord"),
-    sms_to: str = Query(default=""),
-    sms_method: str = Query(default="email_gateway"),
-    sms_carrier: str = Query(default=""),
+    webhook_url: str = Query(default="", max_length=2000),
+    webhook_platform: str = Query(default="discord", max_length=20),
+    sms_to: str = Query(default="", max_length=32),
+    sms_method: str = Query(default="email_gateway", max_length=40),
+    sms_carrier: str = Query(default="", max_length=40),
     sms_consent: bool = Query(default=False),
     auto_alerts_enabled: bool = Query(default=False),
-    min_confidence: float = Query(default=0.6, ge=0, le=1),
+    min_confidence: float = Query(default=0.6, ge=0, le=1, allow_inf_nan=False),
     v_only: bool | None = Query(default=None, description="Send only V-reversal intraday alerts; left out keeps the saved value"),
     x_settings_key: str | None = Header(default=None),
 ):
@@ -1049,7 +1063,7 @@ def set_notification_config(
 
 @router.post("/notifications/test-sms")
 def test_sms(
-    to: str = Query(..., description="Recipient phone number, e.g. +15559876543 or 5559876543"),
+    to: str = Query(..., description="Recipient phone number, e.g. +15559876543 or 5559876543", max_length=32),
     x_settings_key: str | None = Header(default=None),
 ):
     """Send a test SMS via the configured method (Twilio or email gateway).
@@ -1157,7 +1171,7 @@ def earnings_upcoming(
 @router.get("/earnings/whisper", response_model=list[EarningsConviction])
 def earnings_whisper(
     days_ahead: int = Query(default=14, ge=1, le=30),
-    min_conviction: float = Query(default=0, ge=0, le=100),
+    min_conviction: float = Query(default=0, ge=0, le=100, allow_inf_nan=False),
 ):
     """Get earnings conviction scores for upcoming earnings."""
     cache_key = f"earnings_whisper_{days_ahead}_{min_conviction}"
@@ -1353,14 +1367,14 @@ def journal_trades():
 
 @router.post("/journal/trades")
 def journal_add_trade(
-    symbol: str = Query(...),
-    side: str = Query(default="buy"),
-    shares: float = Query(...),
-    entry_price: float = Query(...),
-    stop_loss: float = Query(default=0),
-    target: float = Query(default=0),
-    setup_type: str = Query(default=""),
-    notes: str = Query(default=""),
+    symbol: str = Query(..., max_length=15),
+    side: str = Query(default="buy", max_length=10),
+    shares: float = Query(..., gt=0, le=1e9, allow_inf_nan=False),
+    entry_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    stop_loss: float = Query(default=0, ge=0, le=1e7, allow_inf_nan=False),
+    target: float = Query(default=0, ge=0, le=1e7, allow_inf_nan=False),
+    setup_type: str = Query(default="", max_length=60),
+    notes: str = Query(default="", max_length=2000),
 ):
     """Add a trade manually."""
     trade = {
@@ -1386,9 +1400,11 @@ def journal_add_trade(
 @router.post("/journal/trades/{trade_id}/close")
 def journal_close_trade(
     trade_id: str,
-    exit_price: float = Query(...),
+    exit_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
 ):
-    """Close an open trade with an exit price."""
+    """Close an open trade with an exit price. The price must be above
+    zero: the web Journal used to send 0 for every close, which recorded
+    the whole position as lost."""
     trades = get_trades()
     trade = next((t for t in trades if t.get("id") == trade_id), None)
     if not trade:
@@ -1561,22 +1577,31 @@ def watchlist_sync(symbols: str = Query(..., max_length=4000, description="Comma
 
 # --- Auth Endpoints ---
 
-from pydantic import BaseModel as PydanticBaseModel
+from pydantic import BaseModel as _PydanticBase, ConfigDict, Field
 from src.auth.users import register as auth_register, login as auth_login
 from src.auth.deps import get_current_user, optional_user
 from src.data.redis_store import get_user_data, set_user_data
 from fastapi import Depends
 
 
+class PydanticBaseModel(_PydanticBase):
+    """Request bodies. No NaN or infinity in a number field: they were stored
+    as sent, and the JSON encoder refuses them, so one such value made every
+    page that read the list back fail. Text fields carry length limits: two
+    of them reached patterns whose running time grows with the square of
+    the input, which froze the whole server (one worker) for minutes."""
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
 class AuthRequest(PydanticBaseModel):
-    email: str
-    password: str
-    name: str = ""
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+    name: str = Field(default="", max_length=100)
 
 
 class PasswordChangeRequest(PydanticBaseModel):
-    current_password: str
-    new_password: str
+    current_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
 
 
 @router.post("/auth/register")
@@ -1618,17 +1643,20 @@ def change_password(
 ):
     """Change password for the authenticated user."""
     import bcrypt
-    from src.auth.users import _load_users, _save_users
+    from src.auth.users import MAX_PASSWORD_BYTES, _load_users, _save_users, password_fits
 
     if len(req.new_password) < 6:
         return {"status": "error", "message": "New password must be at least 6 characters"}
+    if not password_fits(req.new_password):
+        return {"status": "error", "message": f"New password must be at most {MAX_PASSWORD_BYTES} bytes"}
 
     users = _load_users()
     full_user = users.get(user["email"])
     if not full_user:
         return {"status": "error", "message": "User not found"}
 
-    if not bcrypt.checkpw(req.current_password.encode(), full_user["password_hash"].encode()):
+    if (not password_fits(req.current_password)
+            or not bcrypt.checkpw(req.current_password.encode(), full_user["password_hash"].encode())):
         return {"status": "error", "message": "Current password is incorrect"}
 
     new_hash = bcrypt.hashpw(req.new_password.encode(), bcrypt.gensalt()).decode()
@@ -1640,7 +1668,7 @@ def change_password(
 
 
 class NameUpdateRequest(PydanticBaseModel):
-    name: str
+    name: str = Field(max_length=100)
 
 
 @router.post("/auth/update-name")
@@ -1674,14 +1702,14 @@ def user_trades(user: dict = Depends(get_current_user)):
 
 @router.post("/user/trades")
 def user_add_trade(
-    symbol: str = Query(...),
-    side: str = Query(default="buy"),
-    shares: float = Query(...),
-    entry_price: float = Query(...),
-    stop_loss: float = Query(default=0),
-    target: float = Query(default=0),
-    setup_type: str = Query(default=""),
-    notes: str = Query(default=""),
+    symbol: str = Query(..., max_length=15),
+    side: str = Query(default="buy", max_length=10),
+    shares: float = Query(..., gt=0, le=1e9, allow_inf_nan=False),
+    entry_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    stop_loss: float = Query(default=0, ge=0, le=1e7, allow_inf_nan=False),
+    target: float = Query(default=0, ge=0, le=1e7, allow_inf_nan=False),
+    setup_type: str = Query(default="", max_length=60),
+    notes: str = Query(default="", max_length=2000),
     user: dict = Depends(get_current_user),
 ):
     """Add a trade for the authenticated user."""
@@ -1718,7 +1746,7 @@ def user_watchlist(user: dict = Depends(get_current_user)):
 
 @router.post("/user/watchlist")
 def user_save_watchlist(
-    symbols: str = Query(..., description="Comma-separated symbols"),
+    symbols: str = Query(..., description="Comma-separated symbols", max_length=2000),
     user: dict = Depends(get_current_user),
 ):
     """Save watchlist for the authenticated user."""
@@ -1736,12 +1764,12 @@ def user_config(user: dict = Depends(get_current_user)):
 
 @router.post("/user/config")
 def user_save_config(
-    sms_to: str = Query(default=""),
-    sms_method: str = Query(default="email_gateway"),
-    sms_carrier: str = Query(default=""),
+    sms_to: str = Query(default="", max_length=32),
+    sms_method: str = Query(default="email_gateway", max_length=40),
+    sms_carrier: str = Query(default="", max_length=40),
     sms_consent: bool = Query(default=False),
     auto_alerts_enabled: bool = Query(default=False),
-    min_confidence: float = Query(default=0.6),
+    min_confidence: float = Query(default=0.6, ge=0, le=1, allow_inf_nan=False),
     user: dict = Depends(get_current_user),
 ):
     """Save notification config for the authenticated user."""
@@ -1927,13 +1955,13 @@ def _order_result(result: dict) -> dict:
 
 
 class OrderRequest(PydanticBaseModel):
-    symbol: str
+    symbol: str = Field(max_length=15)
     qty: float
-    side: str
-    order_type: str = "market"
+    side: str = Field(max_length=10)
+    order_type: str = Field(default="market", max_length=20)
     limit_price: float | None = None
     stop_price: float | None = None
-    time_in_force: str = "day"
+    time_in_force: str = Field(default="day", max_length=10)
 
 
 @router.post("/trading/order")
@@ -2027,15 +2055,15 @@ def screener_filters():
 
 @router.get("/screener/scan")
 def screener_scan(
-    min_price: float = Query(default=5),
-    max_price: float = Query(default=10_000),
+    min_price: float = Query(default=5, allow_inf_nan=False),
+    max_price: float = Query(default=10_000, allow_inf_nan=False),
     min_volume: int = Query(default=500_000),
-    min_score: float = Query(default=0),
-    min_rs: float = Query(default=0),
-    setup_types: str = Query(default=""),
+    min_score: float = Query(default=0, allow_inf_nan=False),
+    min_rs: float = Query(default=0, allow_inf_nan=False),
+    setup_types: str = Query(default="", max_length=300),
     require_ema: bool = Query(default=False),
-    min_change: float = Query(default=-999),
-    max_change: float = Query(default=999),
+    min_change: float = Query(default=-999, allow_inf_nan=False),
+    max_change: float = Query(default=999, allow_inf_nan=False),
     top_n: int = Query(default=50, ge=1, le=200),
 ):
     """Run a custom scan with user-defined criteria."""
@@ -2090,13 +2118,13 @@ from src.social.community import (
 
 @router.post("/share/signal")
 def share_signal_endpoint(
-    symbol: str = Query(...),
-    action: str = Query(...),
-    entry: float = Query(...),
-    target: float = Query(...),
-    stop_loss: float = Query(...),
-    setup_type: str = Query(default=""),
-    confidence: float = Query(default=0.5),
+    symbol: str = Query(..., max_length=15),
+    action: str = Query(..., max_length=20),
+    entry: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    target: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    stop_loss: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    setup_type: str = Query(default="", max_length=60),
+    confidence: float = Query(default=0.5, ge=0, le=1, allow_inf_nan=False),
     user: dict | None = Depends(optional_user),
 ):
     """Share a signal and get a shareable link."""
@@ -2130,8 +2158,8 @@ def recent_shares(limit: int = Query(default=20, ge=1, le=100)):
 
 
 class PostRequest(PydanticBaseModel):
-    content: str
-    symbol: str = ""
+    content: str = Field(max_length=5000)
+    symbol: str = Field(default="", max_length=15)
     trade_data: dict | None = None
 
 
@@ -2150,14 +2178,14 @@ def community_post(req: PostRequest, user: dict = Depends(get_current_user)):
 @router.get("/community/feed")
 def community_feed(
     limit: int = Query(default=50, ge=1, le=200),
-    symbol: str = Query(default=""),
+    symbol: str = Query(default="", max_length=15),
 ):
     """Get community feed posts."""
     return get_feed(limit=limit, symbol=symbol)
 
 
 class CommentRequest(PydanticBaseModel):
-    content: str
+    content: str = Field(max_length=2000)
 
 
 @router.post("/community/post/{post_id}/comment")
@@ -2195,7 +2223,7 @@ def options_strategy_list():
 @router.get("/options/strategy/{strategy_key}")
 def options_strategy_build(
     strategy_key: str,
-    stock_price: float = Query(..., description="Current stock price"),
+    stock_price: float = Query(..., gt=0, le=1e7, description="Current stock price", allow_inf_nan=False),
 ):
     """Build an options strategy with P&L calculations."""
     return build_strategy(strategy_key, stock_price)
@@ -2218,7 +2246,7 @@ def vix_status():
 
 
 @router.get("/signals/gaps")
-def gap_scanner(min_gap: float = Query(default=2.0)):
+def gap_scanner(min_gap: float = Query(default=2.0, allow_inf_nan=False)):
     """Scan for premarket/afterhours gaps."""
     return scan_gaps(min_gap_pct=min_gap)
 
@@ -2226,14 +2254,14 @@ def gap_scanner(min_gap: float = Query(default=2.0)):
 @router.get("/signals/extended-hours")
 def extended_hours_movers(
     session: str = Query(default="auto", pattern="^(auto|premarket|afterhours)$"),
-    min_move: float = Query(default=1.0),
+    min_move: float = Query(default=1.0, allow_inf_nan=False),
 ):
     """Live premarket / after-hours movers vs prior regular session close."""
     return scan_extended_hours_movers(session=session, min_move_pct=min_move)
 
 
 @router.get("/signals/unusual-volume")
-def unusual_volume(min_ratio: float = Query(default=3.0)):
+def unusual_volume(min_ratio: float = Query(default=3.0, allow_inf_nan=False)):
     """Flag stocks with unusually high volume."""
     return scan_unusual_volume(min_ratio=min_ratio)
 
@@ -2424,9 +2452,9 @@ def eod_report():
 
 @router.post("/notifications/test-telegram")
 def test_telegram(
-    bot_token: str = Query(...),
-    chat_id: str = Query(...),
-    message: str = Query(default="Test from MSE"),
+    bot_token: str = Query(..., max_length=200),
+    chat_id: str = Query(..., max_length=64),
+    message: str = Query(default="Test from MSE", max_length=1000),
     x_settings_key: str | None = Header(default=None),
 ):
     """Test any Telegram bot (legacy; the Notifications page uses
@@ -2476,8 +2504,8 @@ def telegram_test():
 
 @router.post("/notifications/test-discord")
 def test_discord(
-    webhook_url: str = Query(...),
-    message: str = Query(default="Test from MSE"),
+    webhook_url: str = Query(..., max_length=2000),
+    message: str = Query(default="Test from MSE", max_length=1000),
     x_settings_key: str | None = Header(default=None),
 ):
     """Test Discord webhook. Needs the settings key."""
@@ -2574,9 +2602,9 @@ def dca_list():
 
 @router.post("/trading/dca")
 def dca_add(
-    symbol: str = Query(...),
-    amount: float = Query(...),
-    frequency: str = Query(default="weekly"),
+    symbol: str = Query(..., max_length=15),
+    amount: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    frequency: str = Query(default="weekly", max_length=20),
 ):
     """Add a DCA schedule."""
     return add_dca_schedule(symbol, amount, frequency)
@@ -2597,9 +2625,9 @@ def trailing_stops_list():
 
 @router.post("/trading/trailing-stop")
 def trailing_stop_add(
-    symbol: str = Query(...),
-    trail_pct: float = Query(...),
-    entry_price: float = Query(...),
+    symbol: str = Query(..., max_length=15),
+    trail_pct: float = Query(..., gt=0, le=90, allow_inf_nan=False),
+    entry_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
 ):
     """Add a trailing stop."""
     return add_trailing_stop(symbol, trail_pct, entry_price)
@@ -2613,11 +2641,11 @@ def trailing_stops_check():
 
 @router.post("/trading/bracket-order")
 def bracket_order(
-    symbol: str = Query(...),
-    qty: float = Query(...),
-    entry: float = Query(...),
-    stop_loss: float = Query(...),
-    take_profit: float = Query(...),
+    symbol: str = Query(..., max_length=15),
+    qty: float = Query(..., gt=0, le=1e9, allow_inf_nan=False),
+    entry: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    stop_loss: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    take_profit: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
 ):
     """Submit a bracket order (entry + stop + target)."""
     return _order_result(build_bracket_order(symbol, qty, entry, stop_loss, take_profit))
@@ -2632,7 +2660,7 @@ from src.scanner.comparison import (
 
 
 @router.get("/compare")
-def stock_compare(symbols: str = Query(..., description="Comma-separated symbols")):
+def stock_compare(symbols: str = Query(..., description="Comma-separated symbols", max_length=2000)):
     """Compare stocks side by side."""
     sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
     return compare_stocks(sym_list)
@@ -2665,10 +2693,10 @@ def usage_analytics():
 # --- TradingView Webhook Receiver (#95) ---
 
 class WebhookPayload(PydanticBaseModel):
-    symbol: str = ""
-    action: str = ""
-    price: float = 0
-    message: str = ""
+    symbol: str = Field(default="", max_length=15)
+    action: str = Field(default="", max_length=20)
+    price: float = Field(default=0, ge=0, le=1e7)
+    message: str = Field(default="", max_length=500)
 
 
 @router.post("/webhook/tradingview")
@@ -2752,7 +2780,7 @@ def anomalies():
 
 
 @router.get("/portfolio/optimize")
-def portfolio_optimize(symbols: str = Query(..., description="Comma-separated symbols")):
+def portfolio_optimize(symbols: str = Query(..., description="Comma-separated symbols", max_length=2000)):
     """Optimize portfolio weights (mean-variance)."""
     sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
     return optimize_portfolio(sym_list)
@@ -2764,7 +2792,7 @@ from src.scanner.nl_screener import parse_query
 
 
 @router.get("/screener/nl")
-def natural_language_screen(q: str = Query(..., description="Natural language query")):
+def natural_language_screen(q: str = Query(..., description="Natural language query", max_length=300)):
     """Parse natural language into scan filters and run the scan."""
     parsed = parse_query(q)
     filters = parsed["parsed_filters"]
@@ -2797,10 +2825,10 @@ import json as json_module
 
 
 class FeedbackRequest(PydanticBaseModel):
-    type: str = "general"
-    message: str = ""
-    page: str = ""
-    rating: int = 0
+    type: str = Field(default="general", max_length=40)
+    message: str = Field(default="", max_length=5000)
+    page: str = Field(default="", max_length=300)
+    rating: int = Field(default=0, ge=0, le=10)
 
 
 @router.post("/feedback")
@@ -2895,7 +2923,7 @@ def weekly_digest():
 
 
 @router.post("/notifications/send-digest")
-def send_digest(to_email: str = Query(...), x_settings_key: str | None = Header(default=None)):
+def send_digest(to_email: str = Query(..., max_length=254), x_settings_key: str | None = Header(default=None)):
     """Send weekly digest to an email address. Needs the settings key: it
     sends from the owner's email account."""
     _require_settings_key(x_settings_key)
@@ -2911,9 +2939,11 @@ def send_digest(to_email: str = Query(...), x_settings_key: str | None = Header(
 
 
 @router.get("/signals/escalation/{symbol}")
-def signal_escalation(symbol: str, confidence: float = Query(...)):
-    """Check if a signal has escalated (strengthened)."""
-    return check_escalation(symbol.upper(), confidence)
+def signal_escalation(symbol: str, confidence: float = Query(..., ge=0, le=1, allow_inf_nan=False)):
+    """Check if a signal has escalated (strengthened). This GET stores the
+    confidence it is given, so the symbol must be ticker-shaped: any text
+    used to get a stored key of its own, kept for good."""
+    return check_escalation(_ticker_or_400(symbol), confidence)
 
 
 # --- Social Sentiment (#60) ---
@@ -2936,7 +2966,7 @@ def referral_stats(user: dict = Depends(get_current_user)):
 
 
 @router.post("/referral/apply")
-def apply_referral(code: str = Query(...)):
+def apply_referral(code: str = Query(..., max_length=64)):
     """Apply a referral code during registration."""
     return {"applied": record_referral(code, ""), "code": code}
 
@@ -2945,13 +2975,16 @@ def apply_referral(code: str = Query(...)):
 
 from src.scanner.analyzer import analyze_symbol
 from src.scanner.multi_year_trends import analyze_long_term
-from src.scanner.preset_screener import list_strategies, run_preset
+# Under its own name: imported as list_strategies it replaced the options
+# builder's function of that name above, and /options/strategies listed the
+# screener presets.
+from src.scanner.preset_screener import list_strategies as list_preset_strategies, run_preset
 
 
 @router.get("/screener/presets")
 def screener_presets():
     """List available preset screener strategies."""
-    return list_strategies()
+    return list_preset_strategies()
 
 
 @router.get("/scanner/intraday-patterns")
@@ -3037,7 +3070,7 @@ def btc_open_route():
 
 @router.get("/whole-market")
 def whole_market_route(
-    sort: str = Query(default="typical"),
+    sort: str = Query(default="typical", max_length=40),
     limit: int = Query(default=100, ge=1, le=500),
 ):
     """The weekly whole-market overnight scan: every liquid US stock whose
@@ -3053,7 +3086,7 @@ def whole_market_route(
 @router.get("/overnight-screen")
 def overnight_screen_route(
     sessions: int = Query(default=20),
-    sort: str = Query(default="opened_higher"),
+    sort: str = Query(default="opened_higher", max_length=40),
     limit: int = Query(default=50, ge=1, le=200),
 ):
     """Which stocks keep opening above the prior close: over the last 10, 20,
@@ -3127,7 +3160,7 @@ from src.scanner.portfolio_parser import parse_portfolio_text
 
 
 class PortfolioParseRequest(PydanticBaseModel):
-    text: str
+    text: str = Field(max_length=50_000)
 
 
 @router.post("/portfolio/parse")
@@ -3141,7 +3174,7 @@ from src.scanner.portfolio_metrics import analyze_portfolio
 
 
 class PortfolioAnalyzeRequest(PydanticBaseModel):
-    holdings: list[dict]
+    holdings: list[dict] = Field(max_length=200)        # each holding costs data requests
 
 
 @router.post("/portfolio/analyze")
@@ -3218,7 +3251,9 @@ def instrument_transcripts_list(symbol: str):
 @router.get("/instrument/{symbol}/transcript/{year}/{quarter}")
 def instrument_transcript_summary(symbol: str, year: int, quarter: int):
     """AI-summarized earnings call transcript for a given quarter."""
-    sym = symbol.upper()
+    sym = _ticker_or_400(symbol)      # each uncached call is a paid model request
+    if not (1990 <= year <= 2100 and 1 <= quarter <= 4):
+        raise HTTPException(status_code=400, detail="Not a fiscal quarter.")
     cache_key = f"instr_trans_{sym}_{year}_{quarter}"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < 7 * 24 * 60 * 60:
@@ -3410,7 +3445,11 @@ def agent_topics():
 @router.get("/instrument/{symbol}/agent/{topic}")
 def instrument_agent(symbol: str, topic: str):
     """Run the AI agent for one topic on a symbol. Cached 24h per (symbol, topic)."""
-    sym = symbol.upper()
+    # Each uncached call is a paid model request with the symbol in its
+    # prompt: any text used to be accepted, thousands of characters of it.
+    sym = _ticker_or_400(symbol)
+    if topic not in {entry["key"] for entry in list_topics()}:
+        raise HTTPException(status_code=404, detail="Unknown topic.")
     cache_key = f"agent_{sym}_{topic}"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < 24 * 60 * 60:
@@ -3449,12 +3488,12 @@ def profile_screener_profiles():
 
 @router.get("/profile-screener/run")
 def profile_screener_run(
-    sector: str = Query(default="semiconductors"),
-    max_fwd_pe: float | None = Query(default=None),
-    min_momentum: float | None = Query(default=None),
-    min_rev_growth: float | None = Query(default=None),
-    min_cap: float | None = Query(default=None, description="Raw market cap (e.g. 5e9)"),
-    custom: str = Query(default=""),
+    sector: str = Query(default="semiconductors", max_length=60),
+    max_fwd_pe: float | None = Query(default=None, allow_inf_nan=False),
+    min_momentum: float | None = Query(default=None, allow_inf_nan=False),
+    min_rev_growth: float | None = Query(default=None, allow_inf_nan=False),
+    min_cap: float | None = Query(default=None, description="Raw market cap (e.g. 5e9)", allow_inf_nan=False),
+    custom: str = Query(default="", max_length=2000),
 ):
     """Run the profile screener with fundamental + momentum filters.
 

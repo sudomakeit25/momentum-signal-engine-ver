@@ -25,8 +25,17 @@ _BLACKLIST = {
 }
 
 
+# The share-count pattern rescans from every position when a long run of
+# digits is not followed by "shares": its time grows with the square of the
+# line's length (8 seconds for 16,000 digits, minutes for 100,000), and Python
+# holds its interpreter lock for the whole match, so nothing else in the
+# server ran meanwhile. A real line is a few dozen characters.
+MAX_LINE = 300
+MAX_LINES = 2000
+
+
 def _extract_shares(line: str) -> float | None:
-    m = _SHARES_RE.search(line)
+    m = _SHARES_RE.search(line[:MAX_LINE])
     if not m:
         return None
     try:
@@ -42,7 +51,7 @@ def parse_portfolio_text(text: str) -> list[dict]:
     share count is on the line immediately after the ticker. Returns a
     list of {"symbol", "shares"?} dicts, preserving first-seen order.
     """
-    lines = [ln.strip() for ln in text.splitlines()]
+    lines = [ln.strip()[:MAX_LINE] for ln in str(text or "").splitlines()[:MAX_LINES]]
     holdings: list[dict] = []
     seen: set[str] = set()
 

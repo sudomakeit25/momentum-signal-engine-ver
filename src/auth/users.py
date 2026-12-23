@@ -15,6 +15,14 @@ _USERS_KEY = "mse:users"
 _LOGIN_ATTEMPTS_KEY = "mse:login_attempts"
 _MAX_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 900  # 15 minutes
+MAX_EMAIL = 254
+MAX_PASSWORD_BYTES = 72     # bcrypt's limit; bcrypt 5 raises on a longer one instead of cutting it
+
+
+def password_fits(password: str) -> bool:
+    """Whether bcrypt can take this password. One that does not fit can
+    never have been registered, so for a login it is simply wrong."""
+    return len(str(password).encode()) <= MAX_PASSWORD_BYTES
 
 
 def _get_redis():
@@ -55,10 +63,15 @@ def register(email: str, password: str, name: str = "") -> dict:
     email = email.lower().strip()
     if not email or not password:
         return {"error": "Email and password required"}
-    if not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
+    # The length first: the pattern's time grows with the square of the
+    # input (1.5 seconds for 16,000 characters), with the server frozen.
+    if len(email) > MAX_EMAIL or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
         return {"error": "Invalid email format"}
     if len(password) < 6:
         return {"error": "Password must be at least 6 characters"}
+    if not password_fits(password):
+        # bcrypt raises on more (HTTP 500 before this check)
+        return {"error": f"Password must be at most {MAX_PASSWORD_BYTES} bytes"}
     if name and len(name) > 100:
         return {"error": "Name too long"}
 
@@ -106,7 +119,7 @@ def login(email: str, password: str) -> dict:
         logger.warning("Login attempt for non-existent email: %s", email)
         return {"error": "Invalid email or password"}
 
-    if not bcrypt.checkpw(password.encode(), user["password_hash"].encode()):
+    if not password_fits(password) or not bcrypt.checkpw(password.encode(), user["password_hash"].encode()):
         _record_attempt(email)
         logger.warning("Failed login attempt for: %s", email)
         return {"error": "Invalid email or password"}
