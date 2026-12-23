@@ -58,8 +58,8 @@ def _uncache(chunk: list[str]) -> None:
     """Drop a chunk's bars from client.get_intraday_multi_bars' cache: kept
     there until a later fetch, ten chunks of them would hold about 2,000
     stocks' bars in memory between passes. The key is the one that function
-    builds."""
-    key = f"intraday_{'_'.join(sorted(chunk))}_{DEFAULT_WINDOW_MINUTES + 30}_{DEFAULT_TIMEFRAME_MINUTES}"
+    builds (it leaves out names the data API cannot take)."""
+    key = client.intraday_cache_key(chunk, DEFAULT_WINDOW_MINUTES + 30, DEFAULT_TIMEFRAME_MINUTES)
     client._intraday_cache.pop(key, None)
 
 

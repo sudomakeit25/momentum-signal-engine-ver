@@ -89,7 +89,7 @@ def _without_refused(fetch, symbols: list[str]) -> tuple[list[str], pd.DataFrame
     dropped and remembered and the request repeated without it. Any other
     error is raised as before."""
     symbols = list(symbols)
-    for _ in range(_MAX_REFUSALS):
+    for _ in range(_MAX_REFUSALS + 1):       # up to _MAX_REFUSALS refusals, then the request that works
         if not symbols:
             break
         try:
@@ -309,6 +309,17 @@ def get_multi_bars(
     return result
 
 
+def _intraday_symbols(symbols: list[str]) -> list[str]:
+    """The names an intraday request is sent for: stocks Alpaca can take."""
+    return _sendable([s for s in symbols if not _is_crypto(s) and not _use_fmp_historical(s)])
+
+
+def intraday_cache_key(symbols: list[str], minutes_back: int, timeframe_minutes: int) -> str:
+    """The key get_intraday_multi_bars keeps a request's bars under, for a
+    caller that wants to drop its own entry (src/scanner/wide_v.py)."""
+    return f"intraday_{'_'.join(sorted(_intraday_symbols(symbols)))}_{minutes_back}_{timeframe_minutes}"
+
+
 def get_intraday_multi_bars(
     symbols: list[str],
     minutes_back: int = 120,
@@ -328,15 +339,12 @@ def get_intraday_multi_bars(
 
     # Skip non-Alpaca symbols — Alpaca handles US equities; FMP intraday
     # is a separate paid endpoint we don't currently use.
-    stock_symbols = _sendable([
-        s for s in symbols
-        if not _is_crypto(s) and not _use_fmp_historical(s)
-    ])
+    stock_symbols = _intraday_symbols(symbols)
     if not stock_symbols:
         return {}
 
     import time as _time
-    cache_key = f"intraday_{'_'.join(sorted(stock_symbols))}_{minutes_back}_{timeframe_minutes}"
+    cache_key = intraday_cache_key(symbols, minutes_back, timeframe_minutes)
     cached = _intraday_cache.get(cache_key)
     if cached is not None:
         ts, data = cached

@@ -106,6 +106,17 @@ def is_session(day: date) -> bool:
     return close_of(day) is not None
 
 
+def known(day: date) -> bool:
+    """Whether close_of(day) is answered from the calendar, not the
+    "weekdays, 16:00" fallback. For code that keeps what it computes: the
+    Scorecard grades a record once, so it must not grade a half-day with the
+    fallback's close."""
+    if isinstance(day, datetime):
+        day = day.date()
+    with _lock:
+        return _known is not None and _known[0] <= day <= _known[1]
+
+
 def _et(now: datetime | None) -> datetime:
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:

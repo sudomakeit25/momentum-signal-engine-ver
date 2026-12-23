@@ -493,3 +493,50 @@ def test_display_numbers_never_carry_nan():
     from src.trading import paper
     assert paper._num("nan") == 0.0 and paper._num("inf") == 0.0 and paper._num(None) == 0.0
     assert paper._num("abc") == 0.0 and paper._num("12.5") == 12.5 and paper._num(-3) == -3.0
+
+
+class TestKnown:
+    def test_known_only_once_the_calendar_was_read(self, calendar, monkeypatch):
+        assert sessions.known(HALF) is False                             # nothing asked yet
+        monkeypatch.setattr(sessions, "_read", lambda s, e: (_ for _ in ()).throw(RuntimeError("down")))
+        assert sessions.close_of(HALF) == dtime(16, 0) and sessions.known(HALF) is False      # a fallback
+        calendar(SPECIAL)
+        assert sessions.close_of(HALF) == dtime(13, 0) and sessions.known(HALF) is True
+        assert sessions.known(datetime(2026, 12, 24, 9, 0)) is True
+        assert sessions.known(HALF - timedelta(days=400)) is False       # outside what was read
+
+    def test_the_scorecard_does_not_grade_with_the_fallback_close(self, monkeypatch):
+        """A grade is kept for good: with the calendar unreadable a half-day
+        would be graded to 16:00, after-hours bars included."""
+        from src.scanner import scorecard as sc
+        monkeypatch.setattr(sessions, "_read", lambda s, e: (_ for _ in ()).throw(RuntimeError("down")))
+        store = [{"id": "2026-12-24:AAA:v_reversal:up", "date": "2026-12-24", "ts": at(HALF, 12, 30).isoformat(),
+                  "symbol": "AAA", "kind": "v_reversal", "direction": "up", "price": 100.0, "stop": 99.0,
+                  "target": None, "priced": "live", "outcome": {}, "final": False}]
+        asked, saved = [], []
+        monkeypatch.setattr(sc, "_load", lambda: [dict(x, outcome=dict(x["outcome"])) for x in store])
+        monkeypatch.setattr(sc, "_save", lambda recs: saved.append(recs))
+        monkeypatch.setattr(sc, "_spy_data", lambda: None)
+        monkeypatch.setattr(sc, "_regrade_retry_at", {})
+        monkeypatch.setattr(sc.client, "get_multi_bars",
+                            lambda symbols, timeframe=None, days=None, **kw: asked.append(str(timeframe)) or {})
+        monkeypatch.setattr(sc, "_last_refresh", 0.0)
+        assert sc.refresh_outcomes(now=at(date(2026, 12, 28), 10, 0)) == 0
+        assert asked == [] and saved == []                               # nothing fetched, nothing written
+
+    def test_the_scorecard_grades_once_the_calendar_is_read(self, calendar, monkeypatch):
+        from src.scanner import scorecard as sc
+        calendar(SPECIAL)
+        store = [{"id": "2026-12-24:AAA:v_reversal:up", "date": "2026-12-24", "ts": at(HALF, 12, 30).isoformat(),
+                  "symbol": "AAA", "kind": "v_reversal", "direction": "up", "price": 100.0, "stop": 99.0,
+                  "target": None, "priced": "live", "outcome": {}, "final": False}]
+        asked = []
+        monkeypatch.setattr(sc, "_load", lambda: [dict(x, outcome=dict(x["outcome"])) for x in store])
+        monkeypatch.setattr(sc, "_save", lambda recs: store.__setitem__(slice(None), recs))
+        monkeypatch.setattr(sc, "_spy_data", lambda: None)
+        monkeypatch.setattr(sc, "_regrade_retry_at", {})
+        monkeypatch.setattr(sc.client, "get_multi_bars",
+                            lambda symbols, timeframe=None, days=None, **kw: asked.append(str(timeframe)) or {})
+        monkeypatch.setattr(sc, "_last_refresh", 0.0)
+        sc.refresh_outcomes(now=at(date(2026, 12, 28), 10, 0))
+        assert asked                                                     # it went on to fetch prices

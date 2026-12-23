@@ -722,6 +722,15 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
         store.last_refresh = time.time()
     today = (now or datetime.now(tz=ET)).astimezone(ET).date()
 
+    # Results are written once and kept. Until the exchange calendar has been
+    # read, a half-day's close would be the fallback's 16:00 and its
+    # after-hours bars would be graded for good: wait for the next pass.
+    from src.data import sessions
+    sessions.close_of(today)               # one read covers every day a record can be from
+    if not sessions.known(today):
+        logger.warning("Scorecard: exchange calendar not read yet, grading waits for the next pass")
+        return 0
+
     with _lock:
         records = _read(store)
     regraded = _regrade_old(records, today) if records else set()

@@ -83,7 +83,9 @@ BAD = ["BRK-B", "BTC-USD", "$$$", "A B", "005930.KQ", "A1", "1A", "AAPL ", "", "
 
 
 class TestTheFakeCopiesTheApi:
-    """If these fail the fake has drifted from what was measured."""
+    """What the fake does, written down: these are the answers measured from
+    the real API on 2026-12-23. They pin the fake, not the API; if Alpaca's
+    rule changes, the drop-and-retry path covers it."""
 
     @pytest.mark.parametrize("bad", ["BRK-B", "A1", "1A", "005930", "$$$", "A B", "AAPL ", "BTC-USD"])
     def test_one_bad_symbol_fails_the_whole_request(self, bad):
@@ -153,6 +155,18 @@ class TestDailyBars:
         alpaca.also_refuse = set(names)
         with pytest.raises(RuntimeError, match="refused more than"):
             client.get_multi_bars(names + ["SPY"], days=5)
+        assert len(alpaca.requests) == client._MAX_REFUSALS + 1
+
+    def test_exactly_the_limit_of_refusals_still_answers(self, alpaca):
+        """Ten refused and a good one: the good one's bars come back. Ten
+        refused and nothing else: an empty answer, not an error."""
+        names = [f"ODD{chr(65 + i)}" for i in range(client._MAX_REFUSALS)]
+        alpaca.also_refuse = set(names)
+        assert sorted(client.get_multi_bars(names + ["SPY"], days=5)) == ["SPY"]
+        assert len(alpaca.requests) == client._MAX_REFUSALS + 1
+        alpaca.requests.clear()
+        client._refused.clear()
+        assert client.get_multi_bars(names, days=5) == {}
         assert len(alpaca.requests) == client._MAX_REFUSALS
 
     def test_any_other_error_is_raised_as_before(self, alpaca, monkeypatch):
@@ -261,6 +275,25 @@ class TestRefusedSymbol:
                                       '{"message":"an invalid symbol: SPY"}', '{"message":"SPY: invalid symbol: SPY"}'])
     def test_anything_else_is_none(self, text):
         assert client._refused_symbol(APIError(text)) is None
+
+
+class TestIntradayCacheKey:
+    def test_the_key_leaves_out_what_the_request_leaves_out(self, alpaca):
+        client.get_intraday_multi_bars(["SPY", "BRK-B", "BTC/USD", "AMD"], minutes_back=120, timeframe_minutes=5)
+        key = client.intraday_cache_key(["SPY", "BRK-B", "BTC/USD", "AMD"], 120, 5)
+        assert key == "intraday_AMD_SPY_120_5" and key in client._intraday_cache
+
+    def test_the_whole_market_scan_drops_its_own_entry(self, alpaca):
+        """Its key came from the raw chunk, so one left-out name kept the
+        chunk's bars in memory."""
+        from src.scanner import wide_v
+        from src.scanner.intraday_patterns import DEFAULT_TIMEFRAME_MINUTES, DEFAULT_WINDOW_MINUTES
+        chunk = ["SPY", "BRK-B", "AMD"]
+        client.get_intraday_multi_bars(chunk, minutes_back=DEFAULT_WINDOW_MINUTES + 30,
+                                       timeframe_minutes=DEFAULT_TIMEFRAME_MINUTES)
+        assert len(client._intraday_cache) == 1
+        wide_v._uncache(chunk)
+        assert client._intraday_cache == {}
 
 
 class TestIntradayBars:
