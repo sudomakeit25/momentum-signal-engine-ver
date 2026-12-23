@@ -74,7 +74,12 @@ def session_frame(bars: pd.DataFrame | None, day=None) -> pd.DataFrame:
     if df.empty:
         return df
     day = day or df.index[-1].date()
-    return df[df.index.date == day]
+    df = df[df.index.date == day]
+    from src.data import sessions
+    close = sessions.close_of(day)
+    if close is not None and close < SESSION_CLOSE:      # a half-day: nothing after its 13:00 close
+        df = df[df.index.time < close]
+    return df
 
 
 def chop_frame(session: pd.DataFrame, window: int = WINDOW, min_bars: int = MIN_BARS) -> pd.DataFrame:

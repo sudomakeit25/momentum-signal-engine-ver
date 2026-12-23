@@ -36,16 +36,25 @@ SESSION_MINUTES = 390
 MIDDAY = dtime(12, 0)
 
 
+def _close_of(day) -> dtime | None:
+    """That day's regular close from the exchange calendar (13:00 on a
+    half-day), None when it is not a session."""
+    from src.data import sessions
+    return sessions.close_of(day)
+
+
 def is_market_hours(now: datetime | None = None) -> bool:
-    """True during regular US equity session (Mon-Fri 9:30-16:00 ET)."""
+    """True during the regular US equity session: 9:30 ET to the day's
+    close (16:00, or 13:00 on a half-day), trading days only."""
     now_et = (now or datetime.now(tz=ET)).astimezone(ET)
-    if now_et.weekday() >= 5:
-        return False
-    return SESSION_OPEN <= now_et.time() <= SESSION_CLOSE
+    close = _close_of(now_et.date())
+    return close is not None and SESSION_OPEN <= now_et.time() <= close
 
 
 def session_bars(df: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
-    """Slice today's regular-hours bars (ET), sorted chronologically."""
+    """Slice today's regular-hours bars (ET), sorted chronologically. On a
+    half-day the session ends at 13:00: the bars after it are thin
+    after-hours trades and are left out, like any other day's."""
     if df is None or df.empty:
         return pd.DataFrame()
     idx = pd.to_datetime(df.index)
@@ -56,8 +65,9 @@ def session_bars(df: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
     out.index = local
     out = out.sort_index()
     today = (now or datetime.now(tz=ET)).astimezone(ET).date()
+    close = _close_of(today) or SESSION_CLOSE
     mask = (out.index.date == today) & (out.index.time >= SESSION_OPEN) & (
-        out.index.time < SESSION_CLOSE
+        out.index.time < close
     )
     return out[mask]
 

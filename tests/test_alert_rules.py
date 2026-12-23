@@ -51,9 +51,6 @@ def clean(monkeypatch):
     monkeypatch.setattr(ar, "_redis", lambda: redis)
     monkeypatch.setattr(ar, "_recent", {})
     monkeypatch.setattr(ar, "_loaded", False)
-    monkeypatch.setattr(ar, "_trading_days", {})
-    from src.notifications import heartbeat
-    monkeypatch.setattr(heartbeat, "_trading_day", lambda day: True)
     return redis
 
 
@@ -74,13 +71,37 @@ class TestMarketHours:
     def test_closed_on_weekends(self, day):
         assert ar.market_open(datetime(2026, 11, day, 11, 0, tzinfo=ET)) is False
 
-    def test_closed_on_market_holidays_and_the_calendar_is_asked_once_a_day(self, monkeypatch):
-        from src.notifications import heartbeat
-        asked = []
-        monkeypatch.setattr(heartbeat, "_trading_day", lambda day: asked.append(day) or False)
-        assert ar.market_open(datetime(2026, 11, 26, 11, 0, tzinfo=ET)) is False   # Thanksgiving
+    def test_closed_on_market_holidays_and_the_calendar_is_asked_once(self, calendar):
+        from datetime import date
+        asked = calendar({date(2026, 11, 26): None})                                # Thanksgiving
+        assert ar.market_open(datetime(2026, 11, 26, 11, 0, tzinfo=ET)) is False
         assert ar.market_open(datetime(2026, 11, 26, 14, 0, tzinfo=ET)) is False
+        assert ar.market_open(datetime(2026, 11, 25, 11, 0, tzinfo=ET)) is True     # the day before
+        assert ar.trading_day(date(2026, 11, 26)) is False and ar.trading_day(date(2026, 11, 25)) is True
         assert len(asked) == 1
+
+    @pytest.mark.parametrize("h,m,expected", [
+        (9, 29, False), (9, 30, True), (12, 59, True), (13, 0, False), (13, 1, False), (14, 30, False),
+        (15, 45, False), (15, 59, False)])
+    def test_a_half_day_closes_at_1_pm(self, calendar, h, m, expected):
+        """2026-12-24: alerts went on until 16:00, from after-hours trades."""
+        from datetime import date, time as dtime
+        calendar({date(2026, 12, 24): dtime(13, 0)})
+        assert ar.market_open(datetime(2026, 12, 24, h, m, tzinfo=ET)) is expected
+
+    def test_the_day_after_a_half_day_is_a_full_one(self, calendar):
+        from datetime import date, time as dtime
+        calendar({date(2026, 12, 24): dtime(13, 0), date(2026, 12, 25): None})
+        assert ar.market_open(datetime(2026, 12, 23, 15, 0, tzinfo=ET)) is True
+        assert ar.market_open(datetime(2026, 12, 24, 15, 0, tzinfo=ET)) is False
+        assert ar.market_open(datetime(2026, 12, 25, 11, 0, tzinfo=ET)) is False    # Christmas, a Friday
+        assert ar.market_open(datetime(2026, 12, 28, 15, 0, tzinfo=ET)) is True
+
+    def test_an_unreadable_calendar_means_weekdays_until_4_pm(self, monkeypatch):
+        from src.data import sessions
+        monkeypatch.setattr(sessions, "_read", lambda s, e: (_ for _ in ()).throw(RuntimeError("down")))
+        assert ar.market_open(datetime(2026, 12, 24, 15, 0, tzinfo=ET)) is True     # as before the calendar
+        assert ar.market_open(datetime(2026, 12, 26, 11, 0, tzinfo=ET)) is False    # a Saturday
 
     def test_a_naive_time_is_read_as_utc(self):
         assert ar.market_open(datetime(2026, 11, 12, 15, 0)) is True        # 10:00 New York

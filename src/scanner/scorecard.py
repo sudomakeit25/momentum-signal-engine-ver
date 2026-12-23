@@ -81,12 +81,12 @@ EXTRA_FIELDS = ("setup", "daily", "why", "at_close", "priced")
 # "night": the next session's open against the alert day's close, the move an
 # overnight hold makes (src/scanner/overnight_picks.py). Measured for every
 # alert; the scorecard page shows the first five.
-# The regular close. On early-close days (13:00, e.g. 2026-12-24) the bars from
-# 13:00 to 16:00 are after-hours and still count; there is no holiday calendar
-# here (the intraday loop's own market-hours gate has the same gap).
+# The regular close. On early-close days (13:00, e.g. 2026-12-24) it comes
+# from the exchange calendar (_close_of): the bars from 13:00 to 16:00 are
+# after-hours and do not count.
 SESSION_OPEN = dtime(9, 30)
 SESSION_CLOSE = dtime(16, 0)
-LAST_BAR = dtime(15, 55)       # the session's last 5-minute bar starts here
+LAST_BAR = dtime(15, 55)       # the last 5-minute bar of a 16:00 session starts here
 
 _lock = threading.RLock()
 _loaded_at = 0.0                # when the main store was last read from (or written to) Redis
@@ -303,6 +303,20 @@ def alert_time(record: dict) -> datetime:
     return when
 
 
+def _close_of(day: date) -> dtime:
+    """That session's regular close: 13:00 on a half-day (the exchange
+    calendar, src.data.sessions), otherwise 16:00."""
+    from src.data import sessions
+    return sessions.close_of(day) or SESSION_CLOSE
+
+
+def _last_bar(day: date) -> dtime:
+    """When that session's last 5-minute bar starts (15:55; 12:55 on a half-day)."""
+    close = _close_of(day)
+    minutes = close.hour * 60 + close.minute - 5
+    return dtime(minutes // 60, minutes % 60)
+
+
 def real_entry(record: dict, bars5: pd.DataFrame | None, today: date) -> dict | None:
     """The first trade at or after the alert: the open of the first regular-
     session 5-minute bar starting then, as {"price", "at"}. {"price": None,
@@ -315,7 +329,7 @@ def real_entry(record: dict, bars5: pd.DataFrame | None, today: date) -> dict | 
         return None
     b = _to_et(bars5)
     after = b[(b.index.date == day) & (b.index >= at)
-              & (b.index.time >= SESSION_OPEN) & (b.index.time < SESSION_CLOSE)]
+              & (b.index.time >= SESSION_OPEN) & (b.index.time < _close_of(day))]
     if not after.empty:
         return {"price": round(float(after["open"].iloc[0]), 4),
                 "at": after.index[0].to_pydatetime().isoformat(timespec="seconds")}
@@ -382,7 +396,7 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
         # as the stop or the target being reached. A real entry is the open of
         # its bar, so that bar's range counts.
         started = b.index >= when if real else b.index > when
-        same = b[(b.index.date == day) & started & (b.index.time < SESSION_CLOSE)]
+        same = b[(b.index.date == day) & started & (b.index.time < _close_of(day))]
         if not same.empty:
             for name, minutes in (("m15", 15), ("h1", 60)):
                 if name not in out:
@@ -409,7 +423,7 @@ def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | Non
                 out["night"] = _signed(opens[i + 1], closes[i], direction)
             # an alert at or after the close has no move to the close (it would be 0);
             # at_close covers a session's own early close (13:00)
-            if (day < today and "eod" not in out and when.astimezone(ET).time() < SESSION_CLOSE
+            if (day < today and "eod" not in out and when.astimezone(ET).time() < _close_of(day)
                     and not record.get("at_close")):
                 out["eod"] = _signed(closes[i], entry, direction)
             for name, n in (("d1", 1), ("d5", 5)):
@@ -470,8 +484,8 @@ def prepare_spy(five: pd.DataFrame | None, daily: pd.DataFrame | None) -> dict |
     if five is None or five.empty or daily is None or daily.empty:
         return None
     b = _to_et(five)
-    b = b[b.index.time < SESSION_CLOSE]
-    bars = {day: g["close"].astype(float) for day, g in b.groupby(b.index.date)}
+    bars = {day: g[g.index.time < _close_of(day)]["close"].astype(float) for day, g in b.groupby(b.index.date)}
+    bars = {day: s for day, s in bars.items() if len(s)}
     # the request starts SPY_DAYS ago at the time of day it ran, so its first
     # day may begin late: a wrong price at the time of an alert that morning
     if len(bars) > 1:
@@ -569,7 +583,7 @@ def _spy_can(h: str, when: datetime) -> bool:
     if minutes is None:
         return True
     at = when + timedelta(minutes=minutes)
-    return at.date() == when.date() and at.time() <= LAST_BAR
+    return at.date() == when.date() and at.time() <= _last_bar(when.date())
 
 
 def _wants_spy(r: dict, spy: dict) -> bool:
@@ -743,13 +757,13 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
 
         def reachable(minutes: int) -> bool:
             at = when + timedelta(minutes=minutes)
-            return at.date() == when.date() and at.time() <= LAST_BAR
+            return at.date() == when.date() and at.time() <= _last_bar(when.date())
 
         wanted = {h for h, m in (("m15", 15), ("h1", 60)) if reachable(m)}
         if not wanted <= set(out):
             return True
         return (age >= 1 and bool(r.get("stop")) and "first_touch" not in out
-                and when.time() < LAST_BAR)
+                and when.time() < _last_bar(when.date()))
 
     recent = sorted({r["symbol"] for r in pending if _needs_bars(r)})
     try:

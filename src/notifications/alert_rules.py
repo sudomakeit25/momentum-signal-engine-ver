@@ -1,8 +1,9 @@
 """Rules every alert passes before it is sent, whichever scanner raised it.
 
-1. Market hours. Alerts go out only while the market is open (09:30-16:00
-   New York time on trading days). On 2026-11-11 and 11-12 daily signals
-   arrived at 16:04 and 16:12, after the close, when nothing could be done.
+1. Market hours. Alerts go out only while the market is open (09:30 to the
+   session's close, New York time, on trading days: 16:00, or 13:00 on a
+   half-day). On 2026-11-11 and 11-12 daily signals arrived at 16:04 and
+   16:12, after the close, when nothing could be done.
 2. No contradictions. An alert is held back when an alert in the opposite
    direction on the same stock went out within the last hour, from any
    scanner: pattern alerts, intraday movers setups and daily signals. On
@@ -33,7 +34,6 @@ RECENT_KEY = "mse:recent_alert_directions"
 _lock = threading.Lock()
 _recent: dict[str, list[list]] = {}      # symbol -> [[direction, epoch seconds], ...]
 _loaded = False
-_trading_days: dict[str, bool] = {}
 
 
 def _redis():
@@ -47,23 +47,22 @@ def _redis():
 # ------------------------------------------------------------ market hours
 
 def trading_day(day) -> bool:
-    """Alpaca's calendar, asked once per date. Unreadable counts as open."""
-    key = day.isoformat()
-    if key not in _trading_days:
-        from src.notifications.heartbeat import _trading_day
-        _trading_days[key] = _trading_day(day)
-    return _trading_days[key]
+    """A session on the exchange's calendar (src.data.sessions). While the
+    calendar cannot be read, every weekday counts as one."""
+    from src.data import sessions
+    return sessions.close_of(day) is not None
 
 
 def market_open(now: datetime | None = None) -> bool:
-    """True from 09:30 to 16:00 New York time on trading days."""
+    """True from 09:30 to the session's close, New York time, on trading
+    days: 16:00, or 13:00 on a half-day (2026-12-24 is one)."""
+    from src.data import sessions
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     et = now.astimezone(ET)
-    if et.weekday() >= 5 or not (OPEN <= et.time() < CLOSE):
-        return False
-    return trading_day(et.date())
+    close = sessions.close_of(et.date())
+    return close is not None and OPEN <= et.time() < close
 
 
 # ---------------------------------------------------------- contradictions

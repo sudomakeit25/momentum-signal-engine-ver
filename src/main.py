@@ -53,23 +53,29 @@ _stop_event = threading.Event()
 
 
 def _is_market_hours_et(now_utc: "datetime | None" = None) -> bool:
-    """True between 9:35 ET and 15:45 ET on weekdays.
+    """True from 9:35 ET until 15 minutes before the session's close, on
+    trading days: 15:45, or 12:45 on a half-day; never on a holiday.
 
     Skips the first 5 min after open (huge gaps look like Vs) and the
     last 15 min before close (close-out volatility distorts the window).
+    The close comes from the exchange calendar (src.data.sessions): with a
+    fixed 15:45 the loop ran on through the afternoon of a 13:00 close and
+    alerted from the thin trades after it.
 
     Uses zoneinfo so the gate stays correct across DST transitions. The
     `now_utc` argument is for tests; production calls leave it None.
     """
     from datetime import datetime, timezone
     from zoneinfo import ZoneInfo
+    from src.data import sessions
     if now_utc is None:
         now_utc = datetime.now(timezone.utc)
     et = now_utc.astimezone(ZoneInfo("America/New_York"))
-    if et.weekday() >= 5:
+    close = sessions.close_of(et.date())
+    if close is None:
         return False
     minutes = et.hour * 60 + et.minute
-    return 9 * 60 + 35 <= minutes <= 15 * 60 + 45
+    return 9 * 60 + 35 <= minutes <= close.hour * 60 + close.minute - 15
 
 
 def _intraday_universe(top_n: int = 100) -> list[str]:

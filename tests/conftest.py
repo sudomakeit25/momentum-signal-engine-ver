@@ -51,6 +51,59 @@ def _no_real_extended_trades(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_calendar(monkeypatch):
+    """No exchange-calendar lookups over the network in tests: every weekday
+    is a session closing at 16:00 unless a test sets its own (use the
+    `calendar` fixture)."""
+    from datetime import time as _t, timedelta
+    from src.data import sessions
+
+    def weekdays(start, end):
+        out, d = {}, start
+        while d <= end:
+            if d.weekday() < 5:
+                out[d] = _t(16, 0)
+            d += timedelta(days=1)
+        return out
+
+    monkeypatch.setattr(sessions, "_read", weekdays)
+    monkeypatch.setattr(sessions, "_closes", {})
+    monkeypatch.setattr(sessions, "_known", None)
+    monkeypatch.setattr(sessions, "_retry_at", 0.0)
+
+
+@pytest.fixture
+def calendar(monkeypatch):
+    """Set the exchange calendar for a test: calendar({date: close time or
+    None for a holiday}); every other weekday closes at 16:00. Returns the
+    list of (start, end) ranges the code asked for."""
+    from datetime import time as _t, timedelta
+    from src.data import sessions
+    asked = []
+
+    def install(special):
+        def read(start, end):
+            asked.append((start, end))
+            out, d = {}, start
+            while d <= end:
+                if d in special:
+                    if special[d] is not None:
+                        out[d] = special[d]
+                elif d.weekday() < 5:
+                    out[d] = _t(16, 0)
+                d += timedelta(days=1)
+            return out
+
+        monkeypatch.setattr(sessions, "_read", read)
+        monkeypatch.setattr(sessions, "_closes", {})
+        monkeypatch.setattr(sessions, "_known", None)
+        monkeypatch.setattr(sessions, "_retry_at", 0.0)
+        return asked
+
+    return install
+
+
+@pytest.fixture(autouse=True)
 def _no_real_telegram(monkeypatch):
     from config.settings import settings
     from src.notifications import dispatcher

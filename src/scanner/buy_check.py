@@ -42,7 +42,8 @@ logger = logging.getLogger("mse.buy_check")
 
 KIND = "buy_check"
 OPEN = dtime(9, 35)            # the intraday loop's hours (src/main.py _is_market_hours_et)
-CLOSE = dtime(15, 45)
+CLOSE = dtime(15, 45)          # 15 minutes before a 16:00 close; see _session_open for half-days
+CLOSE_LEAD_MINUTES = 15
 WINDOW_MINUTES = 90
 CACHE_SECONDS = 60
 RECORD_DAYS = 30
@@ -67,7 +68,14 @@ def _et():
 
 
 def _session_open(now) -> bool:
-    return now.weekday() < 5 and OPEN <= now.time() < CLOSE
+    """The intraday loop's hours on a trading day: 9:35 until 15 minutes
+    before the session's close (15:45, or 12:45 on a half-day)."""
+    from src.data import sessions
+    close = sessions.close_of(now.date())
+    if close is None:
+        return False
+    last = close.hour * 60 + close.minute - CLOSE_LEAD_MINUTES
+    return OPEN <= now.time() and now.hour * 60 + now.minute < last
 
 
 def _daily(symbol: str) -> dict | None:
