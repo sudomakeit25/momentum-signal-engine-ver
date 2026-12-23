@@ -141,7 +141,37 @@ def _seen_record(load) -> tuple[bool, set[str], str]:
     return True, set(keys), str(day or "")
 
 
-def _new_daily_signals(all_signals: list, seen: set[str], known: bool = True) -> list:
+WEAK_KEY = "weak:"       # prefix of the key a signal under the minimum confidence is recorded with
+
+
+def _min_confidence() -> float:
+    """The owner's minimum confidence for an alert (Notifications page); 0
+    when the settings cannot be read (the dispatcher then decides)."""
+    try:
+        from src.notifications.dispatcher import load_config
+        return float(load_config().min_confidence)
+    except Exception:
+        return 0.0
+
+
+def _sendable(signal, floor: float) -> bool:
+    """Whether the dispatcher would send it: its confidence against the floor,
+    compared exactly as dispatch_alerts does."""
+    return (getattr(signal, "confidence", 0) or 0) >= floor
+
+
+def _daily_keys(signals: list, floor: float = 0.0) -> set[str]:
+    """The keys a scan's signals are recorded under: its own key for a signal
+    the minimum confidence lets through, "weak:" + key for a weaker one.
+
+    One alert per stock and direction a day is the rule, and a signal too
+    weak to be sent used to use that key up: a 0.45 BUY on AMD at 10:05 was
+    not sent, and a 0.80 BUY at 13:00 was then "already seen". The weak one
+    is recorded apart, so it is tracked once and the stronger one still goes."""
+    return {signal_key(s) if _sendable(s, floor) else WEAK_KEY + signal_key(s) for s in signals}
+
+
+def _new_daily_signals(all_signals: list, seen: set[str], known: bool = True, floor: float = 0.0) -> list:
     """The daily scan's signals that have not been sent or recorded yet.
 
     * The stored record could not be read (known False): none. Nothing is
@@ -154,10 +184,30 @@ def _new_daily_signals(all_signals: list, seen: set[str], known: bool = True) ->
       (the evening, UTC midnight) the record holds the whole day, so nothing
       is new; after a night with the server down it is this morning's
       signals, which used to be recorded as seen without ever being sent.
+    * A signal under the minimum confidence (floor) is new once, under its
+      "weak:" key; one that has since become strong enough is new again,
+      because it was never sent (see _daily_keys).
     """
     if not known or not seen:
         return []
-    return [s for s in all_signals if signal_key(s) not in seen]
+    out = []
+    for s in all_signals:
+        key = signal_key(s)
+        if key in seen:
+            continue                                   # sent, or held back on purpose, today
+        if not _sendable(s, floor) and WEAK_KEY + key in seen:
+            continue                                   # recorded while too weak, and still too weak
+        out.append(s)
+    return out
+
+
+def _above_floor(signals: list, floor: float) -> tuple[list, list]:
+    """(signals the dispatcher will send, signals under the minimum
+    confidence). The dispatcher drops the weak ones anyway; taken out before
+    alert_rules.claim, an unsent signal no longer holds back an opposite
+    alert on the same stock for an hour."""
+    keep = [s for s in signals if _sendable(s, floor)]
+    return keep, [s for s in signals if not _sendable(s, floor)]
 
 
 def _build_scan_universe() -> list[str]:
@@ -245,7 +295,8 @@ def _refresh_loop():
 
             logger.info("Signal check: %d total signals from %d results", len(all_signals), len(results))
 
-            current_keys = {signal_key(s) for s in all_signals}
+            floor = _min_confidence()
+            current_keys = _daily_keys(all_signals, floor)
 
             # What is new is judged against the stored record (_new_daily_signals).
             # On a new day the record then starts again from the live keys.
@@ -253,7 +304,11 @@ def _refresh_loop():
             today_str = datetime.now().strftime("%Y-%m-%d")
             if not _seen_known:
                 _seen_known, _seen_signal_keys, _seen_date = _seen_record(load_seen_signals)
-            new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known)
+            new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known, floor)
+            # For the leaderboard, once each: not again when a signal recorded
+            # while weak becomes strong enough to send. (Worked out here, before
+            # a new day replaces the record below.)
+            to_track = [s for s in new_signals if WEAK_KEY + signal_key(s) not in _seen_signal_keys]
             if not _seen_known:
                 logger.warning(
                     "The record of sent signals is unreadable: %d live signals neither sent nor recorded this cycle",
@@ -277,10 +332,10 @@ def _refresh_loop():
                 save_seen_signals(_seen_signal_keys, today_str)
 
             # --- Track signals for leaderboard ---
-            if new_signals:
+            if to_track:
                 try:
                     from src.scanner.leaderboard import track_signals, check_outcomes
-                    tracked = track_signals(new_signals)
+                    tracked = track_signals(to_track)
                     if tracked:
                         logger.info("Leaderboard: tracked %d new signals", tracked)
                     # Check outcomes for older signals every cycle
@@ -292,12 +347,16 @@ def _refresh_loop():
             # alert on the same stock from the last hour (src/notifications/
             # alert_rules.py). Signals outside market hours are still tracked
             # above and marked seen below; they are just not sent.
-            to_send = new_signals
-            if new_signals and not alert_rules.market_open():
+            # Under the minimum confidence: tracked above, never sent, and out
+            # before the claim so they cannot hold back an opposite alert.
+            to_send, too_weak = _above_floor(new_signals, floor)
+            if too_weak:
+                logger.info("Under the minimum confidence (%.0f%%), not sent: %d signals", floor * 100, len(too_weak))
+            if to_send and not alert_rules.market_open():
                 logger.info(
                     "Market closed: %d new signals recorded, not sent "
                     "(alerts go out 09:30-16:00 New York time on trading days)",
-                    len(new_signals),
+                    len(to_send),
                 )
                 to_send = []
             if to_send and _v_only():                 # "Only V alerts" (Notifications page)
@@ -823,6 +882,9 @@ def _intraday_scan_loop():
                     if v_only and to_alert:
                         logger.info("Only V alerts: %d movers setups not sent", len(to_alert))
                         to_alert = []
+                    # under the minimum confidence the dispatcher sends nothing:
+                    # out before the claim, so they hold back no other alert
+                    to_alert, _ = _above_floor(to_alert, _min_confidence())
                     to_alert, held = alert_rules.claim(to_alert)
                     if held:
                         logger.info(

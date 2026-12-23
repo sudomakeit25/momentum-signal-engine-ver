@@ -225,7 +225,7 @@ class TestWiring:
         src = self._src("_refresh_loop")
         assert src.index("alert_rules.market_open()") < src.index("dispatch_alerts(to_send)")
         assert src.index("alert_rules.claim(to_send)") < src.index("dispatch_alerts(to_send)")
-        assert "track_signals(new_signals)" in src                  # still recorded
+        assert "track_signals(to_track)" in src                     # still recorded (once each: test_confidence_floor.py)
 
     def test_intraday_patterns_and_setups_pass_the_conflict_rule(self):
         src = self._src("_intraday_scan_loop")

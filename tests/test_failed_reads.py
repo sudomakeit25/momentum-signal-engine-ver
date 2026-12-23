@@ -134,26 +134,26 @@ class TestJournal:
 # -------------------------------------------------------------------------- push tokens
 
 class TestPushTokens:
-    TOKENS = json.dumps({"ExponentPushToken[owner]": {"platform": "ios"}, "ExponentPushToken[tablet]": {"platform": "ios"}})
+    TOKENS = json.dumps({"ExponentPushToken[owner-phone-0000000000]": {"platform": "ios"}, "ExponentPushToken[tablet-000000000000000]": {"platform": "ios"}})
 
     def test_registering_during_a_failed_read_keeps_the_others(self, redis):
         """It used to leave only the new token."""
         redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
         redis.fail_next_gets = 1
-        assert redis_store.add_push_token("ExponentPushToken[new]", "ios") is False
+        assert redis_store.add_push_token("ExponentPushToken[new-phone-000000000000]", "ios") is False
         assert redis.data[redis_store._PUSH_TOKENS_KEY] == self.TOKENS
 
     def test_removing_during_a_failed_read_changes_nothing(self, redis):
         redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
         redis.fail_next_gets = 1
-        assert redis_store.remove_push_token("ExponentPushToken[owner]") is False
+        assert redis_store.remove_push_token("ExponentPushToken[owner-phone-0000000000]") is False
         assert redis.data[redis_store._PUSH_TOKENS_KEY] == self.TOKENS
 
     def test_with_a_working_store(self, redis):
         redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
-        assert redis_store.add_push_token("ExponentPushToken[new]", "android") is True
-        assert redis_store.remove_push_token("ExponentPushToken[tablet]") is True
-        assert sorted(redis_store.get_push_tokens()) == ["ExponentPushToken[new]", "ExponentPushToken[owner]"]
+        assert redis_store.add_push_token("ExponentPushToken[new-phone-000000000000]", "android") is True
+        assert redis_store.remove_push_token("ExponentPushToken[tablet-000000000000000]") is True
+        assert sorted(redis_store.get_push_tokens()) == ["ExponentPushToken[new-phone-000000000000]", "ExponentPushToken[owner-phone-0000000000]"]
 
     def test_showing_the_tokens_still_answers_empty_on_a_failed_read(self, redis):
         redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
@@ -381,7 +381,7 @@ class TestNewDailySignals:
         import src.main as main
         src = inspect.getsource(main._refresh_loop)
         assert "new_signals = []  # do not re-fire on rollover" not in src
-        assert "new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known)" in src
+        assert "new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known, floor)" in src
 
 
 # ------------------------------------------------------------------ notification settings
