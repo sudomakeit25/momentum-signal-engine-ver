@@ -122,6 +122,21 @@ def test_the_gap_alert_names_the_chip_stocks_when_they_count():
     assert d["body"].startswith("CLSK: bitcoin -4.82% since the close points to a -5.3% open")
 
 
+def test_a_gap_alert_on_a_space_stock_would_name_the_markets_move(monkeypatch):
+    """Not alerted on today (SYMBOLS is CLSK), but a stock whose driver is the
+    market reads the market's move, which the view sends apart from the coins."""
+    monkeypatch.setattr(sa, "SYMBOLS", ["CLSK", "RKLB"])
+    v = view(-5.3, symbol="RKLB")
+    v["stocks"][0].update(driver="QQQ", driver_name="the Nasdaq 100", chip_ratio=0.0, method="model")
+    v["markets"] = {"QQQ": {"symbol": "QQQ", "name": "the Nasdaq 100", "move_pct": -2.74}}
+    (a,) = sa.gap_alerts(v, at(2026, 12, 21, 18, 0))
+    assert a["key"] == "gap:RKLB:2026-12-22:down:5"
+    assert a["body"].startswith("RKLB: the Nasdaq 100 -2.74% since the close points to a -5.3% open, about $4.84")
+    del v["markets"]                                                   # a view from before the market: no number, no crash
+    (b,) = sa.gap_alerts(v, at(2026, 12, 21, 18, 0))
+    assert b["body"].startswith("RKLB: the Nasdaq 100's move since the close points to a -5.3% open")
+
+
 def test_the_gap_alert_from_the_stocks_own_price_says_so():
     v = view(-5.3)
     v["stocks"][0].update(method="own", own_price=4.84, own_at="2026-12-22T08:45-05:00", model_gap_pct=-4.1, chip_ratio=0.92)

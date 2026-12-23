@@ -1,4 +1,4 @@
-import { btcHeadline, btcPollMs, btcRecordLine, btcStockLine } from "../src/lib/btcOpen";
+import { btcHeadline, btcPollMs, btcRecordLine, btcStockLine, groupStocks, marketHeadline } from "../src/lib/btcOpen";
 
 const clsk = { symbol: "CLSK", driver: "BTC/USD", driver_name: "bitcoin", ratio: 1.1, typical_miss: 1.2, last_close: 5.11,
                gap_pct: 0.48, open: 5.13, low: 5.07, high: 5.2,
@@ -77,6 +77,27 @@ describe("crypto points to the open", () => {
     expect(btcStockLine({ ...clsk, method: "model" })).toBe("$5.13 (+0.5%), range $5.07 to $5.20");
     const today = { date: "2026-12-22", coin_pct: 1.06, chip_pct: -4.5, btc_pct: 1.06, said_gap_pct: -3.5, actual_gap_pct: -2.7, miss: 0.8 };
     expect(btcStockLine({ ...clsk, today })).toBe("bitcoin +1.06%, chips -4.50% overnight: said -3.5%, opened -2.7%");
+  });
+  it("splits the stocks into the crypto card and the space card", () => {
+    const rklb = { ...clsk, symbol: "RKLB", group: "space" as const, driver: "QQQ", driver_name: "the Nasdaq 100", ratio: 1.2 };
+    const tagged = { ...clsk, group: "crypto" as const };
+    expect(groupStocks([clsk, rklb, tagged, sbet], "crypto").map((s) => s.symbol)).toEqual(["CLSK", "CLSK", "SBET"]);
+    expect(groupStocks([clsk, rklb, tagged, sbet], "space").map((s) => s.symbol)).toEqual(["RKLB"]);
+    expect(groupStocks([], "space")).toEqual([]);
+    // a server from before the space stocks sends no group: everything is the crypto card's
+    expect(groupStocks([clsk, sbet], "space")).toEqual([]);
+    expect(btcRecordLine(rklb)).toBe("1.20x the Nasdaq 100 · right way 95% of 39 · in range 80% · miss 1.6 pts");
+    const qqq = { symbol: "QQQ", name: "the Nasdaq 100", at_close: 600, now: 597, move_pct: -0.5, as_of: "2026-12-21T20:30-05:00" };
+    expect(marketHeadline({ phase: "before_open", markets: { QQQ: qqq } })).toBe("The Nasdaq 100 -0.50% since the last close");
+    expect(marketHeadline({ phase: "before_open", closes_final: false, markets: { QQQ: qqq } })).toBe(
+      "The Nasdaq 100 -0.50% since the last close (closing prices not final yet)");
+    expect(marketHeadline({ phase: "before_open", markets: { QQQ: { ...qqq, move_pct: null } } })).toBe(
+      "The Nasdaq 100 has not traded since the close yet");
+    expect(marketHeadline({ phase: "before_open" })).toBe("The Nasdaq 100 has not traded since the close yet");
+    expect(marketHeadline({ phase: "session", markets: {} })).toBe(
+      "Session open: what the estimate said at 9:30 against the actual open");
+    const today = { date: "2026-12-21", coin_pct: -0.5, btc_pct: -0.5, said_gap_pct: -0.6, actual_gap_pct: -1.3, miss: -0.7 };
+    expect(btcStockLine({ ...rklb, today })).toBe("the Nasdaq 100 -0.50% overnight: said -0.6%, opened -1.3%");
   });
   it("copes with missing pieces", () => {
     expect(btcStockLine({ symbol: "X", ratio: 1, typical_miss: 1, record: { days: 0 } })).toBe("no estimate right now");

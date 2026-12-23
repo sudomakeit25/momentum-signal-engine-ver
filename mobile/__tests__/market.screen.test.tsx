@@ -146,8 +146,16 @@ const BTC_OPEN = {
            { ...BTC_ROW, symbol: "SBET", driver: "ETH/USD", driver_name: "ether", ratio: 0.98 }],
 };
 
+// space stocks added to the answer by the test that wants them
+let spaceRows: object[] = [];
+
 function routeFetch(url: string) {
-  if (url.includes("/btc-open")) return BTC_OPEN;
+  if (url.includes("/btc-open")) {
+    return spaceRows.length
+      ? { ...BTC_OPEN, stocks: [...BTC_OPEN.stocks, ...spaceRows],
+          markets: { QQQ: { symbol: "QQQ", name: "the Nasdaq 100", at_close: 600, now: 597, move_pct: -0.5, as_of: null } } }
+      : BTC_OPEN;
+  }
   if (url.includes("/scanner/intraday-patterns")) return REVERSALS;
   if (url.includes("/whole-market")) return MARKET;
   if (url.includes("/overnight-picks")) return PICKS;
@@ -164,6 +172,7 @@ function routeFetch(url: string) {
 
 describe("MarketScreen", () => {
   beforeEach(() => {
+    spaceRows = [];
     (global as unknown as { fetch: jest.Mock }).fetch = jest.fn((url: string) =>
       Promise.resolve({
         ok: true,
@@ -230,6 +239,22 @@ describe("MarketScreen", () => {
     expect(getByText("0.98x ether · right way 95% of 39 · in range 80% · miss 1.6 pts")).toBeTruthy();
     fireEvent.press(getByText("Show fewer"));
     expect(queryByText("SBET")).toBeNull();
+  });
+
+  it("shows no space card for a server from before the space stocks, and one with them", async () => {
+    const first = renderWithProviders(<MarketScreen />);
+    expect(await first.findByText("CRYPTO POINTS TO THE OPEN")).toBeTruthy();
+    expect(first.queryByText("SPACE STOCKS: ESTIMATED OPEN")).toBeNull();
+    first.unmount();
+    const rklb = { ...BTC_ROW, symbol: "RKLB", group: "space", driver: "QQQ", driver_name: "the Nasdaq 100", ratio: 1.2 };
+    spaceRows = [rklb, { ...rklb, symbol: "ASTS" }];
+    const { findByText, getByText, getAllByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText("SPACE STOCKS: ESTIMATED OPEN")).toBeTruthy();
+    expect(getByText("The Nasdaq 100 -0.50% since the last close")).toBeTruthy();
+    expect(getAllByText("1.20x the Nasdaq 100 · right way 95% of 39 · in range 80% · miss 1.6 pts")).toHaveLength(2);
+    // the crypto card keeps its own eight rows: the space stocks are not mixed in
+    expect(getAllByText("1.10x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts")).toHaveLength(8);
+    expect(getByText("Show all 9")).toBeTruthy();
   });
 
   it("renders the whole-market card and switches its ranking", async () => {

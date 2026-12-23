@@ -1,7 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { coinMovesLine, coinShort, fromLabel, money, ratiosLabel, useBtcOpen } from "@/hooks/use-btc-open";
+import {
+  coinMovesLine,
+  coinShort,
+  fromLabel,
+  groupStocks,
+  marketMovesLine,
+  money,
+  ratiosLabel,
+  useBtcOpen,
+  type BtcOpen as OpenEstimate,
+  type OpenGroup,
+} from "@/hooks/use-btc-open";
 import Link from "next/link";
 import { MoonStar } from "lucide-react";
 import {
@@ -202,25 +213,47 @@ function BtcOpen() {
       </div>
     );
   }
-  const before = data.phase === "before_open";
-  // "Bitcoin +0.44%, ether +2.00%, chip stocks -1.20%" (older servers send only btc)
-  const coinMoves = coinMovesLine(
-    data.coins ?? { "BTC/USD": { name: "bitcoin", ...(data.btc ?? { at_close: null, now: null, move_pct: null }) } },
-    data.chip,
-  );
   return (
-    <div className="space-y-2 rounded-lg border border-orange-500/30 bg-orange-500/5 p-4">
+    <>
+      <OpenSection data={data} group="crypto" />
+      <OpenSection data={data} group="space" />
+    </>
+  );
+}
+
+// One section of GET /btc-open: the coins' stocks ("crypto") or the market's ("space").
+function OpenSection({ data, group }: { data: OpenEstimate; group: OpenGroup }) {
+  const stocks = groupStocks(data.stocks, group);
+  if (stocks.length === 0) return null; // a server from before this section
+  const space = group === "space";
+  const before = data.phase === "before_open";
+  // "Bitcoin +0.44%, ether +2.00%, chip stocks -1.20%" (older servers send only btc), or "The Nasdaq 100 -0.50%"
+  const moves = space
+    ? marketMovesLine(data.markets)
+    : coinMovesLine(
+        data.coins ?? { "BTC/USD": { name: "bitcoin", ...(data.btc ?? { at_close: null, now: null, move_pct: null }) } },
+        data.chip,
+      );
+  return (
+    <div
+      className={cn(
+        "space-y-2 rounded-lg border p-4",
+        space ? "border-sky-500/30 bg-sky-500/5" : "border-orange-500/30 bg-orange-500/5",
+      )}
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-orange-300">
-          Crypto and chips point to the open: bitcoin and ether stocks
+        <h2 className={cn("text-sm font-semibold", space ? "text-sky-300" : "text-orange-300")}>
+          {space ? "The market points to the open: space stocks" : "Crypto and chips point to the open: bitcoin and ether stocks"}
         </h2>
         <span className="text-xs text-zinc-500">
           {before
-            ? coinMoves
-              ? `${coinMoves} since the close (${nyTime(data.last_close_at)}); next open ${nyTime(data.next_open_at)}${
+            ? moves
+              ? `${moves} since the close (${nyTime(data.last_close_at)}); next open ${nyTime(data.next_open_at)}${
                   data.closes_final === false ? "; closing prices not final until about 20 minutes after the close" : ""
                 }`
-              : "Coin prices could not be read right now"
+              : space
+                ? "The Nasdaq 100 has not traded since the close yet (or its price could not be read)"
+                : "Coin prices could not be read right now"
             : "Session open: what the estimate said at 9:30 against the actual open"}
         </span>
       </div>
@@ -247,7 +280,7 @@ function BtcOpen() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {data.stocks.map((s) => (
+          {stocks.map((s) => (
             <TableRow key={s.symbol}>
               <TableCell>
                 <Link href={`/chart/${s.symbol}`} className="font-mono font-bold text-zinc-100 hover:underline">
@@ -269,7 +302,7 @@ function BtcOpen() {
                     className={cn("text-right text-xs", s.method === "own" ? "text-emerald-300" : "text-zinc-400")}
                     title={
                       s.method === "own" && s.model_gap_pct != null
-                        ? `Its coin and the chip stocks say ${pct(s.model_gap_pct, 1)}`
+                        ? `${space ? "The market says" : "Its coin and the chip stocks say"} ${pct(s.model_gap_pct, 1)}`
                         : s.coin_part != null
                           ? `${coinShort(s.driver)} ${pct(s.coin_part, 1)}${s.chip_part != null ? `, chips ${pct(s.chip_part, 1)}` : ""}`
                           : undefined
@@ -305,19 +338,33 @@ function BtcOpen() {
           ))}
         </TableBody>
       </Table>
-      <p className="text-xs text-zinc-500">
-        Each stock&apos;s open from two moves since the last close: its coin&apos;s (bitcoin, or ether for BMNR and SBET)
-        and the chip stocks&apos; (the chip ETF SMH: its latest trade outside the session, about 15 minutes old), each at
-        the stock&apos;s own ratio over the last 120 sessions. From {data.own_from ?? "08:00"} New York time on the
-        morning of the open, a stock that traded in the last hour is estimated from its own last trade before the
-        open instead (&quot;its last trade&quot; and its time; the feed runs 15 minutes late), which by then says more than
-        either. The range is as wide as nine of its misses in ten at 9:30, widened for the hours left to the open;
-        it held 84% to 88% of opens at every hour from 8 PM to 9 AM, March to December 2026. The record replays the
-        last 60 sessions at 9:30, each estimated only from the nights before it: &quot;right way&quot; counts the nights
-        it called 1% or more, &quot;in range&quot; how often the open fell inside that morning&apos;s 9:30 range (narrower
-        than the range shown earlier in the night). Past behaviour, not a forecast.
-        {data.built_at ? ` Ratios and records as of ${nyTime(data.built_at)}.` : ""}
-      </p>
+      {space ? (
+        <p className="text-xs text-zinc-500">
+          Each space stock&apos;s open from the market&apos;s move since the last close: the Nasdaq 100 ETF (QQQ), its latest
+          trade outside the session (the feed runs 15 minutes late), at the stock&apos;s own ratio over the last 120
+          sessions. From {data.own_from ?? "08:00"} New York time on the morning of the open, a stock that traded in
+          the last hour is estimated from its own last trade before the open instead. SpaceX (SPCX) is one of the
+          stocks, not their driver: tested alone, it pointed to the others&apos; opens worse than the market did.
+          Replayed over March to December 2026: with no estimate the typical miss was 1.5 points; from the market 1.1
+          at 4:30 AM and 0.9 at 9 AM; from the stock&apos;s own last trade 0.8 at 9 AM. The range is as wide as nine of
+          the fit&apos;s misses in ten at 9:30, widened a little for the hours left; it held 86% to 90% of opens at every
+          hour. The record is read as in the section above. Past behaviour, not a forecast.
+        </p>
+      ) : (
+        <p className="text-xs text-zinc-500">
+          Each stock&apos;s open from two moves since the last close: its coin&apos;s (bitcoin, or ether for BMNR and SBET)
+          and the chip stocks&apos; (the chip ETF SMH: its latest trade outside the session, about 15 minutes old), each at
+          the stock&apos;s own ratio over the last 120 sessions. From {data.own_from ?? "08:00"} New York time on the
+          morning of the open, a stock that traded in the last hour is estimated from its own last trade before the
+          open instead (&quot;its last trade&quot; and its time; the feed runs 15 minutes late), which by then says more than
+          either. The range is as wide as nine of its misses in ten at 9:30, widened for the hours left to the open;
+          it held 84% to 88% of opens at every hour from 8 PM to 9 AM, March to December 2026. The record replays the
+          last 60 sessions at 9:30, each estimated only from the nights before it: &quot;right way&quot; counts the nights
+          it called 1% or more, &quot;in range&quot; how often the open fell inside that morning&apos;s 9:30 range (narrower
+          than the range shown earlier in the night). Past behaviour, not a forecast.
+          {data.built_at ? ` Ratios and records as of ${nyTime(data.built_at)}.` : ""}
+        </p>
+      )}
     </div>
   );
 }

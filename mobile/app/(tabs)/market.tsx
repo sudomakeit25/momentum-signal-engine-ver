@@ -23,7 +23,15 @@ import {
   SqueezeCandidate,
 } from "../../src/lib/api";
 import { actionLabel, entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
-import { btcHeadline, btcPollMs, btcRecordLine, btcStockLine } from "../../src/lib/btcOpen";
+import {
+  btcHeadline,
+  btcPollMs,
+  btcRecordLine,
+  btcStockLine,
+  groupStocks,
+  marketHeadline,
+  type OpenGroup,
+} from "../../src/lib/btcOpen";
 import {
   SORT_LABEL,
   bigDays,
@@ -113,7 +121,8 @@ export default function MarketScreen() {
           loading={squeeze.isLoading}
         />
         <TonightCard />
-        <BtcOpenCard />
+        <BtcOpenCard group="crypto" />
+        <BtcOpenCard group="space" />
         <OvernightCard />
         <WholeMarketCard />
         <BigMoversCard />
@@ -917,11 +926,12 @@ function BigMoversCard() {
   );
 }
 
-// Crypto points to the open (GET /btc-open): crypto stocks' opening gaps from
-// their coin's move since the last close.
+// The open estimate (GET /btc-open), one card for each of its sections: the
+// crypto stocks from their coin's and the chip stocks' moves since the last
+// close, the space stocks from the market's. Both cards share one request.
 const BTC_OPEN_ROWS = 8;
 
-function BtcOpenCard() {
+function BtcOpenCard({ group }: { group: OpenGroup }) {
   const [all, setAll] = useState(false);
   const q = useQuery({
     queryKey: ["btc-open"],
@@ -931,17 +941,21 @@ function BtcOpenCard() {
     refetchInterval: (query) => btcPollMs(query.state.data),
   });
   const d = q.data?.ok ? q.data : null;
+  const space = group === "space";
+  const stocks = d ? groupStocks(d.stocks, group) : [];
+  // the space card only once there are space stocks to show (the crypto card says what went wrong)
+  if (space && stocks.length === 0) return null;
   return (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>CRYPTO POINTS TO THE OPEN</Text>
+      <Text style={styles.cardTitle}>{space ? "SPACE STOCKS: ESTIMATED OPEN" : "CRYPTO POINTS TO THE OPEN"}</Text>
       {q.isLoading ? (
         <ActivityIndicator color={colors.primary} />
       ) : !d ? (
         <Text style={styles.muted}>{q.data?.note ?? "Could not load the estimate."}</Text>
       ) : (
         <>
-          <Text style={[styles.muted, { fontSize: 11, marginBottom: 4 }]}>{btcHeadline(d)}</Text>
-          {(all ? d.stocks : d.stocks.slice(0, BTC_OPEN_ROWS)).map((s) => (
+          <Text style={[styles.muted, { fontSize: 11, marginBottom: 4 }]}>{space ? marketHeadline(d) : btcHeadline(d)}</Text>
+          {(all ? stocks : stocks.slice(0, BTC_OPEN_ROWS)).map((s) => (
             <Link key={s.symbol} href={`/instrument/${s.symbol}`} asChild>
               <Pressable
                 style={({ pressed }) => [
@@ -957,10 +971,10 @@ function BtcOpenCard() {
               </Pressable>
             </Link>
           ))}
-          {d.stocks.length > BTC_OPEN_ROWS ? (
+          {stocks.length > BTC_OPEN_ROWS ? (
             <Pressable onPress={() => setAll(!all)} style={{ paddingTop: 6 }}>
               <Text style={[styles.muted, { fontSize: 11 }]}>
-                {all ? "Show fewer" : `Show all ${d.stocks.length}`}
+                {all ? "Show fewer" : `Show all ${stocks.length}`}
               </Text>
             </Pressable>
           ) : null}

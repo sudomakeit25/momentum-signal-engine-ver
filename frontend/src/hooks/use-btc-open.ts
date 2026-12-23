@@ -1,13 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 
-// GET /btc-open (src/scanner/btc_open.py): the crypto stocks' opening gaps
-// from their coin's and the chip stocks' moves since the last close and, on
-// the morning of the open, from each stock's own pre-market price.
+// GET /btc-open (src/scanner/btc_open.py): stocks' opening gaps from their
+// driver's move since the last close (a coin and the chip stocks for the
+// crypto stocks, the market for the space stocks) and, on the morning of the
+// open, from each stock's own last trade before it.
+export type OpenGroup = "crypto" | "space";
+
 export interface BtcOpenStock {
   symbol: string;
-  driver?: string; // "BTC/USD" or "ETH/USD"
-  driver_name?: string; // "bitcoin" or "ether"
+  group?: OpenGroup; // the page's section (servers from before the space stocks send none: crypto)
+  driver?: string; // "BTC/USD", "ETH/USD" or "QQQ"
+  driver_name?: string; // "bitcoin", "ether" or "the Nasdaq 100"
   ratio: number; // its gap per 1% of its coin's move, with nothing else known
   coin_weight?: number; // fitted with the chip stocks: per 1% of its coin's move
   chip_ratio?: number; // and per 1% of the chip ETF's (0: its coin alone)
@@ -79,6 +83,20 @@ export function coinMovesLine(coins: Record<string, CoinMove>, chip?: ChipMove |
   return `${line.charAt(0).toUpperCase()}${line.slice(1)}${missing.length ? ` (${missing.join(", ")})` : ""}`;
 }
 
+// "The Nasdaq 100 -0.50%": the ETF drivers that have traded since the close ("" when none has)
+export function marketMovesLine(markets?: Record<string, ChipMove> | null): string {
+  const signed = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+  const line = Object.values(markets ?? {})
+    .filter((m) => m.move_pct != null)
+    .map((m) => `${m.name} ${signed(m.move_pct as number)}`)
+    .join(", ");
+  return `${line.charAt(0).toUpperCase()}${line.slice(1)}`;
+}
+
+// the stocks of one section, in the order sent
+export const groupStocks = (stocks: BtcOpenStock[], group: OpenGroup) =>
+  stocks.filter((s) => (s.group ?? "crypto") === group);
+
 // a chip ratio this small is not shown: the stock follows its coin alone (MSTR, COIN)
 const CHIP_SHOWN = 0.05;
 export const usesChips = (s: Pick<BtcOpenStock, "chip_ratio">) => Math.abs(s.chip_ratio ?? 0) >= CHIP_SHOWN;
@@ -109,6 +127,7 @@ export interface BtcOpen {
   coins?: Record<string, CoinMove>;
   btc?: { at_close: number | null; now: number | null; move_pct: number | null };
   chip?: ChipMove | null;
+  markets?: Record<string, ChipMove>; // the ETF drivers since their close ({"QQQ": ...}); none in the session
   own_from?: string; // "08:00": from then a stock's own last trade is its estimate
   stocks: BtcOpenStock[];
   note?: string;

@@ -1,11 +1,13 @@
-// GET /btc-open (src/scanner/btc_open.py): crypto stocks' opening gaps from
-// their coin's move since the last close (bitcoin, or ether for BMNR and SBET)
-// and the chip stocks', and on the morning of the open from each stock's own
-// pre-market price.
+// GET /btc-open (src/scanner/btc_open.py): stocks' opening gaps from their
+// driver's move since the last close (a coin and the chip stocks for the
+// crypto stocks, the market for the space stocks), and on the morning of the
+// open from each stock's own last trade before it.
+export type OpenGroup = "crypto" | "space";
 export type BtcOpenStock = {
   symbol: string;
-  driver?: string; // "BTC/USD" or "ETH/USD"
-  driver_name?: string; // "bitcoin" or "ether"
+  group?: OpenGroup; // the card it belongs to (servers from before the space stocks send none: crypto)
+  driver?: string; // "BTC/USD", "ETH/USD" or "QQQ"
+  driver_name?: string; // "bitcoin", "ether" or "the Nasdaq 100"
   ratio: number; // its gap per 1% of its coin's move, with nothing else known
   coin_weight?: number; // fitted with the chip stocks: per 1% of its coin's move
   chip_ratio?: number; // and per 1% of the chip ETF's (0: its coin alone)
@@ -43,6 +45,7 @@ export type BtcOpen = {
   coins?: Record<string, CoinMove>;
   btc?: { at_close: number | null; now: number | null; move_pct: number | null };
   chip?: (CoinMove & { symbol: string; as_of: string | null }) | null; // the chip ETF since its close
+  markets?: Record<string, CoinMove & { symbol: string; as_of: string | null }>; // the ETF drivers ({"QQQ": ...})
   stocks: BtcOpenStock[];
   note?: string;
 };
@@ -65,6 +68,22 @@ export function btcHeadline(d: Pick<BtcOpen, "phase" | "btc" | "coins" | "closes
   const notes = coins.filter((c) => c.move_pct == null).map((c) => `${c.name} price unavailable`);
   if (d.closes_final === false) notes.push("closing prices not final yet");
   const settling = notes.length ? ` (${notes.join(", ")})` : "";
+  return `${line.charAt(0).toUpperCase()}${line.slice(1)} since the last close${settling}`;
+}
+
+// the stocks of one card, in the order sent
+export const groupStocks = (stocks: BtcOpenStock[], group: OpenGroup) =>
+  stocks.filter((s) => (s.group ?? "crypto") === group);
+
+// "The Nasdaq 100 -0.50% since the last close" for the space stocks' card, or the session line
+export function marketHeadline(d: Pick<BtcOpen, "phase" | "markets" | "closes_final">): string {
+  if (d.phase === "session") return "Session open: what the estimate said at 9:30 against the actual open";
+  const moves = Object.values(d.markets ?? {})
+    .filter((m) => m.move_pct != null)
+    .map((m) => `${m.name} ${signed(m.move_pct as number, 2)}`);
+  if (moves.length === 0) return "The Nasdaq 100 has not traded since the close yet";
+  const line = moves.join(", ");
+  const settling = d.closes_final === false ? " (closing prices not final yet)" : "";
   return `${line.charAt(0).toUpperCase()}${line.slice(1)} since the last close${settling}`;
 }
 

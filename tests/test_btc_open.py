@@ -993,7 +993,7 @@ def test_trades_since_the_close_are_kept_a_minute(monkeypatch):
     close = at(2026, 12, 21, 16, 0)
     # a trade at or before the close is the session's, not news since it
     assert bo._ext(close) == {"SMH": (431.2, at(2026, 12, 21, 20, 30))}
-    assert calls == [bo.SYMBOLS + [bo.CHIP]]
+    assert calls == [bo.SYMBOLS + [bo.CHIP, bo.MARKET]]                # the stocks, the chip ETF and the market
     bo._ext(close)
     assert len(calls) == 1
     bo._cache["ext_at"] -= bo.EXT_CACHE_SECONDS
@@ -1054,7 +1054,7 @@ def test_the_chip_etfs_close_is_read_with_the_stocks(world, monkeypatch):
     monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: asked.append(list(syms)) or {
         "CLSK": pd.DataFrame({"close": [5.0, 5.11]}, index=index), "SMH": pd.DataFrame({"close": [450.0, 440.0]}, index=index)})
     v = bo.view(now=at(2026, 12, 21, 17, 10))
-    assert asked == [bo.SYMBOLS + [bo.CHIP]] and v["chip"]["at_close"] == 440.0
+    assert asked == [bo.SYMBOLS + [bo.CHIP, bo.MARKET]] and v["chip"]["at_close"] == 440.0
 
 
 def test_a_chip_trade_from_the_session_or_a_wild_one_is_not_used(world, monkeypatch):
@@ -1164,6 +1164,199 @@ def test_during_the_session_what_the_fit_said_includes_the_chips(world, monkeypa
     world["built"]["stocks"]["CLSK"]["last_night_chip"] = None          # the chip ETF's gap not known that night
     (s,) = bo.view(now=at(2026, 12, 21, 11, 0))["stocks"]
     assert s["today"]["said_gap_pct"] == round(1.0 * -1.48, 2) and "chip_pct" not in s["today"]     # the coin alone
+
+
+# ---- the space stocks: the market is their driver
+
+def test_every_stock_has_one_driver_a_group_and_a_name():
+    assert len(bo.SYMBOLS) == len(set(bo.SYMBOLS)) == 32
+    assert bo._coins() == [bo.BTC, bo.ETH] and bo._etf_drivers() == [bo.MARKET] and bo._other_symbols() == ["SMH", "QQQ"]
+    assert set(bo.GROUP_OF) == set(bo.COIN_NAMES) == set(bo.DRIVERS)
+    assert {bo.GROUP_OF[bo.DRIVER_OF[s]] for s in ("CLSK", "SBET")} == {"crypto"}
+    assert {bo.GROUP_OF[bo.DRIVER_OF[s]] for s in bo.DRIVERS[bo.MARKET]} == {"space"}
+    assert bo.DRIVER_OF["SPCX"] == bo.DRIVER_OF["RKLB"] == "QQQ"       # SpaceX is a stock here, not the others' driver
+    assert set(bo.CHIP_FOR) == set(bo.COINS) and bo.MARKET not in bo.CHIP_FOR
+    assert bo.MARKET not in bo.SYMBOLS and bo.CHIP not in bo.SYMBOLS
+
+
+def test_nights_for_a_stock_whose_driver_is_an_etf():
+    d23, d24, d28 = date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 28)
+    sessions = [(d23, at(2026, 12, 23, 9, 30), at(2026, 12, 23, 16, 0)),
+                (d24, at(2026, 12, 24, 9, 30), at(2026, 12, 24, 13, 0)),
+                (d28, at(2026, 12, 28, 9, 30), at(2026, 12, 28, 16, 0))]
+    stock = pd.DataFrame({"open": [10.0, 10.3, 9.9], "close": [10.0, 10.4, 10.0]}, index=[d23, d24, d28])
+    qqq = pd.DataFrame({"open": [600.0, 606.0, 594.0], "close": [600.0, 600.0, 599.0]}, index=[d23, d24, d28])
+    n = bo.nights(sessions, None, stock, driver=qqq)                    # no coin: the ETF's own gap is its move
+    assert list(n.index) == [d24, d28]
+    assert n.loc[d24, "btc"] == pytest.approx(1.0) and n.loc[d28, "btc"] == pytest.approx(-1.0)
+    assert n.loc[d24, "gap"] == pytest.approx(3.0) and np.isnan(n["chip"]).all()
+    # a night the ETF has no bar for is left out (both nights touch the 24th)
+    assert list(bo.nights(sessions, None, stock, driver=qqq.drop(index=d24)).index) == []
+    assert list(bo.nights(sessions, None, stock, driver=qqq.drop(index=d28)).index) == [d24]
+    assert list(bo.nights(sessions, None, stock, driver=pd.DataFrame()).index) == []
+    # and with the chip ETF's bars too, both columns are there
+    both = bo.nights(sessions, None, stock, qqq, driver=qqq)
+    assert both.loc[d24, "chip"] == pytest.approx(1.0) and both.loc[d24, "btc"] == pytest.approx(1.0)
+
+
+def market_history(ratio=1.2):
+    """A year of sessions where the stock gaps `ratio` times the market ETF's own gap."""
+    sessions, btc, clsk, chip = history_with_chips()
+    rng = np.random.default_rng(23)
+    days = list(chip.index)
+    qqq_close, close, qqq, stock = 600.0, 50.0, [], []
+    for d in days:
+        gap = rng.normal(0, 0.8)
+        qqq_open = qqq_close * (1 + gap / 100)
+        qqq_close = qqq_open * (1 + rng.normal(0, 0.8) / 100)
+        qqq.append({"open": qqq_open, "close": qqq_close})
+        op = close * (1 + (ratio * gap + rng.normal(0, 0.3)) / 100)
+        close = op * (1 + rng.normal(0, 2) / 100)
+        stock.append({"open": op, "close": close})
+    return sessions, btc, clsk, chip, pd.DataFrame(qqq, index=days), pd.DataFrame(stock, index=days)
+
+
+def test_build_fits_the_markets_stocks_to_the_markets_own_gap(monkeypatch):
+    sessions, btc, clsk, chip, qqq, rklb = market_history()
+    asked = []
+    monkeypatch.setattr(bo, "_sessions", lambda start, end: sessions)
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {bo.BTC: btc})
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: asked.append(list(syms)) or {
+        "CLSK": clsk, "RKLB": rklb, "SMH": chip, "QQQ": qqq})
+    use_drivers(monkeypatch, {bo.BTC: ["CLSK"], bo.MARKET: ["RKLB"]})
+    out = bo._build(at(2026, 12, 18, 17, 0))
+    assert asked == [["CLSK", "RKLB", "SMH", "QQQ"]]
+    s = out["stocks"]["RKLB"]
+    # one driver, the market; not fitted to the chips though their bars are there
+    assert s["fit"]["ratio"] == pytest.approx(1.2, abs=0.1) and s["fit"]["chip_ratio"] == 0.0 and s["last_night_chip"] is None
+    assert s["fit"]["coin_ratio"] == s["fit"]["ratio"] and s["fit"]["coin_range_miss"] == s["fit"]["range_miss"]
+    d18, d17 = date(2026, 12, 18), date(2026, 12, 17)
+    assert s["last_night"][0] == d18
+    assert s["last_night"][1] == pytest.approx((qqq.loc[d18, "open"] / qqq.loc[d17, "close"] - 1) * 100)
+    assert s["last_night"][2] == pytest.approx((rklb.loc[d18, "open"] / rklb.loc[d17, "close"] - 1) * 100)
+    assert s["record"]["days"] == bo.RECORD_SESSIONS and s["record"]["median_miss"] < 0.5
+    # the coin's stock beside it is as before: its coin and the chips
+    assert out["stocks"]["CLSK"]["fit"]["chip_ratio"] == pytest.approx(1.0, abs=0.12)
+    assert out["drivers"] == {bo.BTC: ["CLSK"], bo.MARKET: ["RKLB"]}
+
+
+def test_a_market_stock_without_the_markets_bars_is_left_out_and_no_coins_means_no_crypto_feed(monkeypatch):
+    sessions, btc, clsk, chip, qqq, rklb = market_history()
+    monkeypatch.setattr(bo, "_sessions", lambda start, end: sessions)
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: pytest.fail("no coin among the drivers: the crypto feed is not asked"))
+    use_drivers(monkeypatch, {bo.MARKET: ["RKLB"]})
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {"RKLB": rklb, "QQQ": qqq})
+    assert set(bo._build(at(2026, 12, 18, 17, 0))["stocks"]) == {"RKLB"}
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {"RKLB": rklb})          # the market's bars missing
+    with pytest.raises(RuntimeError):
+        bo._build(at(2026, 12, 18, 17, 0))
+    assert bo._live(at(2026, 12, 18, 16, 0), at(2026, 12, 18, 17, 0)) == {}
+
+
+def test_the_crypto_feed_is_asked_for_the_coins_only(monkeypatch):
+    import alpaca.data.historical as hist
+    seen = {}
+
+    class Fake:
+        def get_crypto_bars(self, req):
+            seen["bars"] = list(req.symbol_or_symbols)
+            return type("R", (), {"df": pd.DataFrame()})()
+
+        def get_crypto_latest_trade(self, req):
+            seen["trades"] = list(req.symbol_or_symbols)
+            return {bo.BTC: type("T", (), {"price": 45000.0})()}
+
+    monkeypatch.setattr(hist, "CryptoHistoricalDataClient", Fake)
+    out = bo._coin_bars(at(2026, 12, 18, 15, 0), at(2026, 12, 18, 17, 0))
+    assert seen["bars"] == [bo.BTC, bo.ETH] and set(out) == {bo.BTC, bo.ETH}          # the market is not a coin
+    assert bo._coin_now() == {bo.BTC: 45000.0, bo.ETH: None} and seen["trades"] == [bo.BTC, bo.ETH]
+
+
+def with_space(world, monkeypatch, trades, qqq_close=600.0):
+    """RKLB beside CLSK: fitted to the market alone (1.2 x QQQ), with the market's close in the daily bars."""
+    fit = {**FIT, "ratio": 1.2, "coin_ratio": 1.2, "coin_range_miss": 2.4}
+    world["built"]["stocks"]["RKLB"] = {"fit": fit, "record": RECORD, "fit_before_last": fit,
+                                        "last_night": (date(2026, 12, 21), -0.5, -1.3), "last_night_chip": None}
+    index = [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]       # 12-22: a partial pre-market bar
+    closes = {"CLSK": [5.0, 5.11, 9.99], "RKLB": [55.0, 56.0, 99.0], "SMH": [450.0, 440.0, 999.0]}
+    if qqq_close is not None:
+        closes["QQQ"] = [660.0, qqq_close, 999.0]
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {s: pd.DataFrame({"close": c}, index=index) for s, c in closes.items()})
+    monkeypatch.setattr(bo, "_ext_trades", lambda symbols: trades)
+    bo._cache.update(ext=None, closes=None)
+
+
+def test_a_space_stock_is_estimated_from_the_markets_move(world, monkeypatch):
+    with_space(world, monkeypatch, {"QQQ": (597.0, at(2026, 12, 21, 20, 30)), "SMH": (431.2, at(2026, 12, 21, 20, 30))})
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["markets"] == {"QQQ": {"symbol": "QQQ", "name": "the Nasdaq 100", "at_close": 600.0, "now": 597.0,
+                                    "move_pct": -0.5, "as_of": "2026-12-21T20:30-05:00"}}
+    assert set(v["coins"]) == {bo.BTC, bo.ETH}                          # the coins only, as older app builds read them
+    clsk, rklb = v["stocks"]
+    assert (clsk["symbol"], clsk["group"], clsk["driver"]) == ("CLSK", "crypto", bo.BTC)
+    assert (rklb["symbol"], rklb["group"], rklb["driver"], rklb["driver_name"]) == ("RKLB", "space", "QQQ", "the Nasdaq 100")
+    assert rklb["method"] == "model" and rklb["gap_pct"] == -0.6 and rklb["open"] == round(56.0 * (1 - 0.6 / 100), 2)
+    assert rklb["coin_part"] == -0.6 and rklb["chip_part"] is None and rklb["chip_ratio"] == 0.0 and rklb["ratio"] == 1.2
+    # its range widens far less with the hours left than a coin's stock's
+    band = bo.widened(2.4, 12.5, 0.02)
+    assert rklb["band"] == round(band, 2) == round(2.4 * (1 + 0.02 * 12.5) ** 0.5, 2) and band < bo.widened(2.4, 12.5)
+    assert rklb["low"] == round(56.0 * (1 + (-0.6 - band) / 100), 2) and rklb["high"] == round(56.0 * (1 + (-0.6 + band) / 100), 2)
+    # the coin's stock is untouched by the market's move, and the market's stock by the coin's and the chips'
+    assert clsk["gap_pct"] == round(1.1 * COIN_MOVE, 2) and clsk["band"] == round(bo.widened(2.4, 12.5), 2)
+
+
+def test_no_estimate_for_a_space_stock_until_the_market_has_traded_since_the_close(world, monkeypatch):
+    with_space(world, monkeypatch, {"QQQ": (597.0, at(2026, 12, 21, 16, 0))})            # at the close: the session's
+    v = bo.view(now=at(2026, 12, 21, 16, 30))
+    clsk, rklb = v["stocks"]
+    assert v["markets"]["QQQ"] == {"symbol": "QQQ", "name": "the Nasdaq 100", "at_close": 600.0, "now": None,
+                                   "move_pct": None, "as_of": None}
+    assert "gap_pct" not in rklb and "method" not in rklb and "last_close" not in rklb
+    assert clsk["method"] == "model"                                    # bitcoin trades on: its stocks have theirs
+    with_space(world, monkeypatch, {"QQQ": (700.0, at(2026, 12, 21, 20, 0))})            # +16.7%: a bad print
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["markets"]["QQQ"]["move_pct"] is None and "gap_pct" not in v["stocks"][1]
+    with_space(world, monkeypatch, {"QQQ": (597.0, at(2026, 12, 21, 20, 30))}, qqq_close=None)   # no close for the market
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["markets"]["QQQ"]["at_close"] is None and "gap_pct" not in v["stocks"][1]
+
+
+def test_a_space_stock_too_is_estimated_from_its_own_last_trade_from_8(world, monkeypatch):
+    with_space(world, monkeypatch, {"QQQ": (597.0, at(2026, 12, 22, 8, 12)), "RKLB": (55.2, at(2026, 12, 22, 8, 10))})
+    v = bo.view(now=at(2026, 12, 22, 8, 30))
+    rklb = v["stocks"][1]
+    gap = (55.2 / 56.0 - 1) * 100
+    band = bo.own_range(2.4, 1 + 20 / 60)
+    assert rklb["method"] == "own" and rklb["open"] == 55.2 and rklb["gap_pct"] == round(gap, 2) and rklb["band"] == round(band, 2)
+    assert rklb["model_gap_pct"] == -0.6 and rklb["own_at"] == "2026-12-22T08:10-05:00"
+    v = bo.view(now=at(2026, 12, 22, 7, 59))                            # a minute before 8: the market's move still
+    assert v["stocks"][1]["method"] == "model" and v["stocks"][1]["gap_pct"] == -0.6
+    # even without the market's move, its own trade stands
+    with_space(world, monkeypatch, {"RKLB": (55.2, at(2026, 12, 22, 8, 10))})
+    rklb = bo.view(now=at(2026, 12, 22, 8, 30))["stocks"][1]
+    assert rklb["method"] == "own" and "model_gap_pct" not in rklb and "coin_part" not in rklb
+
+
+def test_the_view_does_not_raise_without_a_coin_among_the_drivers(world, monkeypatch):
+    with_space(world, monkeypatch, {"QQQ": (597.0, at(2026, 12, 21, 20, 30))})
+    use_drivers(monkeypatch, {bo.MARKET: ["RKLB"]})
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: pytest.fail("the crypto feed is not asked"))
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["ok"] and v["coins"] == {} and v["btc"] == {"at_close": None, "now": None, "move_pct": None}
+    (rklb,) = v["stocks"]
+    assert rklb["gap_pct"] == -0.6 and rklb["group"] == "space"
+    assert "Nasdaq" not in v["note"] and "QQQ" in v["note"]
+
+
+def test_during_the_session_a_space_stock_shows_what_the_market_said(world, monkeypatch):
+    with_space(world, monkeypatch, {"QQQ": (597.0, at(2026, 12, 21, 20, 30))})
+    v = bo.view(now=at(2026, 12, 21, 11, 0))
+    assert v["phase"] == "session" and v["markets"] == {} and v["chip"] is None
+    rklb = v["stocks"][1]
+    assert rklb["group"] == "space"
+    assert rklb["today"] == {"date": "2026-12-21", "coin_pct": -0.5, "btc_pct": -0.5, "said_gap_pct": -0.6,
+                             "actual_gap_pct": -1.3, "miss": -0.7}
+    assert "gap_pct" not in rklb
 
 
 def test_route(monkeypatch):

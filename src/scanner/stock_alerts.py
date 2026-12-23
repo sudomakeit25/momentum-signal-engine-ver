@@ -101,7 +101,8 @@ def gap_alerts(v: dict, now_et: datetime) -> list[dict]:
     last_close, nxt = datetime.fromisoformat(v["last_close_at"]), datetime.fromisoformat(v["next_open_at"])
     if not last_close + GAP_AFTER_CLOSE <= now_et <= nxt - GAP_BEFORE_OPEN:
         return []
-    coins = v.get("coins") or {}
+    # each stock's driver and its move: a coin, or for the space stocks the market
+    coins = {**(v.get("coins") or {}), **(v.get("markets") or {})}
     out = []
     for s in v.get("stocks", []):
         gap = s.get("gap_pct")
