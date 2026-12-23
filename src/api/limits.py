@@ -100,13 +100,33 @@ def _finite(value):
     return value
 
 
+MAX_ECHO = 120      # characters of an offending value sent back in a refusal
+
+
+def _brief(value):
+    """An offending input as it is sent back: a short value as it is, a long
+    text cut, a whole body or list only described. FastAPI quotes the input in
+    full: a refused 200 KB body was answered with 200 KB."""
+    if isinstance(value, str):
+        return value if len(value) <= MAX_ECHO else value[:MAX_ECHO] + "..."
+    if isinstance(value, dict):
+        return f"(an object with {len(value)} fields)"
+    if isinstance(value, (list, tuple)):
+        return f"(a list of {len(value)} items)"
+    return value
+
+
 async def _validation_error(request, exc):
     """HTTP 422 for a request that fails validation. FastAPI's own answer
     quotes the offending input, and a NaN in a JSON body cannot be written
     as JSON: the refusal itself failed with HTTP 500."""
     from fastapi.encoders import jsonable_encoder
     from fastapi.responses import JSONResponse
-    return JSONResponse(status_code=422, content={"detail": _finite(jsonable_encoder(exc.errors()))})
+    errors = _finite(jsonable_encoder(exc.errors()))
+    for error in errors if isinstance(errors, list) else []:
+        if isinstance(error, dict) and "input" in error:
+            error["input"] = _brief(error["input"])
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 def install(app) -> None:

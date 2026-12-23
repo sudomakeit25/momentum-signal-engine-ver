@@ -693,6 +693,29 @@ class TestValidationAnswer:
     def test_an_ordinary_validation_error_is_unchanged(self, api):
         r = api.post("/trading/order", json={"symbol": "NVDA"})
         assert r.status_code == 422 and {d["loc"][-1] for d in r.json()["detail"]} == {"qty", "side"}
+        r = api.get("/journal/trades/t1/close")                                  # not allowed for GET: untouched
+        assert r.status_code == 405
+        r = api.post("/journal/trades", params={"symbol": "NVDA", "shares": "many", "entry_price": "1"})
+        assert r.json()["detail"][0]["input"] == "many"                           # a short value is quoted as it was
+
+    def test_a_refusal_does_not_send_the_offending_input_back_whole(self, api):
+        """A 5,000 character query value came back in full; a refused body of
+        200 KB would have been answered with 200 KB."""
+        r = api.post("/watchlist/sync", params={"symbols": "A" * 5000})
+        assert r.status_code == 422 and len(r.content) < 600
+        assert r.json()["detail"][0]["input"] == "A" * limits.MAX_ECHO + "..."
+        r = api.post("/trading/order", json={"symbol": "NVDA", "note": "x" * 100_000})
+        assert r.status_code == 422 and len(r.content) < 600
+        assert all(d["input"] == "(an object with 2 fields)" for d in r.json()["detail"])
+        r = api.post("/portfolio/analyze", json={"holdings": "not a list " * 5000})
+        assert r.status_code == 422 and len(r.content) < 600
+
+    @pytest.mark.parametrize("value, expected", [
+        ("short", "short"), ("x" * 120, "x" * 120), ("x" * 121, "x" * 120 + "..."), (5, 5), (None, None), (1.5, 1.5),
+        ({"a": 1, "b": 2}, "(an object with 2 fields)"), ([1, 2, 3], "(a list of 3 items)"), ((1,), "(a list of 1 items)"),
+    ])
+    def test_brief(self, value, expected):
+        assert limits._brief(value) == expected
 
 
 def test_nan_is_what_the_json_encoder_refuses():
