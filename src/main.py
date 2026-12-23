@@ -49,6 +49,7 @@ _REFRESH_INTERVAL = 600  # 10 min — dynamic universe is ~2k stocks, gives scan
 # Intraday-pattern scan runs on its own faster cadence and only during
 # regular US market hours. Universe is capped — see _intraday_universe().
 _INTRADAY_INTERVAL = 300  # 5 min
+_SEEN_RETRY_SECONDS = 60  # how soon the intraday loop asks again for a sent-list it could not read
 _stop_event = threading.Event()
 
 
@@ -124,6 +125,41 @@ def signal_key(s) -> str:
     return f"{s.symbol}:{s.action.value}"
 
 
+def _seen_record(load) -> tuple[bool, set[str], str]:
+    """(known, keys, day) from one of redis_store's sent-list loaders. known
+    is False when the read failed: the loop then asks again next cycle, and
+    meanwhile sends nothing and saves nothing, because saving would put an
+    empty list over the stored one."""
+    try:
+        loaded = load()
+    except Exception as e:
+        logger.warning("Sent-list read failed: %s", str(e)[:160])
+        loaded = None
+    if loaded is None:
+        return False, set(), ""
+    keys, day = loaded
+    return True, set(keys), str(day or "")
+
+
+def _new_daily_signals(all_signals: list, seen: set[str], known: bool = True) -> list:
+    """The daily scan's signals that have not been sent or recorded yet.
+
+    * The stored record could not be read (known False): none. Nothing is
+      sent, and nothing recorded, until it can be.
+    * No record at all (first start, or an empty one): none. Every live
+      signal is recorded without sending, so a first start does not send
+      them all.
+    * Otherwise: the signals whose key the record does not hold. That is
+      also the rule on the first scan of a new day. On an ordinary rollover
+      (the evening, UTC midnight) the record holds the whole day, so nothing
+      is new; after a night with the server down it is this morning's
+      signals, which used to be recorded as seen without ever being sent.
+    """
+    if not known or not seen:
+        return []
+    return [s for s in all_signals if signal_key(s) not in seen]
+
+
 def _build_scan_universe() -> list[str]:
     """Build the scan universe from FMP screener + user watchlist, with fallback."""
     from src.data import fmp_client
@@ -160,10 +196,13 @@ def _refresh_loop():
     from src.data.redis_store import load_seen_signals, save_seen_signals
 
     # Load persisted dedup state on boot so a Render restart doesn't mass-refire.
-    _seen_signal_keys, _seen_date = load_seen_signals()
+    # None means the read failed: it is asked again every cycle, and until it
+    # answers no signal is sent or recorded. (A failed read used to count as
+    # "nothing recorded": every live signal was then recorded as seen, unsent.)
+    _seen_known, _seen_signal_keys, _seen_date = _seen_record(load_seen_signals)
     logger.info(
-        "Auto-dispatch boot: loaded %d seen keys (date=%s)",
-        len(_seen_signal_keys), _seen_date or "none",
+        "Auto-dispatch boot: loaded %d seen keys (date=%s)%s",
+        len(_seen_signal_keys), _seen_date or "none", "" if _seen_known else " [record unreadable]",
     )
 
     # `signal_key` is defined at module scope so it's importable by tests.
@@ -208,19 +247,26 @@ def _refresh_loop():
 
             current_keys = {signal_key(s) for s in all_signals}
 
-            # Daily rollover: start a fresh seen-set BUT still seed with current
-            # keys so the rollover itself doesn't re-fire every live signal.
+            # What is new is judged against the stored record (_new_daily_signals).
+            # On a new day the record then starts again from the live keys.
             from datetime import datetime
             today_str = datetime.now().strftime("%Y-%m-%d")
-            if today_str != _seen_date:
+            if not _seen_known:
+                _seen_known, _seen_signal_keys, _seen_date = _seen_record(load_seen_signals)
+            new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known)
+            if not _seen_known:
+                logger.warning(
+                    "The record of sent signals is unreadable: %d live signals neither sent nor recorded this cycle",
+                    len(current_keys),
+                )
+            elif today_str != _seen_date:
                 logger.info(
-                    "Daily rollover: clearing %d seen keys (was %s -> %s)",
-                    len(_seen_signal_keys), _seen_date or "none", today_str,
+                    "Daily rollover: clearing %d seen keys (was %s -> %s), %d signals new since then",
+                    len(_seen_signal_keys), _seen_date or "none", today_str, len(new_signals),
                 )
                 _seen_signal_keys = set(current_keys)
                 _seen_date = today_str
                 save_seen_signals(_seen_signal_keys, _seen_date)
-                new_signals = []  # do not re-fire on rollover
             elif not _seen_signal_keys:
                 # Cold start with no persisted state: seed, don't re-fire.
                 logger.info(
@@ -229,11 +275,6 @@ def _refresh_loop():
                 )
                 _seen_signal_keys = set(current_keys)
                 save_seen_signals(_seen_signal_keys, today_str)
-                new_signals = []
-            else:
-                new_signals = [
-                    s for s in all_signals if signal_key(s) not in _seen_signal_keys
-                ]
 
             # --- Track signals for leaderboard ---
             if new_signals:
@@ -282,9 +323,11 @@ def _refresh_loop():
                 logger.info("No new signals to dispatch")
 
             # Record every currently-live key as seen and persist, so the next
-            # cycle's dedup sees them even after a restart mid-day.
-            _seen_signal_keys.update(current_keys)
-            save_seen_signals(_seen_signal_keys, today_str)
+            # cycle's dedup sees them even after a restart mid-day. Not while
+            # the stored record is unreadable: it would be replaced.
+            if _seen_known:
+                _seen_signal_keys.update(current_keys)
+                save_seen_signals(_seen_signal_keys, today_str)
 
             # (The previous 'watchlist alerts' block here double-dispatched
             # the same signals that had just gone out in the main block above.
@@ -515,7 +558,11 @@ def _intraday_scan_loop():
     )
     from datetime import datetime
 
-    seen_keys, seen_date = load_intraday_seen()
+    # None means the read failed: asked again each cycle, and nothing is
+    # scanned or sent until it answers. (A failed read used to count as "nothing
+    # sent today": the loop saved an empty set over the stored one, and every
+    # pattern, setup and whole-market V of the day went out again.)
+    seen_known, seen_keys, seen_date = _seen_record(load_intraday_seen)
     logger.info(
         "Intraday loop boot: %d seen keys (date=%s)",
         len(seen_keys), seen_date or "none",
@@ -556,6 +603,13 @@ def _intraday_scan_loop():
             if not _is_market_hours_et():
                 _stop_event.wait(_INTRADAY_INTERVAL)
                 continue
+
+            if not seen_known:
+                seen_known, seen_keys, seen_date = _seen_record(load_intraday_seen)
+                if not seen_known:
+                    logger.warning("Intraday loop: the day's sent-list is unreadable; nothing is scanned or sent this cycle")
+                    _stop_event.wait(_SEEN_RETRY_SECONDS)
+                    continue
 
             today_str = datetime.utcnow().strftime("%Y-%m-%d")
             if today_str != seen_date:

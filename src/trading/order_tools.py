@@ -7,7 +7,7 @@ import logging
 import json
 from datetime import datetime, timezone
 
-from src.data.redis_store import _get_redis
+from src.data.redis_store import _get_redis, _read_for_update
 from src.trading.paper import place_order
 
 logger = logging.getLogger("mse.order_tools")
@@ -29,9 +29,18 @@ def get_dca_schedules() -> list[dict]:
         return []
 
 
+def _for_update(key: str) -> list[dict]:
+    """The stored list, for code that will change it and write it back.
+    Raises when it cannot be read: the readers above answer a failed read
+    with an empty list, and writing that back with one change replaced the
+    whole list."""
+    redis = _get_redis()
+    return _read_for_update(redis, key, []) if redis else []
+
+
 def add_dca_schedule(symbol: str, amount: float, frequency: str = "weekly") -> dict:
     """Add a dollar-cost averaging schedule."""
-    schedules = get_dca_schedules()
+    schedules = _for_update(_DCA_KEY)
     schedule = {
         "id": f"dca_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
         "symbol": symbol.upper(),
@@ -51,7 +60,11 @@ def add_dca_schedule(symbol: str, amount: float, frequency: str = "weekly") -> d
 
 
 def remove_dca_schedule(schedule_id: str) -> bool:
-    schedules = get_dca_schedules()
+    try:
+        schedules = _for_update(_DCA_KEY)
+    except Exception as e:
+        logger.warning("DCA schedule not removed, list unreadable: %s", e)
+        return False
     schedules = [s for s in schedules if s.get("id") != schedule_id]
     redis = _get_redis()
     if redis:
@@ -96,7 +109,7 @@ def get_trailing_stops() -> list[dict]:
 
 def add_trailing_stop(symbol: str, trail_pct: float, entry_price: float) -> dict:
     """Add a trailing stop."""
-    stops = get_trailing_stops()
+    stops = _for_update(_TRAILING_KEY)
     stop = {
         "id": f"ts_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
         "symbol": symbol.upper(),

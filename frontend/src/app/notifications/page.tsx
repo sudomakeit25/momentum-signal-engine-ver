@@ -77,6 +77,10 @@ export default function NotificationsPage() {
     setMessageOk(ok);
   };
   const [loaded, setLoaded] = useState(false);
+  // The saved settings could not be loaded: what the form shows is NOT them
+  // (it is the blank defaults), so saving is off until a load works. Saving
+  // from that state used to write "alerts off, no phone" over the real ones.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [telegram, setTelegram] = useState<TelegramStatus | null>(null);
   const [tgTestStatus, setTgTestStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
   // The server's SETTINGS_KEY. Kept only in this page's memory, never stored.
@@ -128,9 +132,13 @@ export default function NotificationsPage() {
   // Load config from the backend. Without the settings key the phone number
   // and webhook address come back partly hidden; saving them unchanged keeps
   // the saved values.
-  const loadConfig = (headers: Record<string, string> = {}) =>
+  // Resolves to whether the values came back hidden; null when the load failed.
+  const loadConfig = (headers: Record<string, string> = {}): Promise<boolean | null> =>
     fetch(`${apiBase}/notifications/config`, { headers })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data) => {
         setConfig({
           webhook_url: data.webhook_url || "",
@@ -145,12 +153,14 @@ export default function NotificationsPage() {
           v_only: data.v_only || false,
         });
         setMasked(Boolean(data.masked));
+        setLoadFailed(false);
         setLoaded(true);
         return Boolean(data.masked);
       })
       .catch(() => {
+        setLoadFailed(true);
         setLoaded(true);
-        return true;
+        return null;
       });
 
   useEffect(() => {
@@ -161,7 +171,8 @@ export default function NotificationsPage() {
   const unlock = async () => {
     if (!settingsKey) return;
     const stillMasked = await loadConfig(keyHeaders());
-    if (stillMasked) say("That settings key was not accepted.", false);
+    if (stillMasked === null) say("The settings could not be loaded. Try again.", false);
+    else if (stillMasked) say("That settings key was not accepted.", false);
     else say("Settings unlocked for this visit.", true);
   };
 
@@ -192,7 +203,8 @@ export default function NotificationsPage() {
         setTimeout(() => setSaveStatus("idle"), 2000);
       } else {
         setSaveStatus("error");
-        say("Failed to save", false);
+        // the server says why (for example: the settings could not be saved, try again)
+        say(typeof data?.detail === "string" ? data.detail : "Failed to save", false);
       }
     } catch {
       setSaveStatus("error");
@@ -289,6 +301,18 @@ export default function NotificationsPage() {
         <Bell className="h-5 w-5 text-cyan-400" />
         <h1 className="text-lg font-bold">Notifications</h1>
       </div>
+
+      {loadFailed && (
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-3 text-xs text-red-300">
+          <p>
+            Your saved settings could not be loaded (the server may be waking up). What is shown below is
+            blank, not your settings, so saving is switched off until they load.
+          </p>
+          <Button variant="outline" size="sm" className="mt-2 h-7 text-xs" onClick={() => loadConfig(keyHeaders())}>
+            Try again
+          </Button>
+        </div>
+      )}
 
       {/* Auto-Alerts Toggle */}
       <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-4">
@@ -656,7 +680,7 @@ export default function NotificationsPage() {
       {/* Save button */}
       <Button
         onClick={saveConfig}
-        disabled={saveStatus === "saving"}
+        disabled={saveStatus === "saving" || loadFailed}
         className="w-full bg-cyan-600 hover:bg-cyan-700"
       >
         {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "Saved!" : "Save Configuration"}

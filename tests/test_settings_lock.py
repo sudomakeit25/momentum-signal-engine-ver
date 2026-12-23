@@ -17,8 +17,8 @@ def store(monkeypatch):
         sms_to="+15551234567", sms_method="email_gateway", sms_carrier="tmobile", sms_consent=True,
         webhook_url="https://api.telegram.org/bot123456:SECRETTOKEN/sendMessage?chat_id=9",
         webhook_platform="telegram", auto_alerts_enabled=True, min_confidence=0.55)}
-    monkeypatch.setattr(routes, "load_notification_config", lambda: saved["cfg"])
-    monkeypatch.setattr(routes, "save_notification_config", lambda c: saved.__setitem__("cfg", c))
+    monkeypatch.setattr(routes, "load_notification_config", lambda strict=False: saved["cfg"])
+    monkeypatch.setattr(routes, "save_notification_config", lambda c: saved.__setitem__("cfg", c) or True)
     monkeypatch.setattr(routes.settings if hasattr(routes, "settings") else __import__("config.settings", fromlist=["settings"]).settings,
                         "settings_key", KEY)
     return saved

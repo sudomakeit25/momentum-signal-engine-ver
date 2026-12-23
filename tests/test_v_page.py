@@ -29,8 +29,8 @@ def client(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     saved = {"cfg": dispatcher.NotificationConfig(auto_alerts_enabled=True, v_only=True)}
-    monkeypatch.setattr(routes, "load_notification_config", lambda: saved["cfg"])
-    monkeypatch.setattr(routes, "save_notification_config", lambda c: saved.__setitem__("cfg", c))
+    monkeypatch.setattr(routes, "load_notification_config", lambda strict=False: saved["cfg"])
+    monkeypatch.setattr(routes, "save_notification_config", lambda c: saved.__setitem__("cfg", c) or True)
     from config.settings import settings
     monkeypatch.setattr(settings, "settings_key", KEY)
     app = FastAPI()

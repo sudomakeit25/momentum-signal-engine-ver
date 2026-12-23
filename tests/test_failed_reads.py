@@ -1,0 +1,787 @@
+"""A failed Redis read is not "nothing stored".
+
+Readers answered a failed read (a timeout, an error) with an empty list or
+the defaults, which is fine for showing a page. But code that then changed
+the value and wrote it back replaced the stored data with almost nothing:
+
+* a delete during one failed read emptied the journal; a registration left
+  one user; a new push token removed the others;
+* the scan loops took an unreadable sent-list for "nothing sent today",
+  saved an empty one over it, and sent the day's alerts again;
+* the notification settings read as the defaults (alerts off), so every alert
+  during a Redis hiccup was skipped and still marked as sent, and a save from
+  the page dropped the phone number;
+* after a restart, one failed first read of the Scorecard and the next write
+  replaced its whole history with the newest alert.
+"""
+
+import json
+
+import pytest
+
+from src.data import redis_store
+from src.data.redis_store import ReadFailed
+
+
+class FlakyRedis:
+    """An in-memory Redis whose reads and writes can be made to fail."""
+
+    def __init__(self, data=None):
+        self.data = dict(data or {})
+        self.fail_get = self.fail_set = False
+        self.fail_next_gets = 0
+        self.gets, self.sets = [], []
+
+    def get(self, key):
+        self.gets.append(key)
+        if self.fail_get or self.fail_next_gets > 0:
+            self.fail_next_gets -= 1
+            raise TimeoutError("read timed out")
+        return self.data.get(key)
+
+    def set(self, key, value, **kwargs):
+        if self.fail_set:
+            raise TimeoutError("write timed out")
+        self.sets.append(key)
+        self.data[key] = value
+
+
+@pytest.fixture
+def redis(monkeypatch):
+    r = FlakyRedis()
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: r)
+    return r
+
+
+# ------------------------------------------------------------------ the strict reader
+
+class TestReadForUpdate:
+    def test_nothing_stored_is_the_default(self, redis):
+        assert redis_store._read_for_update(redis, "k", []) == []
+        redis.data["k"] = ""
+        assert redis_store._read_for_update(redis, "k", {}) == {}
+
+    def test_stored_json_and_an_already_decoded_value(self, redis):
+        redis.data["k"] = '[{"id": 1}]'
+        assert redis_store._read_for_update(redis, "k", []) == [{"id": 1}]
+        redis.data["k"] = {"a": 1}
+        assert redis_store._read_for_update(redis, "k", {}) == {"a": 1}
+
+    def test_a_failed_read_raises(self, redis):
+        redis.fail_get = True
+        with pytest.raises(ReadFailed):
+            redis_store._read_for_update(redis, "k", [])
+
+    @pytest.mark.parametrize("stored, default", [("{not json", []), ('{"a": 1}', []), ("[1, 2]", {}), ("5", []), ('"text"', {})])
+    def test_a_value_of_the_wrong_kind_raises(self, redis, stored, default):
+        """Never written over: it may be all there is."""
+        redis.data["k"] = stored
+        with pytest.raises(ReadFailed):
+            redis_store._read_for_update(redis, "k", default)
+
+
+# ----------------------------------------------------------------------------- journal
+
+THREE = json.dumps([{"id": "t1", "symbol": "NVDA"}, {"id": "t2", "symbol": "AMD"}, {"id": "t3", "symbol": "MU"}])
+
+
+class TestJournal:
+    def test_a_delete_during_a_failed_read_deletes_nothing(self, redis):
+        """It used to answer "deleted" and leave an empty journal."""
+        redis.data[redis_store._TRADES_KEY] = THREE
+        redis.fail_next_gets = 1
+        assert redis_store.delete_trade("t_does_not_exist") is False
+        assert redis.data[redis_store._TRADES_KEY] == THREE and redis.sets == []
+
+    def test_an_update_during_a_failed_read_changes_nothing(self, redis):
+        redis.data[redis_store._TRADES_KEY] = THREE
+        redis.fail_next_gets = 1
+        assert redis_store.update_trade("t2", {"status": "closed"}) is False
+        assert redis.data[redis_store._TRADES_KEY] == THREE
+
+    def test_a_new_trade_during_a_failed_read_is_refused(self, redis):
+        redis.data[redis_store._TRADES_KEY] = THREE
+        redis.fail_next_gets = 1
+        assert redis_store.save_trade({"symbol": "TSLA"}) is False
+        assert redis.data[redis_store._TRADES_KEY] == THREE
+
+    def test_with_a_working_store_they_all_work(self, redis):
+        redis.data[redis_store._TRADES_KEY] = THREE
+        assert redis_store.delete_trade("t1") is True
+        assert redis_store.update_trade("t2", {"status": "closed"}) is True
+        assert redis_store.save_trade({"symbol": "TSLA"}) is True
+        trades = redis_store.get_trades()
+        assert [t["symbol"] for t in trades] == ["AMD", "MU", "TSLA"] and trades[0]["status"] == "closed"
+
+    def test_a_journal_that_is_not_a_list_is_not_written_over(self, redis):
+        redis.data[redis_store._TRADES_KEY] = '{"oops": true}'
+        assert redis_store.save_trade({"symbol": "TSLA"}) is False
+        assert redis_store.delete_trade("t1") is False
+        assert redis.data[redis_store._TRADES_KEY] == '{"oops": true}'
+
+    def test_the_endpoint_says_error(self, redis):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        redis.data[redis_store._TRADES_KEY] = THREE
+        redis.fail_next_gets = 1
+        assert TestClient(app).delete("/journal/trades/t1").json() == {"status": "error"}
+        assert redis.data[redis_store._TRADES_KEY] == THREE
+
+
+# -------------------------------------------------------------------------- push tokens
+
+class TestPushTokens:
+    TOKENS = json.dumps({"ExponentPushToken[owner]": {"platform": "ios"}, "ExponentPushToken[tablet]": {"platform": "ios"}})
+
+    def test_registering_during_a_failed_read_keeps_the_others(self, redis):
+        """It used to leave only the new token."""
+        redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
+        redis.fail_next_gets = 1
+        assert redis_store.add_push_token("ExponentPushToken[new]", "ios") is False
+        assert redis.data[redis_store._PUSH_TOKENS_KEY] == self.TOKENS
+
+    def test_removing_during_a_failed_read_changes_nothing(self, redis):
+        redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
+        redis.fail_next_gets = 1
+        assert redis_store.remove_push_token("ExponentPushToken[owner]") is False
+        assert redis.data[redis_store._PUSH_TOKENS_KEY] == self.TOKENS
+
+    def test_with_a_working_store(self, redis):
+        redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
+        assert redis_store.add_push_token("ExponentPushToken[new]", "android") is True
+        assert redis_store.remove_push_token("ExponentPushToken[tablet]") is True
+        assert sorted(redis_store.get_push_tokens()) == ["ExponentPushToken[new]", "ExponentPushToken[owner]"]
+
+    def test_showing_the_tokens_still_answers_empty_on_a_failed_read(self, redis):
+        redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
+        redis.fail_get = True
+        assert redis_store.get_push_tokens() == {}
+
+
+# -------------------------------------------------------------------------------- users
+
+class TestUsers:
+    @pytest.fixture
+    def users(self, redis, monkeypatch):
+        from src.auth import users as mod
+        monkeypatch.setattr(mod, "_get_redis", lambda: redis)
+        for n in range(4):
+            assert "error" not in mod.register(f"user{n}@example.com", "secret1")
+        return mod
+
+    def test_registering_during_a_failed_read_keeps_every_account(self, users, redis):
+        """Four accounts, one registration during a timeout: one was left."""
+        before = redis.data[users._USERS_KEY]
+        redis.fail_next_gets = 1
+        got = users.register("new@example.com", "secret1")
+        assert got == {"error": users.STORE_DOWN}
+        assert redis.data[users._USERS_KEY] == before
+        assert "token" in users.login("user0@example.com", "secret1")
+
+    def test_registering_works_again_afterwards(self, users, redis):
+        redis.fail_next_gets = 1
+        users.register("new@example.com", "secret1")
+        assert "error" not in users.register("new@example.com", "secret1")
+        assert len(json.loads(redis.data[users._USERS_KEY])) == 5
+
+    def _api(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        return TestClient(app)
+
+    def test_a_password_change_during_a_failed_read_is_a_503_and_keeps_every_account(self, users, redis):
+        token = users.login("user1@example.com", "secret1")["token"]
+        before = redis.data[users._USERS_KEY]
+        redis.fail_next_gets = 1
+        r = self._api().post("/auth/change-password", json={"current_password": "secret1", "new_password": "another1"},
+                             headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 503 and redis.data[users._USERS_KEY] == before
+
+    def test_a_name_change_during_a_failed_read_is_a_503_and_keeps_every_account(self, users, redis):
+        token = users.login("user1@example.com", "secret1")["token"]
+        before = redis.data[users._USERS_KEY]
+        redis.fail_next_gets = 1
+        r = self._api().post("/auth/update-name", json={"name": "New Name"}, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 503 and redis.data[users._USERS_KEY] == before
+
+    def test_a_change_that_cannot_be_saved_says_so(self, users, redis):
+        token = users.login("user1@example.com", "secret1")["token"]
+        redis.fail_set = True
+        api = self._api()
+        r = api.post("/auth/update-name", json={"name": "New Name"}, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 503
+        r = api.post("/auth/change-password", json={"current_password": "secret1", "new_password": "another1"},
+                     headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 503
+
+    def test_both_work_with_a_working_store(self, users, redis):
+        token = users.login("user1@example.com", "secret1")["token"]
+        api = self._api()
+        assert api.post("/auth/update-name", json={"name": "New Name"}, headers={"Authorization": f"Bearer {token}"}).json() == \
+            {"status": "ok", "name": "New Name"}
+        r = api.post("/auth/change-password", json={"current_password": "secret1", "new_password": "another1"},
+                     headers={"Authorization": f"Bearer {token}"})
+        assert r.json()["status"] == "ok" and "token" in users.login("user1@example.com", "another1")
+        assert len(json.loads(redis.data[users._USERS_KEY])) == 4
+
+
+# -------------------------------------------------------------------------- order tools
+
+class TestOrderTools:
+    @pytest.fixture
+    def tools(self, redis, monkeypatch):
+        from src.trading import order_tools
+        monkeypatch.setattr(order_tools, "_get_redis", lambda: redis)
+        return order_tools
+
+    def test_adding_during_a_failed_read_keeps_the_list(self, tools, redis):
+        tools.add_dca_schedule("SPY", 100.0)
+        tools.add_dca_schedule("QQQ", 50.0)
+        tools.add_trailing_stop("NVDA", 5.0, 140.0)
+        dca, stops = redis.data[tools._DCA_KEY], redis.data[tools._TRAILING_KEY]
+        redis.fail_next_gets = 1
+        with pytest.raises(ReadFailed):
+            tools.add_dca_schedule("IWM", 25.0)
+        redis.fail_next_gets = 1
+        with pytest.raises(ReadFailed):
+            tools.add_trailing_stop("AMD", 5.0, 100.0)
+        assert redis.data[tools._DCA_KEY] == dca and redis.data[tools._TRAILING_KEY] == stops
+
+    def test_removing_during_a_failed_read_keeps_the_list(self, tools, redis):
+        first = tools.add_dca_schedule("SPY", 100.0)
+        before = redis.data[tools._DCA_KEY]
+        redis.fail_next_gets = 1
+        assert tools.remove_dca_schedule(first["id"]) is False
+        assert redis.data[tools._DCA_KEY] == before
+        assert tools.remove_dca_schedule(first["id"]) is True and tools.get_dca_schedules() == []
+
+    def test_the_endpoints_answer_503(self, tools, redis):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        api = TestClient(app)
+        assert api.post("/trading/dca", params={"symbol": "SPY", "amount": "100"}).status_code == 200
+        before = redis.data[tools._DCA_KEY]
+        redis.fail_next_gets = 1
+        assert api.post("/trading/dca", params={"symbol": "QQQ", "amount": "50"}).status_code == 503
+        redis.fail_next_gets = 1
+        assert api.post("/trading/trailing-stop", params={"symbol": "QQQ", "trail_pct": "5", "entry_price": "10"}).status_code == 503
+        assert redis.data[tools._DCA_KEY] == before
+
+
+# ------------------------------------------------------------------------ the sent-lists
+
+class TestSentLists:
+    LOADERS = [(redis_store.load_seen_signals, redis_store._SEEN_SIGNALS_KEY, redis_store._SEEN_SIGNALS_DATE_KEY),
+               (redis_store.load_intraday_seen, redis_store._INTRADAY_SEEN_KEY, redis_store._INTRADAY_SEEN_DATE_KEY)]
+
+    @pytest.mark.parametrize("load, key, date_key", LOADERS)
+    def test_a_failed_read_is_none_not_an_empty_day(self, redis, load, key, date_key):
+        redis.data[key], redis.data[date_key] = '["AMD:BUY", "WS:NVDA"]', "2026-12-23"
+        assert load() == ({"AMD:BUY", "WS:NVDA"}, "2026-12-23")
+        redis.fail_get = True
+        assert load() is None
+
+    @pytest.mark.parametrize("load, key, date_key", LOADERS)
+    def test_nothing_stored_and_no_redis_are_empty_not_none(self, redis, monkeypatch, load, key, date_key):
+        assert load() == (set(), "")
+        redis.data[date_key] = "2026-12-23"
+        assert load() == (set(), "2026-12-23")
+        monkeypatch.setattr(redis_store, "_get_redis", lambda: None)
+        assert load() == (set(), "")
+
+    @pytest.mark.parametrize("load, key, date_key", LOADERS)
+    def test_an_unparseable_list_is_a_failed_read(self, redis, load, key, date_key):
+        redis.data[key] = "{not json"
+        assert load() is None
+
+    def test_seen_record(self, redis):
+        import src.main as main
+        redis.data[redis_store._INTRADAY_SEEN_KEY] = '["AMD:v_reversal"]'
+        redis.data[redis_store._INTRADAY_SEEN_DATE_KEY] = "2026-12-23"
+        assert main._seen_record(redis_store.load_intraday_seen) == (True, {"AMD:v_reversal"}, "2026-12-23")
+        redis.fail_get = True
+        assert main._seen_record(redis_store.load_intraday_seen) == (False, set(), "")
+        assert main._seen_record(lambda: (_ for _ in ()).throw(RuntimeError("boom"))) == (False, set(), "")
+        assert main._seen_record(lambda: (set(), "")) == (True, set(), "")
+
+    def test_the_intraday_loop_waits_for_a_readable_list_and_saves_nothing_meanwhile(self):
+        """With the list unreadable the cycle ends before any scan, send or save."""
+        import inspect
+        import src.main as main
+        src = inspect.getsource(main._intraday_scan_loop)
+        gate = src.index("if not seen_known:")
+        wait = src.index("continue", gate)
+        assert "_seen_record(load_intraday_seen)" in src[gate:wait]
+        assert wait < src.index("save_intraday_seen(") < src.index("scan_intraday_patterns, pattern_symbols")
+        assert src.index("if not _is_market_hours_et():") < gate
+
+    def test_the_daily_loop_records_nothing_while_its_list_is_unreadable(self):
+        import inspect
+        import src.main as main
+        src = inspect.getsource(main._refresh_loop)
+        save = src.index("_seen_signal_keys.update(current_keys)")
+        assert "if _seen_known:" in src[save - 120:save]
+        assert src.count("save_seen_signals(") == 3                      # rollover, first start, and that one
+        for call in ("_seen_signal_keys = set(current_keys)\n                _seen_date = today_str",
+                     "_seen_signal_keys = set(current_keys)\n                save_seen_signals(_seen_signal_keys, today_str)"):
+            at = src.index(call)
+            assert "elif" in src[src.rindex("\n            el", 0, at):at]   # both sit behind `if not _seen_known:`
+
+
+class _Sig:
+    def __init__(self, symbol, action="BUY"):
+        self.symbol = symbol
+        self.action = type("A", (), {"value": action})()
+
+
+class TestNewDailySignals:
+    def _keys(self, signals):
+        return [f"{s.symbol}:{s.action.value}" for s in signals]
+
+    def test_the_ones_the_record_does_not_hold(self):
+        import src.main as main
+        live = [_Sig("AMD"), _Sig("NVDA"), _Sig("MU", "SELL"), _Sig("AMD", "SELL")]
+        got = main._new_daily_signals(live, {"AMD:BUY", "MU:SELL", "OLD:BUY"})
+        assert self._keys(got) == ["NVDA:BUY", "AMD:SELL"]
+
+    def test_an_unreadable_record_means_none(self):
+        import src.main as main
+        assert main._new_daily_signals([_Sig("AMD"), _Sig("NVDA")], {"AMD:BUY"}, known=False) == []
+        assert main._new_daily_signals([_Sig("AMD")], set(), known=False) == []
+
+    def test_no_record_at_all_means_none(self):
+        """A first start records every live signal without sending it."""
+        import src.main as main
+        assert main._new_daily_signals([_Sig("AMD"), _Sig("NVDA")], set()) == []
+
+    def test_everything_already_recorded_and_nothing_live(self):
+        import src.main as main
+        assert main._new_daily_signals([_Sig("AMD")], {"AMD:BUY"}) == []
+        assert main._new_daily_signals([], {"AMD:BUY"}) == []
+
+    def test_a_late_first_start_sends_what_is_new_since_the_last_record(self):
+        """The server slept through the morning: yesterday's record against
+        today's signals. They used to be recorded as seen, unsent."""
+        import src.main as main
+        yesterday = {"AMD:BUY", "NVDA:BUY"}
+        today = [_Sig("AMD"), _Sig("TSLA"), _Sig("NVDA", "SELL")]
+        assert self._keys(main._new_daily_signals(today, yesterday)) == ["TSLA:BUY", "NVDA:SELL"]
+
+    def test_the_rollover_no_longer_sends_nothing(self):
+        import inspect
+        import src.main as main
+        src = inspect.getsource(main._refresh_loop)
+        assert "new_signals = []  # do not re-fire on rollover" not in src
+        assert "new_signals = _new_daily_signals(all_signals, _seen_signal_keys, _seen_known)" in src
+
+
+# ------------------------------------------------------------------ notification settings
+
+class TestNotificationSettings:
+    SAVED = {"webhook_url": "https://hooks.example/abc", "webhook_platform": "discord", "sms_to": "+15551234507",
+             "sms_method": "email_gateway", "sms_carrier": "tmobile", "sms_consent": True,
+             "sms_consent_timestamp": "2026-04-05T01:32:31+00:00", "auto_alerts_enabled": True,
+             "min_confidence": 0.55, "v_only": True}
+
+    @pytest.fixture
+    def d(self, redis, monkeypatch):
+        from src.notifications import dispatcher
+        monkeypatch.setattr(dispatcher, "_get_redis", lambda: redis)
+        redis.data[dispatcher._REDIS_KEY] = json.dumps(self.SAVED)
+        return dispatcher
+
+    def test_a_failed_read_uses_the_settings_last_read(self, d, redis):
+        """Not the defaults: with alerts off every alert was skipped and marked sent."""
+        assert d.load_config().auto_alerts_enabled is True
+        redis.fail_get = True
+        got = d.load_config()
+        assert got.to_dict() == self.SAVED
+        assert got.auto_alerts_enabled is True and got.v_only is True and got.min_confidence == 0.55
+
+    def test_only_v_stays_on_through_a_failed_read(self, d, redis, monkeypatch):
+        import src.main as main
+        assert main._v_only() is True
+        redis.fail_get = True
+        assert main._v_only() is True
+
+    def test_the_copy_handed_out_cannot_change_the_remembered_one(self, d, redis):
+        d.load_config()
+        redis.fail_get = True
+        d.load_config().auto_alerts_enabled = False
+        assert d.load_config().auto_alerts_enabled is True
+
+    def test_before_any_good_read_there_is_nothing_to_fall_back_on(self, d, redis):
+        redis.fail_get = True
+        assert d.load_config().auto_alerts_enabled is False              # the defaults, as before
+        with pytest.raises(d.ConfigUnavailable):
+            d.load_config(strict=True)
+
+    def test_nothing_stored_is_the_defaults_and_not_an_error(self, d, redis):
+        del redis.data[d._REDIS_KEY]
+        assert d.load_config(strict=True).auto_alerts_enabled is False
+
+    def test_a_newer_stored_value_replaces_the_remembered_one(self, d, redis):
+        d.load_config()
+        redis.data[d._REDIS_KEY] = json.dumps({**self.SAVED, "min_confidence": 0.7})
+        assert d.load_config().min_confidence == 0.7
+        redis.fail_get = True
+        assert d.load_config().min_confidence == 0.7
+
+    def test_a_save_that_redis_did_not_take_says_so(self, d, redis):
+        """The endpoint answered "saved" and the next read undid the change."""
+        redis.fail_set = True
+        assert d.save_config(d.NotificationConfig(auto_alerts_enabled=False)) is False
+        assert not d._CONFIG_PATH.exists()                               # nor a disk copy that disagrees
+        redis.fail_set = False
+        assert d.load_config().auto_alerts_enabled is True               # the stored settings stand
+
+    def test_a_save_is_what_later_failed_reads_use(self, d, redis):
+        assert d.save_config(d.NotificationConfig(auto_alerts_enabled=True, min_confidence=0.9)) is True
+        d._CONFIG_PATH.unlink()                    # the host loses the disk copy; memory must not depend on it
+        redis.fail_get = True
+        assert d.load_config().min_confidence == 0.9
+
+    def test_without_redis_the_disk_copy_is_the_store(self, monkeypatch):
+        from src.notifications import dispatcher
+        monkeypatch.setattr(dispatcher, "_get_redis", lambda: None)
+        assert dispatcher.save_config(dispatcher.NotificationConfig(min_confidence=0.8)) is True
+        assert dispatcher.load_config(strict=True).min_confidence == 0.8
+
+    def test_an_alert_still_goes_out_while_the_settings_cannot_be_read(self, d, redis, monkeypatch):
+        """End to end through the dispatcher: an earlier cycle read the
+        settings, Redis then fails, and the pattern alert still reaches
+        Telegram. It used to be skipped as "alerts disabled"."""
+        from datetime import datetime, timezone
+        import src.data.redis_store as rs
+        from src.notifications import telegram
+        from src.scanner.intraday_patterns import IntradayPattern
+        posts = []
+
+        class Ok:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"ok": True}
+
+        monkeypatch.setattr(telegram.settings, "telegram_bot_token", "123:abc")
+        monkeypatch.setattr(telegram.settings, "telegram_chat_id", "42")
+        monkeypatch.setattr(telegram.requests, "post", lambda url, json=None, timeout=None, **kw: posts.append(json) or Ok())
+        monkeypatch.setattr(telegram.time, "sleep", lambda s: None)
+        for name in ("send_email_sms", "send_sms", "_send_text_sms", "send_webhook"):
+            monkeypatch.setattr(d, name, lambda *a, **k: False)
+        seen = {}
+        monkeypatch.setattr(d, "_recent_sms_fingerprints", lambda: dict(seen))
+        monkeypatch.setattr(d, "_record_sms_fingerprint", lambda fp: seen.__setitem__(fp, "now"))
+        monkeypatch.setattr(rs, "get_push_tokens", lambda: {})
+        monkeypatch.setattr(rs, "log_alert", lambda *a, **k: None)
+
+        def pattern(sym):
+            return IntradayPattern(symbol=sym, pattern_type="v_reversal", action="BUY", trigger_price=250.5,
+                                   extreme_price=248.0, move_pct=1.2, recovery_pct=0.8, volume_confirmed=True,
+                                   detected_at=datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc))
+
+        assert d.load_config().auto_alerts_enabled is True                # an earlier cycle
+        redis.fail_get = True
+        result = d.dispatch_intraday_patterns([pattern("AMD")])
+        assert result["telegram"] is True and len(posts) == 1 and "AMD" in posts[0]["text"]
+        # the control: had the settings never been read, the same alert is skipped
+        monkeypatch.setattr(d, "_last_config", None)
+        result = d.dispatch_intraday_patterns([pattern("NVDA")])
+        assert not result.get("telegram") and len(posts) == 1
+
+
+class TestSettingsEndpoints:
+    KEY = "k" * 24
+
+    @pytest.fixture
+    def api(self, redis, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from config.settings import settings
+        from src.api.routes import router
+        from src.notifications import dispatcher
+        monkeypatch.setattr(dispatcher, "_get_redis", lambda: redis)
+        monkeypatch.setattr(settings, "settings_key", self.KEY)
+        redis.data[dispatcher._REDIS_KEY] = json.dumps(TestNotificationSettings.SAVED)
+        app = FastAPI()
+        app.include_router(router)
+        return TestClient(app), dispatcher
+
+    def test_settings_that_cannot_be_read_are_a_503_not_the_defaults(self, api, redis):
+        client, _ = api
+        redis.fail_get = True
+        r = client.get("/notifications/config")
+        assert r.status_code == 503 and "could not be read" in r.json()["detail"]
+
+    def test_once_read_they_are_shown_through_a_failed_read(self, api, redis):
+        client, _ = api
+        assert client.get("/notifications/config").json()["auto_alerts_enabled"] is True
+        redis.fail_get = True
+        r = client.get("/notifications/config")
+        assert r.status_code == 200 and r.json()["min_confidence"] == 0.55
+
+    def test_a_save_while_they_cannot_be_read_changes_nothing(self, api, redis):
+        """The page sends the phone number partly hidden; the saved one is
+        kept from the stored settings. With those unreadable it was lost."""
+        client, d = api
+        redis.fail_get = True
+        r = client.post("/notifications/config", params={"sms_to": "•••••••07", "auto_alerts_enabled": "true"},
+                        headers={"X-Settings-Key": self.KEY})
+        assert r.status_code == 503
+        assert json.loads(redis.data[d._REDIS_KEY]) == TestNotificationSettings.SAVED
+
+    def test_a_save_keeps_the_hidden_phone_number(self, api, redis):
+        client, d = api
+        r = client.post("/notifications/config",
+                        params={"sms_to": "•••••••07", "webhook_url": "https://hooks.example/…", "sms_consent": "true",
+                                "auto_alerts_enabled": "true", "min_confidence": "0.7"},
+                        headers={"X-Settings-Key": self.KEY})
+        assert r.status_code == 200 and r.json()["status"] == "saved"
+        stored = json.loads(redis.data[d._REDIS_KEY])
+        assert stored["sms_to"] == "+15551234507" and stored["webhook_url"] == "https://hooks.example/abc"
+        assert stored["min_confidence"] == 0.7 and stored["v_only"] is True
+
+    def test_a_save_redis_did_not_take_is_a_503(self, api, redis):
+        client, d = api
+        redis.fail_set = True
+        r = client.post("/notifications/config", params={"auto_alerts_enabled": "false"}, headers={"X-Settings-Key": self.KEY})
+        assert r.status_code == 503 and "could not be saved" in r.json()["detail"]
+        assert json.loads(redis.data[d._REDIS_KEY])["auto_alerts_enabled"] is True
+
+
+# --------------------------------------------------------------------------- alert rules
+
+class TestAlertRulesRecord:
+    @pytest.fixture
+    def ar(self, redis, monkeypatch):
+        from src.notifications import alert_rules
+        monkeypatch.setattr(alert_rules, "_redis", lambda: redis)
+        monkeypatch.setattr(alert_rules, "_recent", {})
+        monkeypatch.setattr(alert_rules, "_loaded", False)
+        return alert_rules
+
+    def _item(self, symbol, direction):
+        return type("P", (), {"symbol": symbol, "direction": direction})()
+
+    def test_a_failed_first_read_is_asked_again_and_not_written_over(self, ar, redis):
+        """It used to be given up for the life of the process, and the next
+        claim wrote its own short record over the stored hour."""
+        import time
+        now = time.time()
+        stored = {"AMD": [["down", now - 600]], "MU": [["up", now - 300]]}
+        redis.data[ar.RECENT_KEY] = json.dumps(stored)
+        redis.fail_next_gets = 1
+        ar._load()
+        assert ar._loaded is False
+        ar._recent["TSLA"] = [["up", now]]                                # claimed while it could not be read
+        ar._save()
+        assert json.loads(redis.data[ar.RECENT_KEY]) == stored            # untouched
+        ar._load()                                                        # the next call reads it
+        assert ar._loaded is True
+        assert set(ar._recent) == {"AMD", "MU", "TSLA"} and ar._recent["AMD"] == [["down", now - 600]]
+        ar._save()
+        assert set(json.loads(redis.data[ar.RECENT_KEY])) == {"AMD", "MU", "TSLA"}
+
+    def test_a_stored_mark_is_not_doubled_when_memory_has_it(self, ar, redis):
+        import time
+        now = time.time()
+        redis.data[ar.RECENT_KEY] = json.dumps({"AMD": [["down", now - 600]]})
+        ar._recent["AMD"] = [["down", now - 600], ["up", now]]
+        ar._load()
+        assert ar._recent["AMD"] == [["down", now - 600], ["up", now]]
+
+    def test_no_redis_counts_as_read(self, ar, monkeypatch):
+        monkeypatch.setattr(ar, "_redis", lambda: None)
+        ar._load()
+        assert ar._loaded is True
+
+    def test_a_good_read_is_done_once(self, ar, redis):
+        redis.data[ar.RECENT_KEY] = json.dumps({})
+        ar._load()
+        ar._load()
+        assert redis.gets.count(ar.RECENT_KEY) == 1
+
+
+# ----------------------------------------------------------------------------- scorecard
+
+def _rec(n, day="2026-12-22"):
+    return {"id": f"{day}:S{n}:v_reversal:up", "ts": f"{day}T10:00:00-05:00", "date": day, "symbol": f"S{n}",
+            "kind": "v_reversal", "direction": "up", "price": 10.0, "outcome": {}, "final": False}
+
+
+class TestScorecardStore:
+    @pytest.fixture
+    def sc(self, redis, monkeypatch):
+        from src.scanner import scorecard
+        monkeypatch.setattr(scorecard, "_get_redis", lambda: redis)
+        monkeypatch.setattr(scorecard, "_mem", None)
+        monkeypatch.setattr(scorecard, "_loaded_at", 0.0)
+        monkeypatch.setattr(scorecard, "_read_ok", False)
+        monkeypatch.setattr(scorecard, "_KEEP_DAYS", 100_000)
+        return scorecard
+
+    def _stored(self, redis, sc, key=None):
+        return json.loads(redis.data[key or sc._KEY])
+
+    def test_a_failed_first_read_does_not_replace_the_history(self, sc, redis):
+        """5,000 stored records became 1."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        redis.data[sc._KEY] = json.dumps([_rec(n) for n in range(500)])
+        redis.fail_next_gets = 1
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        assert sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now) == 1
+        assert len(self._stored(redis, sc)) == 500 and redis.sets == []   # nothing written
+        # the next alert reads the store, and both new records join the history
+        assert sc.log_alerts([{"symbol": "NEXT", "kind": "v_reversal", "direction": "up", "price": 6.0}], now=now) == 1
+        stored = self._stored(redis, sc)
+        assert len(stored) == 502 and [r["symbol"] for r in stored[-2:]] == ["NEW", "NEXT"]
+
+    def test_the_new_record_is_visible_meanwhile(self, sc, redis):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        redis.data[sc._KEY] = json.dumps([_rec(1)])
+        redis.fail_get = True
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
+        assert [r["symbol"] for r in sc._load()] == ["NEW"]
+        # logged again in the same state: still once
+        assert sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now) == 0
+
+    @pytest.mark.parametrize("stored", ["{not json", '{"a": 1}', "5"])
+    def test_a_stored_value_that_is_not_a_list_is_not_written_over(self, sc, redis, stored):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        redis.data[sc._KEY] = stored
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
+        assert redis.data[sc._KEY] == stored
+
+    def test_nothing_stored_yet_is_a_good_read(self, sc, redis):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
+        assert [r["symbol"] for r in self._stored(redis, sc)] == ["NEW"]
+
+    def test_records_from_a_write_that_failed_survive_the_next_read(self, sc, redis, monkeypatch):
+        """The copy in memory used to be replaced by the older stored one two
+        minutes later, and what was logged meanwhile was gone."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        redis.data[sc._KEY] = json.dumps([_rec(1), _rec(2)])
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        assert len(sc._load()) == 2
+        redis.fail_set = True
+        sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
+        assert len(self._stored(redis, sc)) == 2
+        redis.fail_set = False
+        monkeypatch.setattr(sc, "_loaded_at", 0.0)                        # FRESH_SECONDS later
+        assert [r["symbol"] for r in sc._load()] == ["S1", "S2", "NEW"]
+        sc.log_alerts([{"symbol": "NEXT", "kind": "v_reversal", "direction": "up", "price": 6.0}], now=now)
+        assert [r["symbol"] for r in self._stored(redis, sc)] == ["S1", "S2", "NEW", "NEXT"]
+
+    def test_a_second_store_has_its_own_read_state(self, sc, redis):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        store = sc.Store("mse:test_store", 1000, 100_000)
+        redis.data[store.key] = json.dumps([_rec(n) for n in range(30)])
+        redis.fail_next_gets = 1
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        sc.log_alerts([{"symbol": "NEW", "kind": "buy_check", "direction": "up", "price": 5.0}], now=now, store=store)
+        assert len(self._stored(redis, sc, store.key)) == 30 and store.read_ok is False
+        sc.log_alerts([{"symbol": "NEXT", "kind": "buy_check", "direction": "up", "price": 5.0}], now=now, store=store)
+        assert len(self._stored(redis, sc, store.key)) == 32 and store.read_ok is True
+        assert sc._read_ok is False                                       # the main store was never touched
+
+    def test_without_redis_memory_is_the_store(self, sc, monkeypatch):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        monkeypatch.setattr(sc, "_get_redis", lambda: None)
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
+        assert [r["symbol"] for r in sc._load()] == ["NEW"]
+
+
+# ------------------------------------------------------------------- auto-trader notices
+
+class TestAutoTraderNotices:
+    @pytest.fixture
+    def at(self, redis, monkeypatch):
+        from src.trading import auto_trader
+        monkeypatch.setattr(auto_trader, "_get_redis", lambda: redis)
+        monkeypatch.setattr(auto_trader, "_MEM", {})
+        monkeypatch.setattr(auto_trader, "_UNSYNCED", set())
+        monkeypatch.setattr(auto_trader, "_pending_notices", [])
+        return auto_trader
+
+    def _texts(self, at, redis):
+        return [n["text"] for n in json.loads(redis.data[at._NOTICE_KEY])]
+
+    def test_a_second_warning_on_the_same_stock_and_day_is_kept(self, at, redis):
+        """ "Not filled; cancelled" in the morning hid "no stop from the bot" later."""
+        at.add_notice("NVDA", "entry limit 140.1 not filled within 180s; cancelled", "2026-12-23")
+        at.add_notice("NVDA", "49 shares are open with no stop from the bot. Check this position yourself.", "2026-12-23")
+        assert len(self._texts(at, redis)) == 2
+        assert [n["text"][:8] for n in at.load_notices("2026-12-23")] == ["entry li", "49 share"]
+
+    def test_the_same_warning_every_tick_is_kept_once(self, at, redis):
+        for _ in range(5):
+            at.add_notice("NVDA", "the close failed; retrying", "2026-12-23")
+        assert self._texts(at, redis) == ["the close failed; retrying"]
+        at.add_notice("NVDA", "the close failed; retrying", "2026-12-24")           # another day is another notice
+        at.add_notice("AMD", "the close failed; retrying", "2026-12-23")            # and another stock
+        assert len(self._texts(at, redis)) == 3
+
+    def test_a_failed_read_does_not_replace_the_saved_notices(self, at, redis):
+        """Every earlier notice, a "no stop" one from Monday included, was
+        replaced by the new one."""
+        at.add_notice("NVDA", "monday: no stop from the bot", "2026-12-21")
+        at.add_notice("AMD", "tuesday: not filled", "2026-12-22")
+        before = redis.data[at._NOTICE_KEY]
+        redis.fail_next_gets = 1
+        at.add_notice("MU", "today: not filled", "2026-12-23")
+        assert redis.data[at._NOTICE_KEY] == before                       # untouched
+        # it is shown from memory meanwhile, and saved with the next one that can be
+        assert [n["symbol"] for n in at.load_notices("2026-12-21")] == ["NVDA", "AMD", "MU"]
+        at.add_notice("TSLA", "today: closed", "2026-12-23")
+        assert [n["symbol"] for n in json.loads(redis.data[at._NOTICE_KEY])] == ["NVDA", "AMD", "MU", "TSLA"]
+        assert at._pending_notices == []
+
+    def test_a_notice_that_waited_and_is_raised_again_is_saved_once(self, at, redis):
+        redis.fail_next_gets = 1
+        at.add_notice("MU", "the close failed; retrying", "2026-12-23")              # waits in memory
+        at.add_notice("MU", "the close failed; retrying", "2026-12-23")              # the next tick, store back
+        assert self._texts(at, redis) == ["the close failed; retrying"]
+
+    def test_while_the_store_is_down_the_waiting_notices_are_still_shown(self, at, redis):
+        redis.fail_get = True
+        at.add_notice("MU", "today: not filled", "2026-12-23")
+        at.add_notice("MU", "today: not filled", "2026-12-23")
+        assert at.load_notices("2026-12-23") == [{"date": "2026-12-23", "symbol": "MU", "text": "today: not filled"}]
+
+    def test_only_the_newest_are_kept(self, at, redis):
+        for n in range(at._MAX_NOTICES + 10):
+            at.add_notice("NVDA", f"notice {n}", "2026-12-23")
+        texts = self._texts(at, redis)
+        assert len(texts) == at._MAX_NOTICES and texts[0] == "notice 10" and texts[-1] == f"notice {at._MAX_NOTICES + 9}"
+
+    def test_a_stored_value_that_is_not_a_list_starts_again(self, at, redis):
+        redis.data[at._NOTICE_KEY] = "{not json"
+        at.add_notice("NVDA", "x", "2026-12-23")
+        assert self._texts(at, redis) == ["x"]
+
+    def test_since_date_filters(self, at, redis):
+        at.add_notice("NVDA", "old", "2026-12-01")
+        at.add_notice("NVDA", "new", "2026-12-23")
+        assert [n["text"] for n in at.load_notices("2026-12-16")] == ["new"]

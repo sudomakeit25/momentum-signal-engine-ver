@@ -142,6 +142,7 @@ def _no_real_sms(monkeypatch, tmp_path):
                  "twilio_from_number", "brevo_api_key", "brevo_sender_email"):
         monkeypatch.setattr(settings, name, "")
     monkeypatch.setattr(dispatcher, "_CONFIG_PATH", tmp_path / "no_notification_config.json")
+    monkeypatch.setattr(dispatcher, "_last_config", None)      # the settings one test read are not another's
 
 
 @pytest.fixture(autouse=True)

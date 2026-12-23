@@ -90,6 +90,7 @@ LAST_BAR = dtime(15, 55)       # the last 5-minute bar of a 16:00 session starts
 
 _lock = threading.RLock()
 _loaded_at = 0.0                # when the main store was last read from (or written to) Redis
+_read_ok = False                # the main store's records have been read at least once (see _load)
 _mem: list[dict] | None = None      # in-process copy; the store when Redis is absent
 _last_refresh = 0.0
 _BARS5_CHUNK = 10   # symbols per five-minute-bar request when measuring outcomes
@@ -128,10 +129,22 @@ class Store:
         self.mem: list[dict] | None = None
         self.last_refresh = 0.0
         self.loaded_at = 0.0
+        self.read_ok = False        # the stored records have been read at least once (see _load)
 
 
 def _load(store: Store | None = None) -> list[dict]:
-    global _mem, _loaded_at
+    """The records: the copy in memory while it is fresh, otherwise read
+    again from Redis.
+
+    A read can fail (a timeout, an error, a value that is not a list). Until
+    the stored records have been read once, _save keeps what it is given in
+    memory and does not write: after a restart, one failed first read used
+    to be answered with an empty list, the new alert was added to it, and
+    that one record replaced the whole stored history (the 30-day record,
+    the automatic mutes, the Buy now? gates). Records held here that the
+    stored copy lacks (logged before it could be read, or after a write that
+    failed) are added back when it is read."""
+    global _mem, _loaded_at, _read_ok
     with _lock:
         cached = _mem if store is None else store.mem
         loaded_at = _loaded_at if store is None else store.loaded_at
@@ -142,12 +155,19 @@ def _load(store: Store | None = None) -> list[dict]:
             try:
                 raw = redis.get(_KEY if store is None else store.key)
                 data = json.loads(raw) if isinstance(raw, str) else (raw or [])
-                if isinstance(data, list):
-                    cached = data
-                    if store is None:
-                        _loaded_at = time.time()
-                    else:
-                        store.loaded_at = time.time()
+                if not isinstance(data, list):
+                    raise ValueError(f"the stored value is a {type(data).__name__}, not a list")
+                if cached:
+                    have = {r.get("id") for r in data if isinstance(r, dict)}
+                    unsaved = [r for r in cached if r.get("id") not in have]
+                    if unsaved:
+                        logger.info("Scorecard: %d records not yet stored were kept on read", len(unsaved))
+                        data = data + unsaved
+                cached = data
+                if store is None:
+                    _loaded_at, _read_ok = time.time(), True
+                else:
+                    store.loaded_at, store.read_ok = time.time(), True
             except Exception as e:
                 logger.warning("Scorecard read failed: %s", str(e)[:120])
         if store is None:
@@ -169,6 +189,12 @@ def _save(records: list[dict], store: Store | None = None) -> None:
         else:
             store.mem = records
         redis = _get_redis()
+        if redis is not None and not (_read_ok if store is None else store.read_ok):
+            # Never over stored records that have not been read (see _load):
+            # these stay in memory and are merged in when the read works.
+            logger.warning("Scorecard: %d records kept in memory, not written: the stored ones have not been read yet",
+                           len(records))
+            return
         if redis is not None:                  # what was just written is current
             if store is None:
                 globals()["_loaded_at"] = time.time()

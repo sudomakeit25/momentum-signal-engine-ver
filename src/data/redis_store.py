@@ -64,6 +64,36 @@ def _get_redis():
     return None
 
 
+class ReadFailed(Exception):
+    """A stored value could not be read. Raised to code that is about to
+    change the value and write it back."""
+
+
+def _read_for_update(redis, key: str, default):
+    """The stored JSON value under `key`, for code that will change it and
+    write it back; `default` when nothing is stored. Raises ReadFailed when
+    the read or its decoding fails, or the value is not of `default`'s kind.
+
+    The forgiving readers below answer a failed read with "nothing stored"
+    (an empty list), which is right for showing a page. Writers used them
+    too, and wrote that emptiness back with their one change: a single
+    failed read during a delete emptied the journal, and one during a
+    registration left a single user."""
+    try:
+        raw = redis.get(key)
+    except Exception as e:
+        raise ReadFailed(f"{key}: {type(e).__name__}: {str(e)[:120]}") from e
+    if raw is None or raw == "":
+        return default
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception as e:
+        raise ReadFailed(f"{key}: not JSON ({str(e)[:80]})") from e
+    if not isinstance(data, type(default)):
+        raise ReadFailed(f"{key}: holds a {type(data).__name__}, not a {type(default).__name__}")
+    return data
+
+
 # --- Trade Journal ---
 
 def save_trade(trade: dict) -> bool:
@@ -74,8 +104,7 @@ def save_trade(trade: dict) -> bool:
     try:
         trade["id"] = f"t_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
         trade["created_at"] = datetime.now().isoformat()
-        existing = redis.get(_TRADES_KEY)
-        trades = json.loads(existing) if existing else []
+        trades = _read_for_update(redis, _TRADES_KEY, [])
         trades.append(trade)
         redis.set(_TRADES_KEY, json.dumps(trades))
         return True
@@ -107,7 +136,7 @@ def delete_trade(trade_id: str) -> bool:
     if not redis:
         return False
     try:
-        trades = get_trades()
+        trades = _read_for_update(redis, _TRADES_KEY, [])      # never get_trades(): see _read_for_update
         trades = [t for t in trades if t.get("id") != trade_id]
         redis.set(_TRADES_KEY, json.dumps(trades))
         return True
@@ -122,7 +151,7 @@ def update_trade(trade_id: str, updates: dict) -> bool:
     if not redis:
         return False
     try:
-        trades = get_trades()
+        trades = _read_for_update(redis, _TRADES_KEY, [])
         for t in trades:
             if t.get("id") == trade_id:
                 t.update(updates)
@@ -313,21 +342,30 @@ def update_leaderboard_signals(signals: list[dict]) -> bool:
 
 # --- Seen-signal tracking (dedup for auto-dispatch) ---
 
-def load_seen_signals() -> tuple[set[str], str]:
-    """Return (seen_keys, stored_date). Empty set + '' when Redis is absent."""
+def _load_seen(key: str, date_key: str, what: str) -> tuple[set[str], str] | None:
+    """(keys, stored date); (empty, "") when Redis is absent or holds none;
+    None when the read FAILED. The loops must tell those apart: a failed
+    read used to look like "nothing was sent today", and the loop then
+    saved that empty set over the stored one and sent everything again."""
     redis = _get_redis()
     if not redis:
         return set(), ""
     try:
-        raw = redis.get(_SEEN_SIGNALS_KEY)
-        date = redis.get(_SEEN_SIGNALS_DATE_KEY) or ""
+        raw = redis.get(key)
+        date = redis.get(date_key) or ""
         if not raw:
             return set(), str(date)
         keys = json.loads(raw) if isinstance(raw, str) else raw
-        return set(keys or []), str(date)
+        return {str(k) for k in (keys or [])}, str(date)
     except Exception as e:
-        logger.warning("Failed to load seen signals: %s", e)
-        return set(), ""
+        logger.warning("Failed to load %s: %s", what, str(e)[:160])
+        return None
+
+
+def load_seen_signals() -> tuple[set[str], str] | None:
+    """The daily scan's sent keys and their day; None when the read failed
+    (see _load_seen)."""
+    return _load_seen(_SEEN_SIGNALS_KEY, _SEEN_SIGNALS_DATE_KEY, "seen signals")
 
 
 def save_seen_signals(keys: set[str], date_str: str) -> bool:
@@ -354,20 +392,10 @@ _INTRADAY_SEEN_DATE_KEY = "mse:intraday_seen_date"
 _INTRADAY_LATEST_KEY = "mse:intraday_latest"
 
 
-def load_intraday_seen() -> tuple[set[str], str]:
-    redis = _get_redis()
-    if not redis:
-        return set(), ""
-    try:
-        raw = redis.get(_INTRADAY_SEEN_KEY)
-        date = redis.get(_INTRADAY_SEEN_DATE_KEY) or ""
-        if not raw:
-            return set(), str(date)
-        keys = json.loads(raw) if isinstance(raw, str) else raw
-        return set(keys or []), str(date)
-    except Exception as e:
-        logger.warning("Failed to load intraday seen: %s", e)
-        return set(), ""
+def load_intraday_seen() -> tuple[set[str], str] | None:
+    """The intraday loop's sent keys and their day; None when the read
+    failed (see _load_seen)."""
+    return _load_seen(_INTRADAY_SEEN_KEY, _INTRADAY_SEEN_DATE_KEY, "intraday seen")
 
 
 def save_intraday_seen(keys: set[str], date_str: str) -> bool:
@@ -437,7 +465,7 @@ def add_push_token(token: str, platform: str = "unknown") -> bool:
     if not redis:
         return False
     try:
-        tokens = get_push_tokens()
+        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {})
         tokens[token] = {
             "added_at": datetime.now().isoformat(),
             "platform": platform,
@@ -454,7 +482,7 @@ def remove_push_token(token: str) -> bool:
     if not redis:
         return False
     try:
-        tokens = get_push_tokens()
+        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {})
         if token in tokens:
             del tokens[token]
             redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))

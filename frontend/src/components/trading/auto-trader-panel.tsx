@@ -94,8 +94,9 @@ export function AutoTraderPanel() {
       {data.paused && data.resume_hint && (
         <p className="mt-2 text-amber-400">Paused. From this page, {data.resume_hint}.</p>
       )}
-      {(data.notices ?? []).map((n) => (
-        <p key={`${n.date}-${n.symbol}`} className="mt-2 text-amber-400">
+      {(data.notices ?? []).map((n, i) => (
+        // a stock can have more than one notice a day
+        <p key={`${n.date}-${n.symbol}-${i}`} className="mt-2 text-amber-400">
           {n.date}: {n.text}
         </p>
       ))}

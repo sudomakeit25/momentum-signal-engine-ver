@@ -83,24 +83,34 @@ def direction_of(item) -> str | None:
 
 
 def _load() -> None:
+    """Read the stored record once. A failed read is asked again at the next
+    call (it used to be given up for the life of the process), and until
+    one succeeds nothing is written back: see _save."""
     global _loaded
     if _loaded:
         return
-    _loaded = True
     r = _redis()
     if not r:
+        _loaded = True
         return
     try:
         raw = r.get(RECENT_KEY)
         data = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
-        if isinstance(data, dict):
-            for sym, marks in data.items():
+    except Exception as e:
+        logger.warning("Recent alert directions unreadable, asking again next time: %s", str(e)[:120])
+        return
+    if isinstance(data, dict):
+        for sym, marks in data.items():
+            try:
                 good = [[str(m[0]), float(m[1])] for m in marks
                         if isinstance(m, (list, tuple)) and len(m) == 2 and m[0] in ("up", "down")]
-                if good:
-                    _recent[str(sym)] = good
-    except Exception as e:
-        logger.debug("Recent alert directions unreadable: %s", e)
+            except (TypeError, ValueError):
+                continue
+            have = _recent.setdefault(str(sym), [])       # what was claimed while it could not be read stays
+            have.extend(m for m in good if m not in have)
+            if not have:
+                del _recent[str(sym)]
+    _loaded = True
 
 
 def _prune(now_ts: float, window: float) -> None:
@@ -114,7 +124,7 @@ def _prune(now_ts: float, window: float) -> None:
 
 def _save() -> None:
     r = _redis()
-    if not r:
+    if not r or not _loaded:      # never over a record that has not been read: it holds the last hour
         return
     try:
         r.set(RECENT_KEY, json.dumps(_recent))

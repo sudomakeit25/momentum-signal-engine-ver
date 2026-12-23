@@ -499,25 +499,55 @@ def save_state(state: DayState) -> bool:
     return _store_set(_STATE_KEY, json.dumps(asdict(state)), attempts=3)
 
 
-def add_notice(symbol: str, text: str, date: str) -> None:
-    """Record something the owner needs to look at (shown by status())."""
+_pending_notices: list[dict] = []     # raised while the stored notices could not be read
+_MAX_NOTICES = 50
+
+
+def _stored_notices() -> list[dict]:
+    """The saved notices. Raises StoreError when they cannot be read; a
+    stored value that is not a list of notices reads as none."""
+    raw = _store_get(_NOTICE_KEY)
     try:
-        raw = _store_get(_NOTICE_KEY)
         notices = json.loads(raw) if raw else []
-    except Exception:
-        notices = []
-    if any(x.get("date") == date and x.get("symbol") == symbol for x in notices):
-        return
-    notices.append({"date": date, "symbol": symbol, "text": text})
-    _store_set(_NOTICE_KEY, json.dumps(notices[-50:]), attempts=3)
+    except ValueError:
+        return []
+    return [x for x in notices if isinstance(x, dict)] if isinstance(notices, list) else []
+
+
+def add_notice(symbol: str, text: str, date: str) -> None:
+    """Record something the owner needs to look at (shown by status()).
+
+    One notice per day, stock and text, so a warning repeated every tick is
+    kept once but a second, different warning on the same stock is not
+    dropped (it used to be: "entry not filled; cancelled" in the morning hid
+    "shares are open with no stop from the bot" in the afternoon).
+
+    When the saved notices cannot be read the new one waits in memory and
+    nothing is written: one failed read used to replace every saved notice
+    with the new one."""
+    notice = {"date": date, "symbol": symbol, "text": text}
+    with _STORE_LOCK:
+        try:
+            notices = _stored_notices()
+        except StoreError:
+            if notice not in _pending_notices:
+                _pending_notices.append(notice)
+                del _pending_notices[:-_MAX_NOTICES]
+            return
+        merged = notices + [n for n in _pending_notices + [notice] if n not in notices]
+        merged = [n for i, n in enumerate(merged) if n not in merged[:i]]
+        _pending_notices.clear()
+        if merged != notices:
+            _store_set(_NOTICE_KEY, json.dumps(merged[-_MAX_NOTICES:]), attempts=3)
 
 
 def load_notices(since_date: str) -> list[dict]:
-    try:
-        raw = _store_get(_NOTICE_KEY)
-        notices = json.loads(raw) if raw else []
-    except Exception:
-        return []
+    with _STORE_LOCK:
+        try:
+            notices = _stored_notices()
+        except StoreError:
+            notices = []
+        notices = notices + [n for n in _pending_notices if n not in notices]
     return [x for x in notices if str(x.get("date", "")) >= since_date]
 
 

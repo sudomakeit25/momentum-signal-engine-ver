@@ -997,11 +997,21 @@ def _is_masked(value: str) -> bool:
     return _MASK_DOT in (value or "") or _MASK_END in (value or "")
 
 
+def _notification_config_or_503():
+    from src.notifications.dispatcher import ConfigUnavailable
+    try:
+        return load_notification_config(strict=True)
+    except ConfigUnavailable:
+        raise HTTPException(status_code=503, detail="The settings could not be read. Try again in a moment.")
+
+
 @router.get("/notifications/config")
 def get_notification_config(x_settings_key: str | None = Header(default=None)):
     """Current notification settings. The phone number and webhook address
-    are shown in full only with the settings key."""
-    data = load_notification_config().to_dict()
+    are shown in full only with the settings key. HTTP 503 when they cannot
+    be read: the defaults used to be shown instead, and a save from that
+    page then wrote "alerts off, no phone" over the real settings."""
+    data = _notification_config_or_503().to_dict()
     if _settings_key_check(x_settings_key):
         data["sms_to"] = _mask_phone(data.get("sms_to", ""))
         data["webhook_url"] = _mask_url(data.get("webhook_url", ""))
@@ -1030,7 +1040,7 @@ def set_notification_config(
     _require_settings_key(x_settings_key)
 
     # Record consent timestamp when user opts in
-    existing = load_notification_config()
+    existing = _notification_config_or_503()      # never the defaults: a hidden phone number is kept from it
     if _is_masked(sms_to):
         sms_to = existing.sms_to
     if _is_masked(webhook_url):
@@ -1054,7 +1064,8 @@ def set_notification_config(
         min_confidence=min_confidence,
         v_only=existing.v_only if v_only is None else v_only,
     )
-    save_notification_config(config)
+    if not save_notification_config(config):
+        raise HTTPException(status_code=503, detail="The settings could not be saved. Nothing was changed; try again.")
     saved = config.to_dict()
     saved["sms_to"] = _mask_phone(saved["sms_to"])
     saved["webhook_url"] = _mask_url(saved["webhook_url"])
@@ -1643,14 +1654,17 @@ def change_password(
 ):
     """Change password for the authenticated user."""
     import bcrypt
-    from src.auth.users import MAX_PASSWORD_BYTES, _load_users, _save_users, password_fits
+    from src.auth.users import MAX_PASSWORD_BYTES, STORE_DOWN, _save_users, _users_for_update, password_fits
 
     if len(req.new_password) < 6:
         return {"status": "error", "message": "New password must be at least 6 characters"}
     if not password_fits(req.new_password):
         return {"status": "error", "message": f"New password must be at most {MAX_PASSWORD_BYTES} bytes"}
 
-    users = _load_users()
+    try:
+        users = _users_for_update()          # the whole list is written back below
+    except Exception:
+        raise HTTPException(status_code=503, detail=STORE_DOWN)
     full_user = users.get(user["email"])
     if not full_user:
         return {"status": "error", "message": "User not found"}
@@ -1662,7 +1676,8 @@ def change_password(
     new_hash = bcrypt.hashpw(req.new_password.encode(), bcrypt.gensalt()).decode()
     full_user["password_hash"] = new_hash
     users[user["email"]] = full_user
-    _save_users(users)
+    if not _save_users(users):
+        raise HTTPException(status_code=503, detail="The new password could not be saved. Try again.")
 
     return {"status": "ok", "message": "Password updated"}
 
@@ -1677,16 +1692,20 @@ def update_name(
     user: dict = Depends(get_current_user),
 ):
     """Update display name for the authenticated user."""
-    from src.auth.users import _load_users, _save_users
+    from src.auth.users import STORE_DOWN, _save_users, _users_for_update
 
-    users = _load_users()
+    try:
+        users = _users_for_update()          # the whole list is written back below
+    except Exception:
+        raise HTTPException(status_code=503, detail=STORE_DOWN)
     full_user = users.get(user["email"])
     if not full_user:
         return {"status": "error", "message": "User not found"}
 
     full_user["name"] = req.name.strip()
     users[user["email"]] = full_user
-    _save_users(users)
+    if not _save_users(users):
+        raise HTTPException(status_code=503, detail="The name could not be saved. Try again.")
 
     return {"status": "ok", "name": req.name.strip()}
 
@@ -2607,7 +2626,10 @@ def dca_add(
     frequency: str = Query(default="weekly", max_length=20),
 ):
     """Add a DCA schedule."""
-    return add_dca_schedule(symbol, amount, frequency)
+    try:
+        return add_dca_schedule(symbol, amount, frequency)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The schedules could not be read or saved. Nothing was changed; try again.")
 
 
 @router.delete("/trading/dca/{schedule_id}")
@@ -2630,7 +2652,10 @@ def trailing_stop_add(
     entry_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
 ):
     """Add a trailing stop."""
-    return add_trailing_stop(symbol, trail_pct, entry_price)
+    try:
+        return add_trailing_stop(symbol, trail_pct, entry_price)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The stops could not be read or saved. Nothing was changed; try again.")
 
 
 @router.post("/trading/trailing-stops/check")

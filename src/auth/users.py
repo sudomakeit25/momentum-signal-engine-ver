@@ -45,6 +45,21 @@ def _load_users() -> dict[str, dict]:
         return {}
 
 
+def _users_for_update() -> dict[str, dict]:
+    """All users, for code that will change them and write them back.
+    Raises redis_store.ReadFailed when the read fails: _load_users answers a
+    failed read with "no users", and a registration that wrote that back
+    left one account."""
+    from src.data.redis_store import _read_for_update
+    redis = _get_redis()
+    if not redis:
+        return {}
+    return _read_for_update(redis, _USERS_KEY, {})
+
+
+STORE_DOWN = "The account store could not be read. Nothing was changed; try again."
+
+
 def _save_users(users: dict[str, dict]) -> bool:
     redis = _get_redis()
     if not redis:
@@ -75,7 +90,11 @@ def register(email: str, password: str, name: str = "") -> dict:
     if name and len(name) > 100:
         return {"error": "Name too long"}
 
-    users = _load_users()
+    try:
+        users = _users_for_update()
+    except Exception as e:
+        logger.warning("Registration refused, users unreadable: %s", e)
+        return {"error": STORE_DOWN}
     if email in users:
         return {"error": "Email already registered"}
 

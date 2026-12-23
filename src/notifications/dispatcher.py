@@ -790,8 +790,28 @@ class NotificationConfig:
         )
 
 
-def load_config() -> NotificationConfig:
-    """Load config from Redis (preferred) or disk fallback."""
+class ConfigUnavailable(Exception):
+    """The notification settings could not be read, and this process has
+    not read them before."""
+
+
+_last_config: dict | None = None      # the settings as this process last read them from Redis, or saved them
+
+
+def load_config(strict: bool = False) -> NotificationConfig:
+    """Load config from Redis (preferred) or disk fallback.
+
+    While Redis cannot be read, the settings this process last read or saved
+    are used. A failed read used to fall back to the disk copy, which the
+    host does not have after a restart, and so to the defaults, with alerts
+    off: every alert during a Redis hiccup was skipped as "alerts disabled"
+    and still marked as sent, and "Only V alerts" switched itself off.
+
+    Before any good read there is nothing to fall back on. Then the disk copy
+    or the defaults are returned, or, with strict=True, ConfigUnavailable is
+    raised: for callers that would show or save the defaults as if they were
+    the owner's settings."""
+    global _last_config
     redis = _get_redis()
     if redis:
         try:
@@ -799,8 +819,15 @@ def load_config() -> NotificationConfig:
             if data:
                 if isinstance(data, str):
                     data = json.loads(data)
-                return NotificationConfig.from_dict(data)
+                config = NotificationConfig.from_dict(data)
+                _last_config = config.to_dict()
+                return config
         except Exception as e:
+            if _last_config is not None:
+                logger.warning("Notification settings unreadable (%s); using the ones last read", str(e)[:120])
+                return NotificationConfig.from_dict(_last_config)
+            if strict:
+                raise ConfigUnavailable(str(e)[:160]) from e
             logger.warning("Redis load failed, falling back to file: %s", e)
 
     with _config_lock:
@@ -813,8 +840,12 @@ def load_config() -> NotificationConfig:
     return NotificationConfig()
 
 
-def save_config(config: NotificationConfig) -> None:
-    """Persist config to Redis (preferred) and disk fallback."""
+def save_config(config: NotificationConfig) -> bool:
+    """Persist config to Redis (preferred) and the disk copy. False when
+    Redis is set up and did not take it: load_config reads Redis first, so
+    the change would be undone at the next read, and the caller must say it
+    was not saved (the endpoint used to answer "saved")."""
+    global _last_config
     config_json = json.dumps(config.to_dict(), indent=2)
 
     redis = _get_redis()
@@ -823,10 +854,13 @@ def save_config(config: NotificationConfig) -> None:
             redis.set(_REDIS_KEY, config_json)
             logger.info("Notification config saved to Redis")
         except Exception as e:
-            logger.warning("Redis save failed, falling back to file: %s", e)
+            logger.warning("Notification settings not saved: %s", str(e)[:160])
+            return False
 
     with _config_lock:
         _CONFIG_PATH.write_text(config_json)
+    _last_config = config.to_dict()
+    return True
 
 
 def send_webhook(url: str, platform: str, signals: list) -> bool:
