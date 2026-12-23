@@ -24,9 +24,13 @@ MAX_ROWS = 300
 
 def _row(r: dict) -> dict:
     out = r.get("outcome") or {}
+    # a delayed-price V is graded from the first trade after it (scorecard.real_entry)
+    entry = out.get("entry") or {}
     return {"ts": r.get("ts"), "symbol": r.get("symbol"), "kind": r.get("kind"),
             "wide": r.get("kind") == "v_reversal_wide", "price": r.get("price"), "stop": r.get("stop"),
             "target": r.get("target"), "choppy": r.get("choppy"),
+            "graded_from": entry.get("price") if entry else r.get("price"),
+            "no_trade_after": bool(entry) and entry.get("price") is None,
             "outcome": {k: out[k] for k in SHOWN_OUTCOMES if k in out}}
 
 

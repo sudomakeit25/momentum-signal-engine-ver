@@ -40,7 +40,8 @@ def _isolated(monkeypatch):
 
 
 def alert(symbol="NVDA", kind="higher_low", direction="up", price=100.0, **kw):
-    return {"symbol": symbol, "kind": kind, "direction": direction, "price": price, **kw}
+    # graded from its own price: the delayed-price path is tested in test_real_entry.py
+    return {"symbol": symbol, "kind": kind, "direction": direction, "price": price, "priced": "live", **kw}
 
 
 def five_min(day: date, closes, start=(9, 30), highs=None, lows=None):
@@ -136,7 +137,9 @@ class TestLogging:
 def record(**kw):
     base = {"id": "x", "ts": "2026-11-09T10:00:00-05:00", "date": "2026-11-09", "symbol": "NVDA",
             "kind": "higher_low", "direction": "up", "price": 100.0, "stop": None,
-            "target": None, "outcome": {}, "final": False}
+            "target": None, "outcome": {}, "final": False,
+            # graded from its own price: the delayed-price path is tested in test_real_entry.py
+            "priced": "live"}
     base.update(kw)
     return base
 

@@ -632,6 +632,8 @@ def _intraday_scan_loop():
                  "direction": _pattern_direction(p.pattern_type),
                  "price": p.entry_price or p.trigger_price, "signal_price": p.trigger_price,
                  "stop": p.stop_price, "target": p.target_price,
+                 # a bar price is graded from the first trade after the alert (scorecard.bar_priced)
+                 "priced": "live" if p.priced_live else "bar",
                  **_chop_fields(chop_map.get(p.symbol))}
                 for p in patterns
             ])

@@ -76,10 +76,12 @@ def _live(value) -> float | None:
 def attach(patterns: list, live: dict[str, float]) -> int:
     """Set entry_price (the live price whenever there is one) and, when a plan
     can be made, stop_price and target_price (None for CLOSE_EXIT kinds).
-    Returns how many got a plan."""
+    priced_live says whether there was a live price. Returns how many got a
+    plan."""
     planned = 0
     for p in patterns:
         price = _live(live.get(p.symbol))
+        p.priced_live = price is not None
         if price is not None:
             p.entry_price = round(price, 4)
         plan = make_plan(p, price)

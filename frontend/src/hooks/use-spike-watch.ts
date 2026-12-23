@@ -125,6 +125,8 @@ export interface ScorecardRecord {
   target: number | null;
   outcome: Partial<Record<"m15" | "h1" | "eod" | "d1" | "d5", number>> & {
     first_touch?: string;
+    // the price and time a delayed-price alert is graded from (scorecard.real_entry)
+    entry?: { price: number | null; at: string | null };
     spy?: Partial<Record<"m15" | "h1" | "eod" | "d1" | "d5" | "night" | "entry", number>>;
   };
   final: boolean;

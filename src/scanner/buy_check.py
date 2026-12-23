@@ -120,9 +120,12 @@ def _choppy(symbol: str) -> dict | None:
 
 
 def _cost_in_r(rec: dict, round_trip_pct: float) -> float:
-    """A round trip's cost in units of the record's risk (entry to stop)."""
+    """A round trip's cost in units of the record's risk (entry to stop),
+    from the entry its R is measured from (scorecard: the first trade after
+    a delayed-price alert)."""
     try:
-        risk_pct = abs(float(rec["price"]) - float(rec["stop"])) / float(rec["price"]) * 100
+        entry = float(((rec.get("outcome") or {}).get("entry") or {}).get("price") or rec["price"])
+        risk_pct = abs(entry - float(rec["stop"])) / entry * 100
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return 0.0
     return round_trip_pct / risk_pct if risk_pct > 0 else 0.0

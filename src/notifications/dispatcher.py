@@ -148,6 +148,9 @@ def _format_intraday_body(
             line += f" stop ${stop:.2f}, sell by the close"
         if getattr(p, "universe", "core") == "wide":
             line += " (whole-market scan)"
+        # no live trade in the last 2 minutes: the price is the bars', about 15 minutes old
+        if getattr(p, "priced_live", None) is False:
+            line += " (price 15+ min old, check before trading)"
         lines.append(line)
     if show_more and len(patterns) > limit:
         lines.append(f"and {len(patterns) - limit} more")

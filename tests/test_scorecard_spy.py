@@ -60,7 +60,8 @@ def pct(a, b):
 
 def rec(direction="up", ts=MON_10):
     return {"id": "x", "ts": ts.isoformat(timespec="seconds"), "date": ts.date().isoformat(), "symbol": "NVDA",
-            "kind": "higher_low", "direction": direction, "price": 100.0, "outcome": {}, "final": False}
+            "kind": "higher_low", "direction": direction, "price": 100.0, "outcome": {}, "final": False,
+            "priced": "live"}   # graded from its own price (test_real_entry.py has the delayed-price path)
 
 
 ALL = {"m15": 1.0, "h1": 1.0, "eod": 1.0, "d1": 1.0, "d5": 1.0, "night": 1.0}
@@ -310,7 +311,8 @@ def stock_daily():
 
 
 def log_one():
-    sc.log_alerts([{"symbol": "NVDA", "kind": "higher_low", "direction": "up", "price": 100.0}], now=MON_10)
+    sc.log_alerts([{"symbol": "NVDA", "kind": "higher_low", "direction": "up", "price": 100.0,
+                    "priced": "live"}], now=MON_10)
 
 
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=ET)
@@ -341,7 +343,8 @@ def test_too_little_history_gives_no_beta_and_is_not_asked_again(monkeypatch):
 
 
 def test_a_stock_with_no_bars_gets_no_beta(monkeypatch):
-    sc.log_alerts([{"symbol": "ZZZZ", "kind": "higher_low", "direction": "up", "price": 100.0}], now=MON_10)
+    sc.log_alerts([{"symbol": "ZZZZ", "kind": "higher_low", "direction": "up", "price": 100.0,
+                    "priced": "live"}], now=MON_10)
     sc._mem[0].update(outcome={"eod": 0.0}, final=True)
     feeds(monkeypatch, stock_daily())
     assert sc.refresh_outcomes(now=NOW) == 1

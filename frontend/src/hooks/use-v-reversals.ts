@@ -12,6 +12,10 @@ export interface VRow {
   stop: number | null;
   target: number | null;
   choppy: boolean | null;
+  // the price it is graded from: the first trade after it when the alert's price
+  // was the delayed bars' (src/scanner/scorecard.py real_entry)
+  graded_from?: number | null;
+  no_trade_after?: boolean;
   outcome: Partial<Record<"m15" | "h1" | "eod" | "d1" | "d5" | "night" | "r", number>> & { first_touch?: string };
 }
 

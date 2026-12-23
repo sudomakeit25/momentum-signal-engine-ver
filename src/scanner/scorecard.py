@@ -28,6 +28,18 @@ CRDO in 2026-12). What is left after the market's share still carries other
 common moves (bitcoin's, for crypto stocks) and the error of a beta from
 60 returns.
 
+Alerts priced from the delayed bars are graded from the first trade after
+the alert (bar_priced, real_entry). The free plan's bars are about 15
+minutes late, so a price read from them is one the alert's reader could no
+longer get: EZGO's V on 2026-12-22 went out at 11:03 at the 10:45 bar's
+$2.70 while the stock had traded at $3.45 and was halted, reopening at
+$4.08. That covers the pattern alerts without a live price (all of them
+before 2026-12-14, when live prices began) and the movers and spike setups,
+which are always priced from the bars and timed at the bar's start (their
+alert went out about ALERT_LAG later). Such a record keeps the price it was
+sent with; outcome["entry"] holds the price and time it is graded from, and
+every result, the stop and target touch, R and SPY's windows start there.
+
 Nothing here predicts anything. It is the measurement that says which
 detectors deserve attention, alerts, or automation.
 """
@@ -46,6 +58,7 @@ import pandas as pd
 
 from src.data import client
 from src.data.redis_store import _get_redis
+from src.scanner.trade_plan import MAX_RISK_PCT
 
 logger = logging.getLogger("mse.scorecard")
 
@@ -62,13 +75,16 @@ FRESH_SECONDS = 120
 HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
 # Optional fields an alert may carry into its record (the Buy now? verdicts
 # keep the setup they saw and the daily rating, for later study).
-EXTRA_FIELDS = ("setup", "daily", "why", "at_close")    # at_close: logged at its session's close (v_bottoms)
+# at_close: logged at its session's close (v_bottoms); priced: "live" or "bar"
+# (pattern alerts, src/data/live_price.py)
+EXTRA_FIELDS = ("setup", "daily", "why", "at_close", "priced")
 # "night": the next session's open against the alert day's close, the move an
 # overnight hold makes (src/scanner/overnight_picks.py). Measured for every
 # alert; the scorecard page shows the first five.
 # The regular close. On early-close days (13:00, e.g. 2026-12-24) the bars from
 # 13:00 to 16:00 are after-hours and still count; there is no holiday calendar
 # here (the intraday loop's own market-hours gate has the same gap).
+SESSION_OPEN = dtime(9, 30)
 SESSION_CLOSE = dtime(16, 0)
 LAST_BAR = dtime(15, 55)       # the session's last 5-minute bar starts here
 
@@ -84,6 +100,19 @@ BETA_MIN = 30       # fewer returns than this: no beta
 BETA_DAYS = 100     # calendar days of daily bars before SPY_DAYS for it
 BETA_LIMIT = 4.0    # |beta| beyond this (mostly leveraged and inverse funds): left out of vs_market
 MARKET_HORIZONS = ("eod", "d1", "d5", "night")      # where a daily beta fits
+# Grading from the first trade after the alert (bar_priced, real_entry):
+PATTERN_KINDS = ("v_reversal", "v_reversal_wide", "inverted_v", "breakout", "breakdown", "gap_recovery")
+LIVE_PRICES_FROM = "2026-12-14"     # pattern alerts before this had no live price (a3b3186)
+# movers and spike setups: priced from the bars and timed at the bar's start
+BAR_TIMED_KINDS = ("range_breakout", "vwap_reclaim", "vwap_rejection", "higher_low",
+                   "failed_breakout", "failed_breakdown", "volume_ignition")
+# a 5-minute bar is readable about 15 minutes after it closes: 20 minutes after it starts
+ALERT_LAG = timedelta(minutes=20)
+REGRADE_DAYS = 40           # older records are left as they were
+REGRADE_DAYS_PER_RUN = 2    # past days re-graded per refresh (each a few bar requests)
+REGRADE_CHUNK = 50          # symbols per request: one session of 5-minute bars is 78 per symbol
+REGRADE_RETRY_SECONDS = 1800    # a day whose bars failed is set aside this long
+_regrade_retry_at: dict = {}    # {day: when it may be tried again}
 
 
 # -------------------------------------------------------------------- store
@@ -204,6 +233,8 @@ def log_alerts(alerts: list[dict], now: datetime | None = None, store: Store | N
                 # the tape when the alert fired (src/scanner/chop.py), to measure whether Choppy matters
                 "chop": a.get("chop"), "choppy": a.get("choppy"),
                 **{k: a[k] for k in EXTRA_FIELDS if a.get(k) is not None},
+                # when it was logged, for an alert timed at its bar's start (real_entry)
+                **({"logged_at": stamp.isoformat(timespec="seconds")} if a.get("time") else {}),
                 "outcome": {}, "final": False,
             })
             added += 1
@@ -238,30 +269,131 @@ def _to_et(df: pd.DataFrame) -> pd.DataFrame:
     return out.sort_index()
 
 
+def bar_priced(record: dict) -> bool:
+    """Whether the record's price came from the delayed bars, not a live
+    trade: its "priced" field when it has one; the movers and spike setups
+    always; a pattern alert whose price is its signal price (no live trade
+    within live_price.MAX_AGE_SECONDS), or with no signal price before
+    LIVE_PRICES_FROM."""
+    priced = record.get("priced")
+    if priced in ("live", "bar"):
+        return priced == "bar"
+    kind = record.get("kind")
+    if kind in BAR_TIMED_KINDS:
+        return True
+    if kind in PATTERN_KINDS:
+        signal = record.get("signal_price")
+        if signal is None:
+            return str(record.get("date", "")) < LIVE_PRICES_FROM
+        try:
+            return abs(float(record["price"]) - float(signal)) < 1e-9
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def alert_time(record: dict) -> datetime:
+    """When the alert went out: its time, except for the setups timed at
+    their bar's start, which went out when logged (logged_at) or, before
+    that was kept, about ALERT_LAG after the bar started."""
+    when = datetime.fromisoformat(record["ts"])
+    if record.get("kind") in BAR_TIMED_KINDS:
+        logged = record.get("logged_at")
+        return datetime.fromisoformat(logged) if logged else when + ALERT_LAG
+    return when
+
+
+def real_entry(record: dict, bars5: pd.DataFrame | None, today: date) -> dict | None:
+    """The first trade at or after the alert: the open of the first regular-
+    session 5-minute bar starting then, as {"price", "at"}. {"price": None,
+    "at": None} when that session ended without one (halted to the close,
+    or an alert at the close); None while it is not known (the bars after
+    the alert not in yet, or none for that day). Pure."""
+    at = alert_time(record).astimezone(ET)
+    day = at.date()
+    if bars5 is None or bars5.empty:
+        return None
+    b = _to_et(bars5)
+    after = b[(b.index.date == day) & (b.index >= at)
+              & (b.index.time >= SESSION_OPEN) & (b.index.time < SESSION_CLOSE)]
+    if not after.empty:
+        return {"price": round(float(after["open"].iloc[0]), 4),
+                "at": after.index[0].to_pydatetime().isoformat(timespec="seconds")}
+    # the bars reach that day (any bar on it, pre-market included, or later): none came after the alert
+    if day < today and bool((b.index.date >= day).any()):
+        return {"price": None, "at": None}
+    return None
+
+
+def graded_at(record: dict, out: dict) -> datetime:
+    """When the graded entry was: the first trade after the alert for a
+    bar-priced record, otherwise the alert's own time."""
+    at = (out.get("entry") or {}).get("at")
+    return datetime.fromisoformat(at) if at else datetime.fromisoformat(record["ts"])
+
+
+def _plan_at(record: dict, entry: float, real: bool = False):
+    """(stop, target, risk) of the record's plan from this entry; "past" when
+    the entry is already at or beyond the stop; "wide" when a graded entry
+    (real) is more than trade_plan.MAX_RISK_PCT from it, a plan the alerts
+    never make; None without a stop. A target the entry has already passed
+    is dropped: stop, otherwise the close."""
+    stop, target = record.get("stop"), record.get("target")
+    if not stop:
+        return None
+    stop, up = float(stop), record["direction"] == "up"
+    risk = entry - stop if up else stop - entry
+    if risk <= 0:
+        return "past"
+    if real and risk / entry * 100 > MAX_RISK_PCT:
+        return "wide"
+    target = float(target) if target else None
+    if target is not None and (target <= entry if up else target >= entry):
+        target = None
+    return stop, target, risk
+
+
 def evaluate(record: dict, bars5: pd.DataFrame | None, daily: pd.DataFrame | None,
              today: date) -> dict:
     """Fill in whatever horizons the data now allows. Pure: returns a new
-    outcome dict and does not touch the record."""
+    outcome dict and does not touch the record. A bar-priced record
+    (bar_priced) is graded from the first trade after the alert (real_entry):
+    nothing until that is known, and results measured before from its
+    delayed price are dropped (its beta is kept)."""
     out = dict(record.get("outcome") or {})
     entry, direction = float(record["price"]), record["direction"]
-    when = datetime.fromisoformat(record["ts"])
+    when, real = datetime.fromisoformat(record["ts"]), False
+    if bar_priced(record):
+        got = out.get("entry")
+        if got is None:
+            got = real_entry(record, bars5, today)
+            if got is None:
+                return out
+            spy = out.get("spy") or {}
+            out = {"entry": got, **({"spy": {"beta": spy["beta"]}} if "beta" in spy else {})}
+        if not got.get("price"):
+            return out                  # no trade after the alert that session: not graded
+        entry, when, real = float(got["price"]), datetime.fromisoformat(got["at"]), True
     day = when.date()
 
     if bars5 is not None and not bars5.empty:
         b = _to_et(bars5)
         # the regular session only: a thin after-hours print must not count
-        # as the stop or the target being reached
-        same = b[(b.index.date == day) & (b.index > when) & (b.index.time < SESSION_CLOSE)]
+        # as the stop or the target being reached. A real entry is the open of
+        # its bar, so that bar's range counts.
+        started = b.index >= when if real else b.index > when
+        same = b[(b.index.date == day) & started & (b.index.time < SESSION_CLOSE)]
         if not same.empty:
             for name, minutes in (("m15", 15), ("h1", 60)):
                 if name not in out:
                     at = same[same.index >= when + timedelta(minutes=minutes)]
                     if not at.empty:
                         out[name] = _signed(float(at["close"].iloc[0]), entry, direction)
-            stop, target = record.get("stop"), record.get("target")
+            plan = _plan_at(record, entry, real)
             # no target (V-reversals, trade_plan.CLOSE_EXIT): the stop or the close
-            if stop and "first_touch" not in out and day < today:
-                out["first_touch"] = _first_touch(same, float(stop), float(target) if target else None, direction)
+            if plan is not None and "first_touch" not in out and day < today:
+                out["first_touch"] = ({"past": "past stop", "wide": "stop too far"}[plan] if isinstance(plan, str)
+                                      else _first_touch(same, plan[0], plan[1], direction))
 
     if daily is not None and not daily.empty:
         d = daily.sort_index()
@@ -296,19 +428,21 @@ def _r_multiple(record: dict, out: dict) -> float | None:
     target if it was touched first, -1 at the stop, otherwise the move at the
     close over the risk. A plan without a target (sold at the close) is -1 at
     the stop, otherwise the close. None until both the first touch and the
-    close are in, and for alerts without a stop."""
-    stop, target = record.get("stop"), record.get("target")
+    close are in, and for alerts without a stop or whose graded entry was
+    already past it. Measured from the graded entry (outcome["entry"])."""
     touch, close_move = out.get("first_touch"), out.get("eod")
-    if not stop or touch is None or close_move is None:
+    if touch not in ("stop", "target", "neither") or close_move is None:
         return None
-    entry = float(record["price"])
-    risk = abs(entry - float(stop))
-    if risk <= 0:
-        return None
+    graded = (out.get("entry") or {}).get("price")
+    entry = float(graded or record["price"])
+    plan = _plan_at(record, entry, real=bool(graded))
+    if not isinstance(plan, tuple):
+        return None              # no stop, the entry already past it, or a graded entry too far from it
+    stop, target, risk = plan
     if touch == "stop":
         return -1.0
-    if touch == "target" and target:
-        return round(abs(float(target) - entry) / risk, 2)
+    if touch == "target" and target is not None:
+        return round(abs(target - entry) / risk, 2)
     return round(close_move / (risk / entry * 100), 2)
 
 
@@ -402,7 +536,7 @@ def spy_moves(record: dict, out: dict, spy: dict) -> dict:
     what is there. Pure."""
     have = dict(out.get("spy") or {})
     direction = record["direction"]
-    when = datetime.fromisoformat(record["ts"]).astimezone(ET)
+    when = graded_at(record, out).astimezone(ET)
     entry = have.get("entry")
     if entry is None:
         entry = _spy_entry(spy, when)
@@ -445,7 +579,7 @@ def _wants_spy(r: dict, spy: dict) -> bool:
     if not any(h in out for h in HORIZONS):
         return False
     try:
-        when = datetime.fromisoformat(r["ts"]).astimezone(ET)
+        when = graded_at(r, out).astimezone(ET)
     except (KeyError, TypeError, ValueError):
         return False
     if when.date() not in spy["bars"]:
@@ -482,6 +616,84 @@ def _stock_closes(symbols: list[str]) -> dict[str, pd.Series] | None:
     return out
 
 
+def _day_bars(symbols: list[str], day: date) -> dict[str, pd.DataFrame]:
+    """One past session's regular-hours 5-minute bars by symbol."""
+    from alpaca.data.enums import Adjustment
+    from alpaca.data.requests import StockBarsRequest
+    from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+    df = client._get_data_client().get_stock_bars(StockBarsRequest(
+        symbol_or_symbols=symbols, timeframe=TimeFrame(5, TimeFrameUnit.Minute),
+        start=datetime.combine(day, dtime(9, 30), ET), end=datetime.combine(day, SESSION_CLOSE, ET),
+        adjustment=Adjustment.ALL)).df
+    if df is None or df.empty:
+        return {}
+    return {sym: g.droplevel(0) for sym, g in df.groupby(level=0)}
+
+
+def _regrade_old(records: list[dict], today: date) -> set[str]:
+    """Grade bar-priced records from the first trade after the alert where the
+    regular refresh will not: past days whose records are final or more than
+    6 days old (it fetches 5-minute bars only up to 6 days back), within
+    REGRADE_DAYS, the newest REGRADE_DAYS_PER_RUN days per call. Changes the
+    records in place; returns their ids. A day whose bars cannot be read is
+    tried again on a later call."""
+    todo: dict[date, list[dict]] = {}
+    for r in records:
+        if not bar_priced(r) or "entry" in (r.get("outcome") or {}):
+            continue
+        try:
+            day = date.fromisoformat(r["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        age = (today - day).days
+        if 0 < age <= REGRADE_DAYS and (r.get("final") or age > 6):
+            todo.setdefault(day, []).append(r)
+    changed: set[str] = set()
+    now = time.time()
+    # a day that failed waits REGRADE_RETRY_SECONDS, so it cannot hold back the older ones
+    ready = [d for d in sorted(todo, reverse=True) if _regrade_retry_at.get(d, 0.0) <= now]
+    for day in ready[:REGRADE_DAYS_PER_RUN]:
+        recs = todo[day]
+        symbols = sorted({r["symbol"] for r in recs})
+        try:
+            daily = client.get_multi_bars(symbols, days=(today - day).days + 15)
+        except Exception as e:
+            logger.warning("Scorecard: daily bars to re-grade %s unavailable: %s", day, str(e)[:160])
+            _regrade_retry_at[day] = now + REGRADE_RETRY_SECONDS
+            continue
+        for i in range(0, len(symbols), REGRADE_CHUNK):
+            chunk = symbols[i:i + REGRADE_CHUNK]
+            try:
+                bars5 = _day_bars(chunk, day)
+            except Exception as e:
+                logger.warning("Scorecard: bars to re-grade %s unavailable: %s", day, str(e)[:160])
+                _regrade_retry_at[day] = now + REGRADE_RETRY_SECONDS
+                continue
+            for r in recs:
+                if r["symbol"] not in chunk:
+                    continue
+                if r["symbol"] in bars5:
+                    try:
+                        new = evaluate(r, bars5[r["symbol"]], daily.get(r["symbol"]), today)
+                    except Exception as e:
+                        logger.debug("Scorecard: re-grade failed for %s: %s", r["id"], e)
+                        _regrade_retry_at[day] = now + REGRADE_RETRY_SECONDS
+                        continue
+                else:       # no trade at all that session
+                    spy = (r.get("outcome") or {}).get("spy") or {}
+                    new = {"entry": {"price": None, "at": None},
+                           **({"spy": {"beta": spy["beta"]}} if "beta" in spy else {})}
+                if "entry" not in new:
+                    continue
+                r["outcome"] = new
+                r["final"] = "d5" in new or (today - day).days > 12
+                changed.add(r["id"])
+    if changed:
+        logger.info("Scorecard: %d delayed-price records re-graded from the first trade after the alert",
+                    len(changed))
+    return changed
+
+
 def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
                      store: Store | None = None) -> int:
     """Look up prices for records that are not final. Returns how many
@@ -498,9 +710,10 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
 
     with _lock:
         records = _read(store)
+    regraded = _regrade_old(records, today) if records else set()
     pending = [r for r in records if not r.get("final")]
     spy = _spy_data() if records else None
-    if not pending and not (spy and any(_wants_spy(r, spy) for r in records)):
+    if not pending and not regraded and not (spy and any(_wants_spy(r, spy) for r in records)):
         return 0
 
     symbols = sorted({r["symbol"] for r in pending})
@@ -517,8 +730,14 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
         out = r.get("outcome") or {}
         if age > 6:
             return False
+        if bar_priced(r):
+            got = out.get("entry")
+            if got is None:
+                return True             # the first trade after the alert (real_entry)
+            if not got.get("price"):
+                return False            # no trade after it that session: nothing to measure
         try:
-            when = datetime.fromisoformat(r["ts"]).astimezone(ET)
+            when = graded_at(r, out).astimezone(ET)
         except (KeyError, TypeError, ValueError):
             return False
 
@@ -542,7 +761,7 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
     by_symbol: dict[str, list[dict]] = {}
     for r in pending:
         by_symbol.setdefault(r["symbol"], []).append(r)
-    changed_ids: set[str] = set()
+    changed_ids: set[str] = set(regraded)
 
     def _score(syms: list[str], bars5: dict[str, pd.DataFrame]) -> None:
         for sym in syms:
@@ -657,7 +876,7 @@ def summarize(records: list[dict]) -> list[dict]:
         row["r"] = {"n": len(rs), "avg": round(sum(rs) / len(rs), 2),
                     "win_pct": round(sum(v > 0 for v in rs) / len(rs) * 100, 0)} if rs else None
         touches = [r["outcome"]["first_touch"] for r in items
-                   if "first_touch" in (r.get("outcome") or {})]
+                   if (r.get("outcome") or {}).get("first_touch") in ("target", "stop", "neither")]
         row["first_touch"] = {
             "n": len(touches),
             "target": touches.count("target"), "stop": touches.count("stop"),

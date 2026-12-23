@@ -76,6 +76,10 @@ class IntradayPattern:
     # sends only some of what it finds (send=False: scored, not sent)
     universe: str = "core"
     send: bool = True
+    # whether entry_price is a live trade (trade_plan.attach); False: the
+    # delayed bar price, so the alert says so and the scorecard grades it
+    # from the first trade after it; None: not planned
+    priced_live: bool | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -92,6 +96,7 @@ class IntradayPattern:
             "stop_price": None if self.stop_price is None else round(self.stop_price, 2),
             "target_price": None if self.target_price is None else round(self.target_price, 2),
             "universe": self.universe,
+            "priced_live": self.priced_live,
         }
 
 

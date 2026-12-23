@@ -244,7 +244,19 @@ export default function ScorecardPage() {
                   <TableCell className="text-xs capitalize">
                     {label(r.kind)} {r.direction === "up" ? "↑" : "↓"}
                   </TableCell>
-                  <TableCell className="text-right">${r.price.toFixed(2)}</TableCell>
+                  <TableCell className="text-right">
+                    ${r.price.toFixed(2)}
+                    {/* a delayed-price alert: its results are measured from the first trade after it */}
+                    {r.outcome.entry ? (
+                      <div className="text-[10px] text-zinc-500">
+                        {r.outcome.entry.price == null
+                          ? "no trade after it"
+                          : Math.abs(r.outcome.entry.price - r.price) > 1e-9
+                            ? `graded from $${r.outcome.entry.price.toFixed(2)}`
+                            : null}
+                      </div>
+                    ) : null}
+                  </TableCell>
                   {HORIZONS.map((h) => (
                     <TableCell key={h} className="text-right text-xs"><Outcome r={r} h={h} /></TableCell>
                   ))}
@@ -260,7 +272,9 @@ export default function ScorecardPage() {
       <div className="rounded-lg border bg-zinc-900/40 p-3 text-xs text-zinc-500">
         Each alert is logged once per symbol, type and day, at the price when it first
         appeared. Moves are signed by the alert&apos;s direction, so a positive number means
-        it was right. &quot;vs mkt&quot; is the same move minus the market&apos;s share of it: SPY&apos;s move over
+        it was right. An alert priced from the delayed bars (no live trade, and every movers and spike
+        setup) is measured from the first trade after it went out, since its own price was about 15
+        minutes old. &quot;vs mkt&quot; is the same move minus the market&apos;s share of it: SPY&apos;s move over
         the same window times the stock&apos;s beta (how much it has moved with SPY over the 60 sessions
         before the alert; these stocks average about 2), then the share of alerts that beat it. In a
         rising month every buy looks right and every sell wrong; this takes out the market&apos;s share.

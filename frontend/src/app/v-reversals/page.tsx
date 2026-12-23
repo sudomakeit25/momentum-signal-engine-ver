@@ -109,7 +109,17 @@ function LatestTable({ rows }: { rows: VRow[] }) {
               {r.wide ? <span className="text-sky-400">whole market</span> : <span className="text-zinc-400">5-minute</span>}
               {r.choppy ? <span className="ml-1 text-zinc-600">choppy</span> : null}
             </TableCell>
-            <TableCell className="text-right font-mono tabular-nums">{money(r.price)}</TableCell>
+            <TableCell className="text-right font-mono tabular-nums">
+              {money(r.price)}
+              {/* the alert's price was the delayed bars': graded from the first trade after it */}
+              {r.no_trade_after ? (
+                <div className="text-[10px] text-zinc-500">no trade after it</div>
+              ) : r.graded_from != null && Math.abs(r.graded_from - r.price) > 1e-9 ? (
+                <div className="text-[10px] text-zinc-500" title="Graded from the first trade after the alert">
+                  graded from {money(r.graded_from)}
+                </div>
+              ) : null}
+            </TableCell>
             <TableCell className="text-right font-mono tabular-nums text-zinc-400">{money(r.stop)}</TableCell>
             {/* since 12-22 a V is held to the close (no target); older alerts had a 2R target */}
             <TableCell className="text-right font-mono tabular-nums text-zinc-400">
@@ -237,7 +247,8 @@ export default function VReversalsPage() {
           <div className="rounded-lg border bg-zinc-900/40 p-3 text-xs text-zinc-500">
             Every V found is counted here, sent or not (the whole-market scan sends only 5%+ drops, at most 8 a day;
             choppy, muted or contradicting ones are held back too). Results are signed so a positive number means the
-            V worked, measured from the price when it was found. &quot;vs mkt&quot; takes out the market&apos;s share:
+            V worked, measured from the price when it was found; when that price was the delayed bars&apos; (no
+            live trade in the last 2 minutes), from the first trade after the alert instead. &quot;vs mkt&quot; takes out the market&apos;s share:
             SPY&apos;s move over the same window times the stock&apos;s beta (from its last 60 sessions). What is left
             still holds other shared moves, such as bitcoin&apos;s for crypto stocks, and a beta is only an estimate.
             Each V&apos;s trade plan is a stop at its low, then sell at the close; in a replay of 166 V alerts that
