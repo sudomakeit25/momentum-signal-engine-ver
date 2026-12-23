@@ -19,16 +19,45 @@ _SEEN_SIGNALS_DATE_KEY = "mse:seen_signals_date"
 _PUSH_TOKENS_KEY = "mse:push_tokens"  # { expo_token: {added_at, platform} }
 
 
+# upstash_redis (checked in 1.7 and 1.10) sends every request with no time
+# limit. A request that Upstash accepts and never answers would hang its
+# thread for good: a request handler, the intraday loop, or the auto-trader's
+# end-of-day close, which holds a lock across the call. These limit each
+# attempt. The library retries once after 3 seconds, so at the very worst one
+# command gives up after about 2 x (5 + 10) + 3 seconds.
+REDIS_CONNECT_SECONDS = 5.0
+REDIS_READ_SECONDS = 10.0      # the longest gap between bytes, not the whole transfer
+_warned_no_limit = False
+
+
+def _limit(client):
+    """Put the time limit on a new client's requests and return the client.
+    If a later version of the library is built differently, say so once and
+    carry on without a limit, as before."""
+    global _warned_no_limit
+    try:
+        import httpx
+        http = client._http._client
+        if not isinstance(http, httpx.Client):
+            raise TypeError(f"unexpected HTTP client {type(http).__name__}")
+        http.timeout = httpx.Timeout(REDIS_READ_SECONDS, connect=REDIS_CONNECT_SECONDS)
+    except Exception as e:
+        if not _warned_no_limit:
+            _warned_no_limit = True
+            logger.warning("Redis requests have no time limit (%s: %s)", type(e).__name__, e)
+    return client
+
+
 def _get_redis():
     """Get Upstash Redis client, or None if not configured."""
     from config.settings import settings
     if settings.upstash_redis_rest_url and settings.upstash_redis_rest_token:
         try:
             from upstash_redis import Redis
-            return Redis(
+            return _limit(Redis(
                 url=settings.upstash_redis_rest_url,
                 token=settings.upstash_redis_rest_token,
-            )
+            ))
         except Exception as e:
             logger.warning("Redis connection failed: %s", e)
     return None
