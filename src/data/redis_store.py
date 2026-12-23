@@ -248,6 +248,16 @@ def get_watchlist() -> list[str]:
         return []
 
 
+def watchlist_for_update() -> list[str]:
+    """The stored watchlist for code that will change it and save it back.
+    Raises ReadFailed when it cannot be read (get_watchlist answers that
+    with an empty list)."""
+    redis = _get_redis()
+    if not redis:
+        return []
+    return clean_watchlist(_read_for_update(redis, _WATCHLIST_KEY, []))
+
+
 def save_watchlist(symbols: list[str]) -> bool:
     """Save the watchlist to Redis (cleaned: see clean_watchlist)."""
     redis = _get_redis()

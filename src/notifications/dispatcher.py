@@ -53,26 +53,39 @@ def _recent_sms_fingerprints() -> dict[str, str]:
         if not raw:
             return {}
         data = json.loads(raw) if isinstance(raw, str) else raw
-        # Prune expired
-        now = datetime.now(timezone.utc)
-        fresh = {
-            h: ts for h, ts in (data or {}).items()
-            if (now - datetime.fromisoformat(ts)).total_seconds() < _SMS_FINGERPRINT_TTL
-        }
-        return fresh
+        return _fresh_fingerprints(data)
     except Exception as e:
         logger.debug("Fingerprint load failed: %s", e)
         return {}
 
 
+def _fresh_fingerprints(data) -> dict[str, str]:
+    """The fingerprints still inside the 30-minute window. An entry whose
+    time cannot be read is dropped by itself (one such entry used to make
+    the whole guard read as empty)."""
+    now = datetime.now(timezone.utc)
+    fresh = {}
+    for h, ts in (data.items() if isinstance(data, dict) else []):
+        try:
+            if (now - datetime.fromisoformat(ts)).total_seconds() < _SMS_FINGERPRINT_TTL:
+                fresh[h] = ts
+        except (TypeError, ValueError):
+            continue
+    return fresh
+
+
 def _record_sms_fingerprint(fingerprint: str) -> None:
     """Mark a fingerprint as just-sent, for the 30-minute window."""
     try:
-        from src.data.redis_store import _get_redis
+        from src.data.redis_store import _get_redis, _read_for_update
         redis = _get_redis()
         if not redis:
             return
-        data = _recent_sms_fingerprints()
+        # A strict read: _recent_sms_fingerprints answers a failed read with
+        # "none", and writing that back with this one entry dropped every
+        # other fingerprint of the last half hour, so the same text, Telegram
+        # message or push could go out again.
+        data = _fresh_fingerprints(_read_for_update(redis, _SMS_FINGERPRINT_KEY, {}))
         data[fingerprint] = datetime.now(timezone.utc).isoformat()
         redis.set(_SMS_FINGERPRINT_KEY, json.dumps(data))
     except Exception as e:

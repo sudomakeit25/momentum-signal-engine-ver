@@ -121,7 +121,7 @@ def restart_notice(now: datetime | None = None) -> str | None:
         now_ts = et.timestamp()
         today = et.date().isoformat()
         r = _redis()
-        prev_alive, boot = 0.0, {}
+        prev_alive, boot, boot_read = 0.0, {}, True
         if r:
             try:
                 prev_alive = float(r.get(ALIVE_KEY) or 0)
@@ -131,7 +131,9 @@ def restart_notice(now: datetime | None = None) -> str | None:
                     boot = {}
             except Exception as e:
                 logger.debug("Restart history unreadable: %s", e)
-                prev_alive, boot = 0.0, {}
+                # not written back below: that would replace today's restart
+                # count and the time of the last notice with this one start
+                prev_alive, boot, boot_read = 0.0, {}, False
         commit = (os.environ.get("RENDER_GIT_COMMIT") or "")[:7]
         restarts = (int(boot.get("restarts") or 0) if boot.get("date") == today else 0) + 1
         with _lock:
@@ -157,7 +159,7 @@ def restart_notice(now: datetime | None = None) -> str | None:
                     + f". {_ordinal(restarts)} start today. Alerts resume within about 5 minutes.")
             if _send(text):
                 sent, last_notice = text, now_ts
-        if r:
+        if r and boot_read:
             try:
                 r.set(BOOT_KEY, json.dumps({"commit": commit or boot.get("commit", ""),
                                             "date": today, "restarts": restarts,

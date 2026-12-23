@@ -785,3 +785,159 @@ class TestAutoTraderNotices:
         at.add_notice("NVDA", "old", "2026-12-01")
         at.add_notice("NVDA", "new", "2026-12-23")
         assert [n["text"] for n in at.load_notices("2026-12-16")] == ["new"]
+
+
+# ---------------------------------------------------------------- more of the same shape
+
+class TestDuplicateGuard:
+    """The 30-minute fingerprints that stop the same text, Telegram message
+    or push going out twice."""
+
+    @pytest.fixture
+    def d(self, redis, monkeypatch):
+        from src.notifications import dispatcher
+        return dispatcher
+
+    def _stored(self, redis, d):
+        return json.loads(redis.data[d._SMS_FINGERPRINT_KEY])
+
+    def _now(self, minutes_ago=0):
+        from datetime import datetime, timedelta, timezone
+        return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+
+    def test_recording_during_a_failed_read_keeps_the_other_fingerprints(self, d, redis):
+        """It used to write back only the new one: every other message of the
+        last half hour could then go out again."""
+        redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps({"a": self._now(5), "b": self._now(10)})
+        redis.fail_next_gets = 1
+        d._record_sms_fingerprint("c")
+        assert set(self._stored(redis, d)) == {"a", "b"}                 # untouched
+        d._record_sms_fingerprint("c")
+        assert set(self._stored(redis, d)) == {"a", "b", "c"}
+
+    def test_old_fingerprints_are_dropped_when_one_is_added(self, d, redis):
+        redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps({"old": self._now(45), "recent": self._now(5)})
+        d._record_sms_fingerprint("new")
+        assert set(self._stored(redis, d)) == {"recent", "new"}
+
+    def test_one_unreadable_time_drops_only_itself(self, d, redis):
+        """One such entry made the whole guard read as empty."""
+        redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps({"bad": "not a time", "none": None, "good": self._now(5)})
+        assert set(d._recent_sms_fingerprints()) == {"good"}
+        d._record_sms_fingerprint("new")
+        assert set(self._stored(redis, d)) == {"good", "new"}
+
+    def test_a_stored_value_that_is_not_a_map(self, d, redis):
+        redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps(["a", "b"])
+        assert d._recent_sms_fingerprints() == {}
+        d._record_sms_fingerprint("new")
+        assert redis.data[d._SMS_FINGERPRINT_KEY] == json.dumps(["a", "b"])     # not written over
+
+    def test_showing_them_is_still_forgiving(self, d, redis):
+        redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps({"a": self._now(5)})
+        redis.fail_get = True
+        assert d._recent_sms_fingerprints() == {}
+
+    def test_nothing_stored_yet(self, d, redis):
+        d._record_sms_fingerprint("first")
+        assert set(self._stored(redis, d)) == {"first"}
+
+
+class TestRestartRecord:
+    def test_a_failed_read_does_not_replace_the_days_record(self, redis, monkeypatch):
+        """The day's restart count and the time of the last notice were
+        replaced by this one start."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from src.notifications import heartbeat as hb
+        monkeypatch.setattr(hb, "_redis", lambda: redis)
+        monkeypatch.setattr(hb, "_telegram_ready", lambda: False)
+        stored = json.dumps({"commit": "abc1234", "date": "2026-12-23", "restarts": 4, "last_notice": 1798000000.0})
+        redis.data[hb.BOOT_KEY] = stored
+        redis.fail_next_gets = 1                                          # the first read of the two fails
+        hb.restart_notice(datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York")))
+        assert redis.data[hb.BOOT_KEY] == stored
+
+    def test_a_good_read_counts_the_start(self, redis, monkeypatch):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from src.notifications import heartbeat as hb
+        monkeypatch.setattr(hb, "_redis", lambda: redis)
+        monkeypatch.setattr(hb, "_telegram_ready", lambda: False)
+        redis.data[hb.BOOT_KEY] = json.dumps({"commit": "abc1234", "date": "2026-12-23", "restarts": 4, "last_notice": 0})
+        hb.restart_notice(datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York")))
+        assert json.loads(redis.data[hb.BOOT_KEY])["restarts"] == 5
+
+
+class TestPhoneWatchlistSave:
+    """POST /watchlist/server takes the whole list from the phone app."""
+
+    @pytest.fixture
+    def api(self, redis):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        return TestClient(app)
+
+    def _stored(self, redis):
+        return json.loads(redis.data[redis_store._WATCHLIST_KEY])
+
+    def test_a_star_tapped_before_the_list_loaded_adds_the_name(self, api, redis):
+        """The app's copy was empty, so it sent a list of one: that replaced
+        every saved name."""
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT", "NVDA"])
+        r = api.post("/watchlist/server", params={"symbols": "TSLA"})
+        assert r.json() == {"status": "saved", "symbols": ["AAPL", "MSFT", "NVDA", "TSLA"]}
+        assert self._stored(redis) == ["AAPL", "MSFT", "NVDA", "TSLA"]
+
+    def test_the_same_with_one_saved_name(self, api, redis):
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL"])
+        api.post("/watchlist/server", params={"symbols": "TSLA"})
+        assert self._stored(redis) == ["AAPL", "TSLA"]
+
+    def test_an_ordinary_add_and_an_ordinary_removal_are_taken_as_sent(self, api, redis):
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT"])
+        api.post("/watchlist/server", params={"symbols": "AAPL,MSFT,TSLA"})
+        assert self._stored(redis) == ["AAPL", "MSFT", "TSLA"]
+        api.post("/watchlist/server", params={"symbols": "AAPL,TSLA"})        # MSFT removed
+        assert self._stored(redis) == ["AAPL", "TSLA"]
+        api.post("/watchlist/server", params={"symbols": "TSLA"})             # AAPL removed: one name left, a saved one
+        assert self._stored(redis) == ["TSLA"]
+        api.post("/watchlist/server", params={"symbols": ","})                # the last one removed
+        assert self._stored(redis) == []
+
+    def test_a_list_of_several_names_is_saved_as_sent(self, api, redis):
+        """Only a single new name is taken for the star: any longer list replaces."""
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT"])
+        api.post("/watchlist/server", params={"symbols": "TSLA,AMD"})
+        assert self._stored(redis) == ["TSLA", "AMD"]
+
+    def test_the_first_name_ever(self, api, redis):
+        assert api.post("/watchlist/server", params={"symbols": "TSLA"}).json()["symbols"] == ["TSLA"]
+
+    def test_while_the_list_cannot_be_read_nothing_is_replaced(self, api, redis):
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT", "NVDA"])
+        redis.fail_next_gets = 1
+        assert api.post("/watchlist/server", params={"symbols": "TSLA"}).status_code == 503
+        assert self._stored(redis) == ["AAPL", "MSFT", "NVDA"]
+
+    def test_the_cap_still_holds_when_a_name_is_added(self, api, redis):
+        full = ["".join(chr(65 + (i // 26 ** k) % 26) for k in range(3)) for i in range(200)]
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(full)
+        r = api.post("/watchlist/server", params={"symbols": "TSLA"})
+        assert len(r.json()["symbols"]) == 200 and self._stored(redis) == full       # full: the new name does not fit
+
+    def test_the_web_sync_still_replaces(self, api, redis):
+        """/watchlist/sync is the web's list, sent whole on purpose."""
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT", "NVDA"])
+        api.post("/watchlist/sync", params={"symbols": "TSLA"})
+        assert self._stored(redis) == ["TSLA"]
+
+    def test_watchlist_for_update(self, redis):
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["aapl", "$$$", "MSFT"])
+        assert redis_store.watchlist_for_update() == ["AAPL", "MSFT"]
+        redis.fail_get = True
+        with pytest.raises(ReadFailed):
+            redis_store.watchlist_for_update()

@@ -125,11 +125,15 @@ export default function InstrumentScreen() {
 
 function WatchlistStar({ symbol }: { symbol: string }) {
   const qc = useQueryClient();
-  const { data: list } = useQuery({
+  const { data: list, isSuccess } = useQuery({
     queryKey: ["watchlist"],
     queryFn: api.watchlist,
   });
-  const safeList = Array.isArray(list) ? list : [];
+  // The whole list is sent back on a tap. Until it has loaded there is no
+  // list to add to: a tap then used to send a list of this one stock, which
+  // replaced every saved name.
+  const loaded = isSuccess && Array.isArray(list);
+  const safeList = loaded ? list : [];
   const inList = safeList.includes(symbol);
 
   const toggle = useMutation({
@@ -162,8 +166,9 @@ function WatchlistStar({ symbol }: { symbol: string }) {
 
   return (
     <Pressable
-      onPress={() => toggle.mutate()}
-      style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}
+      onPress={() => loaded && toggle.mutate()}
+      disabled={!loaded}
+      style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm, opacity: loaded ? 1 : 0.4 }}
       hitSlop={10}
     >
       <Text

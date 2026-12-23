@@ -1585,8 +1585,19 @@ def watchlist_save(symbols: str = Query(..., max_length=4000, description="Comma
     """Save watchlist to Redis. Names that are not ticker-shaped are left
     out and the list is cut to redis_store.WATCHLIST_MAX; the answer shows
     what was kept."""
-    from src.data.redis_store import clean_watchlist
+    from src.data.redis_store import clean_watchlist, watchlist_for_update
     sym_list = clean_watchlist(symbols.split(","))
+    # The phone app sends the whole list, built from its own copy of it. While
+    # that copy had not loaded it was empty, so starring one stock sent a list
+    # of that one name and every saved name was replaced. One tap of the star
+    # can never turn a saved list into a single new name (it adds one or
+    # removes one), so that is taken for what it is: adding the name.
+    try:
+        stored = watchlist_for_update()
+    except Exception:
+        raise HTTPException(status_code=503, detail="The watchlist could not be read. Nothing was changed; try again.")
+    if stored and len(sym_list) == 1 and sym_list[0] not in stored:
+        sym_list = clean_watchlist(stored + sym_list)
     ok = save_watchlist(sym_list)
     return {"status": "saved" if ok else "error", "symbols": sym_list}
 
