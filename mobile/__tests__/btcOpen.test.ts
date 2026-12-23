@@ -39,7 +39,7 @@ describe("crypto points to the open", () => {
   });
   it("during the session, what its own coin said against the open", () => {
     const today = { date: "2026-12-21", coin_pct: 2.1, btc_pct: 2.1, said_gap_pct: 2.06, actual_gap_pct: 2.5, miss: 0.44 };
-    expect(btcHeadline({ phase: "session" })).toBe("Session open: what each coin said at 9:30 against the actual open");
+    expect(btcHeadline({ phase: "session" })).toBe("Session open: what the estimate said at 9:30 against the actual open");
     expect(btcStockLine({ ...sbet, today })).toBe("ether +2.10% overnight: said +2.1%, opened +2.5%");
     expect(btcStockLine({ ...clsk, today: { ...today, coin_pct: -1.48, btc_pct: -1.48 } })).toBe(
       "bitcoin -1.48% overnight: said +2.1%, opened +2.5%");
@@ -54,6 +54,29 @@ describe("crypto points to the open", () => {
     expect(btcPollMs({ phase: "session", stocks: [{ ...clsk, today }, clsk] })).toBe(60_000);
     expect(btcPollMs({ phase: "session", stocks: [{ ...clsk, today }, { ...clsk, symbol: "MARA", today }] })).toBe(300_000);
     expect(btcPollMs({ phase: "session", stocks: [] })).toBe(60_000);
+  });
+  it("adds the chip stocks' move and says when an estimate is the stock's own price", () => {
+    const chip = { symbol: "SMH", name: "chip stocks", at_close: 443.97, now: 428.8, move_pct: -3.42, as_of: "2026-12-22T04:15-05:00" };
+    expect(btcHeadline({ phase: "before_open", coins, chip })).toBe(
+      "Bitcoin +0.44%, ether +2.00%, chip stocks -3.42% since the last close");
+    // not traded since the close yet: left out, not "unavailable"
+    expect(btcHeadline({ phase: "before_open", coins, chip: { ...chip, move_pct: null } })).toBe(
+      "Bitcoin +0.44%, ether +2.00% since the last close");
+    expect(btcHeadline({ phase: "before_open", coins, chip: null })).toBe("Bitcoin +0.44%, ether +2.00% since the last close");
+    // "ratio" is the coin alone; with the chips the two fitted weights are shown
+    expect(btcRecordLine({ ...clsk, ratio: 1.1, coin_weight: 0.57, chip_ratio: 0.92 })).toBe(
+      "0.57x bitcoin + 0.92x chips · right way 95% of 39 · in range 80% · miss 1.6 pts");
+    expect(btcRecordLine({ ...clsk, ratio: 1.31, coin_weight: 1.29, chip_ratio: 0.04 })).toBe(
+      "1.31x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts");
+    expect(btcRecordLine({ ...clsk, ratio: 1.0, coin_weight: 1.05, chip_ratio: -0.2 })).toBe(
+      "1.05x bitcoin + -0.20x chips · right way 95% of 39 · in range 80% · miss 1.6 pts");
+    expect(btcRecordLine({ ...clsk, ratio: 0.57, chip_ratio: 0.92 })).toBe(
+      "0.57x bitcoin + 0.92x chips · right way 95% of 39 · in range 80% · miss 1.6 pts");
+    expect(btcStockLine({ ...clsk, method: "own", open: 4.86, gap_pct: -4.9, low: 4.78, high: 4.94 })).toBe(
+      "$4.86 (-4.9%) at its last trade, range $4.78 to $4.94");
+    expect(btcStockLine({ ...clsk, method: "model" })).toBe("$5.13 (+0.5%), range $5.07 to $5.20");
+    const today = { date: "2026-12-22", coin_pct: 1.06, chip_pct: -4.5, btc_pct: 1.06, said_gap_pct: -3.5, actual_gap_pct: -2.7, miss: 0.8 };
+    expect(btcStockLine({ ...clsk, today })).toBe("bitcoin +1.06%, chips -4.50% overnight: said -3.5%, opened -2.7%");
   });
   it("copes with missing pieces", () => {
     expect(btcStockLine({ symbol: "X", ratio: 1, typical_miss: 1, record: { days: 0 } })).toBe("no estimate right now");

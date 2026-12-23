@@ -65,7 +65,9 @@ def view(gap, phase="before_open", symbol="CLSK", last_close="2026-12-21T16:00-0
             "stocks": [{"symbol": symbol, "driver": "BTC/USD", "driver_name": "bitcoin", "gap_pct": gap,
                         "last_close": close, "open": round(close * (1 + gap / 100), 2),
                         "low": round(close * (1 + (gap - 3.2) / 100), 2), "high": round(close * (1 + (gap + 3.2) / 100), 2),
-                        "big_same_pct": 96.0, "big_n": 76}]}
+                        "big_same_pct": 96.0, "big_n": 76,
+                        "record": {"days": 60, "median_miss": 0.9, "inside_pct": 93.0, "moved_days": 46,
+                                   "same_direction_pct": 98.0}}]}
 
 
 def test_the_gap_alert_window_runs_from_30_minutes_after_the_close_to_5_before_the_open():
@@ -85,12 +87,54 @@ def test_the_gap_alert_window_runs_from_30_minutes_after_the_close_to_5_before_t
 def test_the_gap_alert_says_what_bitcoin_points_to_and_its_record():
     (a,) = sa.gap_alerts(view(5.3), at(2026, 12, 21, 18, 0))
     assert a["key"] == "gap:CLSK:2026-12-22:up:5" and a["keys"] == ["gap:CLSK:2026-12-22:up:5"]
+    # the record quoted is the walk-forward one (98% of 46), not the fit's own nights (96% of 76)
     assert a["body"] == ("CLSK: bitcoin +4.82% since the close points to a +5.3% open, about $5.38 (range $5.22 to $5.54), "
-                         "from $5.11. When bitcoin moved 2%+ overnight, CLSK opened the same way 96% of 76 times "
-                         "(last 250 sessions). An estimate from past nights, not a promise.")
+                         "from $5.11. Over the last 60 sessions, when the estimate at 9:30 called 1%+, CLSK opened that "
+                         "way 98% of 46 times. An estimate from past nights, not a promise.")
+    bare = view(5.3)
+    bare["stocks"][0]["record"] = {"days": 0}                           # no record yet: nothing quoted
+    (c,) = sa.gap_alerts(bare, at(2026, 12, 21, 18, 0))
+    assert c["body"] == ("CLSK: bitcoin +4.82% since the close points to a +5.3% open, about $5.38 (range $5.22 to $5.54), "
+                         "from $5.11. An estimate from past nights, not a promise.")
     (b,) = sa.gap_alerts(view(-10.4), at(2026, 12, 21, 18, 0))
     assert b["keys"] == ["gap:CLSK:2026-12-22:down:5", "gap:CLSK:2026-12-22:down:10"]
     assert b["body"].startswith("CLSK: bitcoin -9.45% since the close points to a -10.4% open")
+
+
+def test_the_gap_alert_names_the_chip_stocks_when_they_count():
+    v = view(-5.3)
+    v["chip"] = {"symbol": "SMH", "name": "chip stocks", "move_pct": -3.42}
+    v["stocks"][0].update(chip_ratio=0.92, method="model")
+    (a,) = sa.gap_alerts(v, at(2026, 12, 21, 18, 0))
+    assert a["body"] == ("CLSK: bitcoin -4.82% and chip stocks -3.42% since the close point to a -5.3% open, about $4.84 "
+                         "(range $4.68 to $5.00), from $5.11. Over the last 60 sessions, when the estimate at 9:30 called "
+                         "1%+, CLSK opened that way 98% of 46 times. An estimate from past nights, not a promise.")
+    v["chip"]["move_pct"] = None                                       # not traded since the close yet
+    (b,) = sa.gap_alerts(v, at(2026, 12, 21, 18, 0))
+    assert b["body"].startswith("CLSK: bitcoin -4.82% since the close points to a -5.3% open")
+    v["chip"]["move_pct"] = -3.42
+    v["stocks"][0]["chip_ratio"] = 0.0                                 # a stock that follows its coin alone
+    (c,) = sa.gap_alerts(v, at(2026, 12, 21, 18, 0))
+    assert c["body"].startswith("CLSK: bitcoin -4.82% since the close points to a -5.3% open")
+    del v["chip"]                                                      # a view from before the chip stocks
+    v["stocks"][0]["chip_ratio"] = 0.92
+    (d,) = sa.gap_alerts(v, at(2026, 12, 21, 18, 0))
+    assert d["body"].startswith("CLSK: bitcoin -4.82% since the close points to a -5.3% open")
+
+
+def test_the_gap_alert_from_the_stocks_own_price_says_so():
+    v = view(-5.3)
+    v["stocks"][0].update(method="own", own_price=4.84, own_at="2026-12-22T08:45-05:00", model_gap_pct=-4.1, chip_ratio=0.92)
+    (a,) = sa.gap_alerts(v, at(2026, 12, 22, 9, 0))
+    assert a["key"] == "gap:CLSK:2026-12-22:down:5"
+    # the trade's own time is given: it can be up to an hour older than the feed's 15 minutes
+    assert a["body"] == ("CLSK last traded at $4.84 before the open, at 08:45 New York time: -5.3% from $5.11 "
+                         "(range $4.68 to $5.00). Its coin and the chip stocks point to -4.1%. "
+                         "Its own last trade, not a promise.")
+    del v["stocks"][0]["model_gap_pct"], v["stocks"][0]["own_at"]       # no coin price, no time
+    (b,) = sa.gap_alerts(v, at(2026, 12, 22, 9, 0))
+    assert b["body"] == ("CLSK last traded at $4.84 before the open: -5.3% from $5.11 (range $4.68 to $5.00). "
+                         "Its own last trade, not a promise.")
 
 
 def test_each_gap_level_is_sent_once_a_night_and_each_way(env, monkeypatch):

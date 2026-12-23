@@ -43,6 +43,14 @@ def _no_real_most_actives(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_extended_trades(monkeypatch):
+    """The open estimate reads each stock's latest trade outside the session
+    from Alpaca; no test may fetch it for real. Tests of it set their own."""
+    from src.scanner import btc_open
+    monkeypatch.setattr(btc_open, "_ext_trades", lambda symbols: {})
+
+
+@pytest.fixture(autouse=True)
 def _no_real_telegram(monkeypatch):
     from config.settings import settings
     from src.notifications import dispatcher

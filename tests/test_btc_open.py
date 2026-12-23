@@ -11,6 +11,8 @@ import pytest
 from src.scanner import btc_open as bo
 from src.scanner.intraday_movers import ET
 
+REAL_EXT_TRADES = bo._ext_trades          # the conftest stands in for it in every test (no network)
+
 
 def at(y, m, d, hh, mm):
     return datetime(y, m, d, hh, mm, tzinfo=ET)
@@ -72,8 +74,10 @@ def test_fit_ratio_misses_and_direction():
     miss = np.abs(1.1 * x + noise - f["ratio"] * x)
     assert f["typical_miss"] == pytest.approx(np.median(miss), abs=0.01)
     assert f["range_miss"] == pytest.approx(np.quantile(miss, 0.9), abs=0.01) and f["range_miss"] > f["typical_miss"]
-    big = np.abs(x) >= bo.BIG_MOVE
+    y = 1.1 * x + noise
+    big = np.abs(np.sum(x * y) / np.sum(x * x) * x) >= bo.BIG_MOVE      # the nights the estimate called 2%+
     assert f["big_n"] == int(big.sum()) and f["big_same_pct"] > 80 and f["corr"] > 0.8
+    assert f["chip_ratio"] == 0.0                                       # no chip moves given: the coin alone
 
 
 def test_fit_is_through_zero_and_needs_enough_nights():
@@ -262,8 +266,9 @@ def test_each_stock_is_fitted_to_its_own_coin(monkeypatch):
     monkeypatch.setattr(bo, "_daily", lambda syms, n, now_et: {s: pd.DataFrame(v, index=days) for s, v in stock.items()})
     use_drivers(monkeypatch, {bo.BTC: ["CLSK"], bo.ETH: ["SBET"]})
     out = bo._build(at(2026, 12, 18, 17, 0))
-    assert out["stocks"]["CLSK"]["fit"]["ratio"] == pytest.approx(1.1, abs=0.05)
-    assert out["stocks"]["SBET"]["fit"]["ratio"] == pytest.approx(0.9, abs=0.05)
+    # (120 nights now, not 250: the ratios come out within about 0.1)
+    assert out["stocks"]["CLSK"]["fit"]["ratio"] == pytest.approx(1.1, abs=0.1)
+    assert out["stocks"]["SBET"]["fit"]["ratio"] == pytest.approx(0.9, abs=0.1)
 
 
 def test_build_fails_rather_than_cache_an_empty_table(monkeypatch):
@@ -283,7 +288,8 @@ SESS = [(d, at(d.year, d.month, d.day, 9, 30), at(d.year, d.month, d.day, 13 if 
                   date(2026, 12, 24), date(2026, 12, 28), date(2026, 12, 29))]
 
 
-STOCK = {"fit": {"ratio": 1.0, "typical_miss": 1.0, "range_miss": 2.0, "corr": 0.7, "big_same_pct": 90.0, "big_n": 10},
+STOCK = {"fit": {"ratio": 1.0, "chip_ratio": 0.0, "typical_miss": 1.0, "range_miss": 2.0, "corr": 0.7,
+                 "big_same_pct": 90.0, "big_n": 10},
          "record": {"days": 0}, "fit_before_last": None}
 
 
@@ -575,7 +581,8 @@ def test_the_background_build_waits_for_memory_and_frees_the_lock(builds, monkey
 
 # ---- the view
 
-FIT = {"ratio": 1.1, "typical_miss": 1.2, "range_miss": 2.4, "corr": 0.71, "big_same_pct": 96.0, "big_n": 76, "n": 250}
+FIT = {"ratio": 1.1, "chip_ratio": 0.0, "typical_miss": 1.2, "range_miss": 2.4, "corr": 0.71, "big_same_pct": 96.0,
+       "big_n": 76, "n": 120}
 RECORD = {"days": 60, "median_miss": 1.55, "inside_pct": 80.0, "moved_days": 39, "same_direction_pct": 95.0}
 
 
@@ -619,8 +626,14 @@ def test_before_the_open(world):
     (s,) = v["stocks"]
     move = (44850.88 / 44655.9 - 1) * 100
     assert s["last_close"] == 5.11 and s["gap_pct"] == pytest.approx(0.48, abs=0.01) and s["range_miss"] == 2.4
-    assert s["low"] == round(5.11 * (1 + (1.1 * move - 2.4) / 100), 2) and s["high"] > s["open"]
+    # 16 h 20 min before the open: the range is wider than the fit's own at 9:30
+    band = bo.widened(2.4, 16 + 20 / 60)
+    assert s["band"] == round(band, 2) and band == pytest.approx(2.4 * (1 + 0.12 * (16 + 20 / 60)) ** 0.5)
+    assert s["low"] == round(5.11 * (1 + (1.1 * move - band) / 100), 2) and s["high"] > s["open"]
     assert s["record"]["inside_pct"] == 80.0 and "today" not in s
+    assert s["method"] == "model" and s["coin_part"] == round(1.1 * move, 2) and s["chip_part"] is None
+    assert v["chip"] == {"symbol": "SMH", "name": "chip stocks", "at_close": None, "now": None, "move_pct": None,
+                         "as_of": None}
 
 
 def test_each_stock_follows_its_own_coin(world):
@@ -724,6 +737,433 @@ def test_the_view_keeps_four_places_under_a_dollar(world, monkeypatch):
     (s,) = bo.view(now=at(2026, 12, 21, 17, 10))["stocks"]
     move = (44850.88 / 44655.9 - 1) * 100
     assert s["last_close"] == 0.5446 and s["open"] == round(0.5446 * (1 + 1.1 * move / 100), 4)
+
+
+# ---- the chip stocks, the stock's own price and the widening range
+
+def two_factor(n=200, seed=11, k_coin=0.5, k_chip=1.1, noise=0.6):
+    """Nights where the gap follows the coin and the chip stocks."""
+    rng = np.random.default_rng(seed)
+    x, c = rng.normal(0, 2, n), rng.normal(0, 1.5, n)
+    return x, c, k_coin * x + k_chip * c + rng.normal(0, noise, n)
+
+
+def test_fit_with_the_chip_stocks_finds_both_ratios():
+    x, c, y = two_factor()
+    f = bo.fit(x, y, c)
+    assert f["ratio"] == pytest.approx(0.5, abs=0.08) and f["chip_ratio"] == pytest.approx(1.1, abs=0.1) and f["n"] == 200
+    alone = bo.fit(x, y)
+    assert alone["chip_ratio"] == 0.0 and f["typical_miss"] < alone["typical_miss"] and f["range_miss"] < alone["range_miss"]
+    # the numbers: least squares through zero on both at once
+    both = np.column_stack([x, c])
+    beta, *_ = np.linalg.lstsq(both, y, rcond=None)
+    est = both @ beta
+    assert f["ratio"] == round(float(beta[0]), 3) and f["chip_ratio"] == round(float(beta[1]), 3)
+    assert f["typical_miss"] == round(float(np.median(np.abs(y - est))), 2)
+    assert f["range_miss"] == round(float(np.quantile(np.abs(y - est), 0.9)), 2)
+    big = np.abs(est) >= bo.BIG_MOVE                                    # the nights the estimate called 2%+
+    assert f["big_n"] == int(big.sum()) and f["big_n"] != int((np.abs(x) >= bo.BIG_MOVE).sum())
+    assert f["big_same_pct"] == round(float((np.sign(est[big]) == np.sign(y[big])).mean() * 100), 0)
+    assert f["corr"] == round(float(np.corrcoef(est, y)[0, 1]), 2) and f["corr"] > alone["corr"]
+    # the coin alone on the same nights, kept for when the chips' move is not known
+    assert f["coin_ratio"] == alone["ratio"] == round(float(np.sum(x * y) / np.sum(x * x)), 3) and f["coin_ratio"] != f["ratio"]
+    assert f["coin_range_miss"] == alone["range_miss"] > f["range_miss"]
+    assert alone["coin_ratio"] == alone["ratio"] and alone["coin_range_miss"] == alone["range_miss"]
+    # handed the other way round, the ratios swap with them
+    swapped = bo.fit(c, y, x)
+    assert swapped["ratio"] == pytest.approx(f["chip_ratio"], abs=0.002) and swapped["chip_ratio"] == pytest.approx(f["ratio"], abs=0.002)
+    # a stock the chips pull the other way
+    assert bo.fit(x, 0.5 * x - 1.1 * c, c)["chip_ratio"] == pytest.approx(-1.1, abs=0.001)
+
+
+def test_fit_is_the_coin_alone_without_enough_chip_nights():
+    x, c, y = two_factor()
+    alone = bo.fit(x, y)
+    assert bo.fit(x, y, np.full(200, np.nan)) == alone                  # the chip ETF's bars missing
+    few = np.r_[c[:bo.MIN_FIT - 1], np.full(200 - bo.MIN_FIT + 1, np.nan)]
+    assert bo.fit(x, y, few) == alone                                   # one night short: every coin night still counts
+    enough = np.r_[c[:bo.MIN_FIT], np.full(200 - bo.MIN_FIT, np.nan)]
+    f = bo.fit(x, y, enough)
+    assert f["n"] == bo.MIN_FIT and f["chip_ratio"] != 0.0              # only the nights with both
+    assert bo.fit(x, y, 2 * x) == alone                                 # chips that only repeat the coin: not told apart
+    assert bo.fit(x, y, np.zeros(200)) == alone
+    assert bo.fit(np.array([]), np.array([]), np.array([])) is None
+    assert bo.fit(np.zeros(200), y, c) is None                          # a coin that never moved: no fit
+
+
+def test_estimate_adds_the_chips_and_takes_a_band():
+    f = {"ratio": 0.5, "chip_ratio": 0.9, "typical_miss": 1.0, "range_miss": 2.0}
+    e = bo.estimate(f, 2.0, 5.0, chip_move=-4.0)
+    assert e["gap_pct"] == -2.6 and e["open"] == round(5.0 * 0.974, 2)
+    assert e["low"] == round(5.0 * (1 - 4.6 / 100), 2) and e["high"] == round(5.0 * (1 - 0.6 / 100), 2)
+    wide = bo.estimate(f, 2.0, 5.0, chip_move=-4.0, band=3.5)
+    assert wide["gap_pct"] == e["gap_pct"] and wide["open"] == e["open"]
+    assert wide["low"] == round(5.0 * (1 - 6.1 / 100), 2) and wide["high"] == round(5.0 * (1 + 0.9 / 100), 2)
+    assert bo.estimate(f, -2.0, 5.0, chip_move=4.0)["gap_pct"] == 2.6   # mirrored
+    assert bo.estimate(f, 2.0, 5.0, chip_move=0.0)["gap_pct"] == 1.0    # chips known and flat: the coin's share
+    assert bo.estimate({"ratio": 0.5, "range_miss": 2.0}, 2.0, 5.0, chip_move=-4.0)["gap_pct"] == 1.0   # a fit from before chips
+    # the chips' move not known: the coin alone at the coin-alone ratio and its wider range, not half the coin's effect
+    full = {**f, "coin_ratio": 1.1, "coin_range_miss": 3.0}
+    unknown = bo.estimate(full, 2.0, 5.0)
+    assert unknown["gap_pct"] == 2.2 and unknown["low"] == round(5.0 * (1 + (2.2 - 3.0) / 100), 2)
+    assert bo.estimate(full, 2.0, 5.0, chip_move=float("nan")) == unknown
+    assert bo.estimate(full, 2.0, 5.0, chip_move=-4.0)["gap_pct"] == -2.6 and bo.base_range(full, -4.0) == 2.0
+    assert bo.base_range(full, None) == 3.0 and bo.base_range(f, None) == 2.0       # no coin-alone range kept: the fit's
+    assert bo.estimate(f, 2.0, 5.0)["gap_pct"] == 1.0                   # and no coin-alone ratio kept: the fit's ratio
+
+
+def test_the_range_widens_with_the_hours_left():
+    assert bo.widened(2.4, 0) == 2.4 and bo.widened(2.4, -3) == 2.4
+    assert bo.widened(2.4, 13.5) == pytest.approx(2.4 * (1 + 0.12 * 13.5) ** 0.5)
+    assert bo.widened(2.4, 5) < bo.widened(2.4, 13.5) < bo.widened(2.4, 61.5)       # a weekend is wider still
+    assert bo.own_range(2.4, 0.5) == pytest.approx(2.4 * (0.30 + 0.30 * 0.5) ** 0.5)
+    assert bo.own_range(2.4, -1) == pytest.approx(2.4 * 0.30 ** 0.5)
+    for hours in (0.5, 1.5, 2.5):
+        assert bo.own_range(2.4, hours) < bo.widened(2.4, hours)        # its own price says more than the fit
+
+
+def test_estimate_from_its_own_price():
+    e = bo.estimate_from_price(4.86, 5.11, 1.5)
+    gap = (4.86 / 5.11 - 1) * 100
+    assert e == {"gap_pct": round(gap, 2), "open": 4.86, "low": round(5.11 * (1 + (gap - 1.5) / 100), 2),
+                 "high": round(5.11 * (1 + (gap + 1.5) / 100), 2)}
+    assert e["low"] < e["open"] < e["high"]
+    up = bo.estimate_from_price(5.36, 5.11, 1.5)
+    assert up["gap_pct"] > 0 and up["low"] < up["open"] < up["high"]
+    assert bo.estimate_from_price(0.5201, 0.5446, 2.0)["open"] == 0.5201           # four places under a dollar
+
+
+def test_what_a_fit_says_for_a_night():
+    f = {"ratio": 0.5, "chip_ratio": 0.9, "coin_ratio": 1.1}
+    assert bo.said(f, 2.0, -4.0) == pytest.approx(-2.6) and bo.said(f, 2.0, 0.0) == 1.0
+    # the chips' move not known: the coin alone, at the ratio fitted for it alone
+    assert bo.said(f, 2.0, None) == 2.2 and bo.said(f, 2.0, float("nan")) == 2.2
+    assert bo.said({"ratio": 0.5, "chip_ratio": 0.9}, 2.0, None) == 1.0             # none kept: the fit's ratio
+    assert bo.said({"ratio": 1.1}, -1.48, -3.0) == pytest.approx(1.1 * -1.48)        # a fit from before chips
+
+
+def test_nights_carry_the_chip_stocks_own_gap():
+    d23, d24, d28 = date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 28)
+    sessions = [(d23, at(2026, 12, 23, 9, 30), at(2026, 12, 23, 16, 0)),
+                (d24, at(2026, 12, 24, 9, 30), at(2026, 12, 24, 13, 0)),
+                (d28, at(2026, 12, 28, 9, 30), at(2026, 12, 28, 16, 0))]
+    prices = {at(2026, 12, 23, 16, 0): 100.0, at(2026, 12, 24, 9, 30): 102.0,
+              at(2026, 12, 24, 13, 0): 104.0, at(2026, 12, 28, 9, 30): 101.92}
+    stock = pd.DataFrame({"open": [10.0, 10.3, 9.9], "close": [10.0, 10.4, 10.0]}, index=[d23, d24, d28])
+    chip = pd.DataFrame({"open": [440.0, 431.2, 444.0], "close": [440.0, 436.0, 445.0]}, index=[d23, d24, d28])
+    n = bo.nights(sessions, lambda t: prices.get(t), stock, chip)
+    assert n.loc[d24, "chip"] == pytest.approx(-2.0) and n.loc[d28, "chip"] == pytest.approx(444.0 / 436.0 * 100 - 100)
+    assert n.loc[d24, "gap"] == pytest.approx(3.0)                              # the stock's own, as before
+    assert np.isnan(bo.nights(sessions, lambda t: prices.get(t), stock)["chip"]).all()          # no chip bars given
+    # a day missing from the chip bars leaves both nights that touch it without a chip move, and still in the table
+    part = bo.nights(sessions, lambda t: prices.get(t), stock, chip.drop(index=d24))
+    assert list(part.index) == [d24, d28] and np.isnan(part["chip"]).all()
+    zero = chip.copy()
+    zero.loc[d23, "close"] = 0.0
+    assert np.isnan(bo.nights(sessions, lambda t: prices.get(t), stock, zero).loc[d24, "chip"])
+
+
+def test_the_record_replays_the_coin_and_the_chips_together():
+    x, c, y = two_factor(n=260, seed=13)
+    both = bo.record(pd.DataFrame({"btc": x, "gap": y, "chip": c}), sessions=60)
+    alone = bo.record(pd.DataFrame({"btc": x, "gap": y}), sessions=60)
+    assert both["days"] == alone["days"] == 60 and both["median_miss"] < alone["median_miss"]
+    assert 75 <= both["inside_pct"] <= 100
+
+
+def test_the_records_direction_is_what_the_estimate_called_not_what_the_coin_did():
+    """Bitcoin up 1.5% and the chip stocks down 3%: the fit calls -2.25%, and a
+    gap of -2.25% is the right way (the coin alone pointed up)."""
+    rng = np.random.default_rng(19)
+    x, c = rng.normal(0, 2, 130), rng.normal(0, 1.5, 130)
+    df = pd.DataFrame({"btc": np.r_[x, 1.5], "chip": np.r_[c, -3.0], "gap": np.r_[0.5 * x + 1.0 * c, -2.25]})
+    r = bo.record(df, sessions=1)
+    assert r == {"days": 1, "median_miss": 0.0, "inside_pct": 100.0, "moved_days": 1, "same_direction_pct": 100.0}
+    # the chips' move not known that night: the coin alone at its own ratio, too small to count as a call
+    df.loc[df.index[-1], "chip"] = np.nan
+    r = bo.record(df, sessions=1)
+    hist = df.iloc[-121:-1]                                             # the 120 nights before it
+    coin_alone = float((hist["btc"] * hist["gap"]).sum() / (hist["btc"] ** 2).sum())
+    assert 0.3 < coin_alone < 0.7 and coin_alone != 0.5
+    assert r["moved_days"] == 0 and r["same_direction_pct"] is None
+    assert r["median_miss"] == round(abs(-2.25 - round(coin_alone, 3) * 1.5), 2)
+
+
+def history_with_chips(k_coin=0.4, k_chip=1.0):
+    """A year of sessions to 2026-12-18 where the stock gaps with bitcoin and with the chip ETF's own gap."""
+    rng = np.random.default_rng(17)
+    days = [d.date() for d in pd.bdate_range("2026-01-02", "2026-12-18")]
+    sessions = [(d, at(d.year, d.month, d.day, 9, 30), at(d.year, d.month, d.day, 16, 0)) for d in days]
+    rows, px, close, chip_close, stock, chip = {}, 100.0, 10.0, 400.0, [], []
+    for d, o, c in sessions:
+        move, chip_gap = rng.normal(0, 2), rng.normal(0, 1.2)
+        px_open = px * (1 + move / 100)
+        px = px_open * (1 + rng.normal(0, 1) / 100)
+        rows[o], rows[c] = (px_open, px_open), (px, px)
+        chip_open = chip_close * (1 + chip_gap / 100)
+        chip_close = chip_open * (1 + rng.normal(0, 1) / 100)
+        chip.append({"open": chip_open, "close": chip_close})
+        op = close * (1 + (k_coin * move + k_chip * chip_gap + rng.normal(0, 0.4)) / 100)
+        close = op * (1 + rng.normal(0, 2) / 100)
+        stock.append({"open": op, "close": close})
+    return sessions, bars(rows), pd.DataFrame(stock, index=days), pd.DataFrame(chip, index=days)
+
+
+def test_build_fits_each_stock_to_its_coin_and_the_chip_stocks(monkeypatch):
+    sessions, btc, stock, chip = history_with_chips()
+    asked = []
+    monkeypatch.setattr(bo, "_sessions", lambda start, end: sessions)
+    monkeypatch.setattr(bo, "_coin_bars", lambda start, end: {bo.BTC: btc})
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: asked.append(list(syms)) or {"CLSK": stock, bo.CHIP: chip})
+    use_drivers(monkeypatch, {bo.BTC: ["CLSK"]})
+    s = bo._build(at(2026, 12, 18, 17, 0))["stocks"]["CLSK"]
+    assert asked == [["CLSK", "SMH"]]                                   # the chip ETF's bars with the stocks'
+    assert s["fit"]["ratio"] == pytest.approx(0.4, abs=0.08) and s["fit"]["chip_ratio"] == pytest.approx(1.0, abs=0.12)
+    assert s["fit_before_last"]["chip_ratio"] == pytest.approx(1.0, abs=0.12)
+    assert s["last_night"][0] == date(2026, 12, 18)
+    assert s["last_night_chip"] == pytest.approx((chip.loc[date(2026, 12, 18), "open"] / chip.loc[date(2026, 12, 17), "close"] - 1) * 100)
+    assert s["record"]["days"] == bo.RECORD_SESSIONS and s["record"]["median_miss"] < 0.6
+    # without the chip ETF's bars: the coin alone, and nothing kept about the chips
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {"CLSK": stock})
+    alone = bo._build(at(2026, 12, 18, 17, 0))["stocks"]["CLSK"]
+    assert alone["fit"]["chip_ratio"] == 0.0 and alone["last_night_chip"] is None
+    assert alone["record"]["median_miss"] > 2 * s["record"]["median_miss"]
+
+
+def test_a_saved_build_keeps_the_chips_and_one_from_before_them_is_made_again(builds, saved):
+    b = built()
+    b["stocks"]["CLSK"]["last_night_chip"] = -4.5
+    entry = {"built": {**b, "symbols": list(bo.SYMBOLS), "drivers": dict(bo.DRIVERS), "built_at": "2026-12-21T17:00-05:00"},
+             "built_at": at(2026, 12, 21, 17, 0), "expires": time.time() + 3600}
+    raw = bo._dump(entry)
+    back = bo._parse(raw)
+    assert back == entry and back["built"]["stocks"]["CLSK"]["last_night_chip"] == -4.5
+    # one saved before the chip stocks: it still says what it said then, so it is answered at once
+    # (no waiting for a build after the deploy) and made again behind the answer
+    old = raw.replace('"chip_ratio":0.0,', "")
+    assert '"chip_ratio"' not in old and '"ratio"' in old
+    parsed = bo._parse(old)
+    assert parsed["expires"] == 0.0 and parsed["built"]["stocks"]["CLSK"]["fit"]["ratio"] == 1.1
+    saved.data[bo.REDIS_KEY] = old
+    first = bo._fits(at(2026, 12, 21, 17, 30))
+    assert n_of(first) is None and first["stocks"]["CLSK"]["fit"]["ratio"] == 1.1      # the saved one, at once
+    assert builds["tries"] == 1 and builds["spawns"] == 1                              # and a new one behind it
+    assert n_of(bo._fits(at(2026, 12, 21, 17, 31))) == 1
+    assert bo.estimate(parsed["built"]["stocks"]["CLSK"]["fit"], 2.0, 5.0, chip_move=-4.0)["gap_pct"] == 2.2   # as before the chips
+
+
+def test_the_latest_trades_come_from_the_delayed_consolidated_feed(monkeypatch):
+    from alpaca.data.enums import DataFeed
+    from src.data import client
+    seen = {}
+
+    def trade(price, stamp):
+        return type("Trade", (), {"price": price, "timestamp": stamp})()
+
+    noon = datetime(2026, 12, 22, 12, 10, tzinfo=timezone.utc)
+    trades = {"SMH": trade(431.2, datetime(2026, 12, 22, 1, 30, tzinfo=timezone.utc)),      # 20:30 the evening before
+              "CLSK": trade(4.86, datetime(2026, 12, 22, 12, 10)),                          # no zone given: UTC
+              "MARA": trade(0, noon), "RIOT": trade(None, noon), "HUT": trade(-1.0, noon), "IREN": trade(True, noon),
+              "CIFR": trade(5.0, None), "WULF": trade(float("nan"), noon), "CORZ": trade("9.1", noon)}
+
+    class Fake:
+        def get_stock_latest_trade(self, req):
+            seen["req"] = req
+            return trades
+
+    monkeypatch.setattr(client, "_get_data_client", lambda: Fake())
+    asked = ["SMH", "CLSK", "MARA", "RIOT", "HUT", "IREN", "CIFR", "WULF", "CORZ", "GONE"]
+    out = REAL_EXT_TRADES(asked)
+    assert out == {"SMH": (431.2, at(2026, 12, 21, 20, 30)), "CLSK": (4.86, at(2026, 12, 22, 7, 10))}
+    assert out["SMH"][1].utcoffset() == timedelta(hours=-5)                   # New York time
+    assert seen["req"].feed == DataFeed.DELAYED_SIP and list(seen["req"].symbol_or_symbols) == asked
+    monkeypatch.setattr(Fake, "get_stock_latest_trade", lambda self, req: None)
+    assert REAL_EXT_TRADES(["SMH"]) == {}
+
+
+def test_trades_since_the_close_are_kept_a_minute(monkeypatch):
+    calls = []
+
+    def trades(symbols):
+        calls.append(list(symbols))
+        return {"SMH": (431.2, at(2026, 12, 21, 20, 30)), "CLSK": (5.0, at(2026, 12, 21, 15, 59)),
+                "MARA": (4.6, at(2026, 12, 21, 16, 0))}
+
+    monkeypatch.setattr(bo, "_ext_trades", trades)
+    close = at(2026, 12, 21, 16, 0)
+    # a trade at or before the close is the session's, not news since it
+    assert bo._ext(close) == {"SMH": (431.2, at(2026, 12, 21, 20, 30))}
+    assert calls == [bo.SYMBOLS + [bo.CHIP]]
+    bo._ext(close)
+    assert len(calls) == 1
+    bo._cache["ext_at"] -= bo.EXT_CACHE_SECONDS
+    bo._ext(close)
+    assert len(calls) == 2
+    assert bo._ext(at(2026, 12, 18, 16, 0)) == {"SMH": (431.2, at(2026, 12, 21, 20, 30)), "CLSK": (5.0, at(2026, 12, 21, 15, 59)),
+                                               "MARA": (4.6, at(2026, 12, 21, 16, 0))}
+    assert len(calls) == 3                                               # another close: read again, not the old night's
+
+
+COIN_MOVE = (44850.88 / 44655.9 - 1) * 100                              # the world's bitcoin: +0.44%
+
+
+def with_chips(world, monkeypatch, trades, smh_close=440.0):
+    """A chip ratio in CLSK's fit, the chip ETF's close in the daily bars, and trades outside the session."""
+    fit = {**FIT, "ratio": 0.5, "chip_ratio": 0.9, "coin_ratio": 1.0, "coin_range_miss": 3.0}
+    world["built"]["stocks"]["CLSK"] = {"fit": fit, "record": RECORD, "fit_before_last": fit,
+                                        "last_night": (date(2026, 12, 21), -1.48, -0.8), "last_night_chip": -2.0}
+    index = [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]       # 12-22: a partial pre-market bar
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {
+        "CLSK": pd.DataFrame({"close": [5.0, 5.11, 9.99]}, index=index),
+        "SMH": pd.DataFrame({"close": [450.0, smh_close, 999.0]}, index=index)})
+    monkeypatch.setattr(bo, "_ext_trades", lambda symbols: trades)
+    bo._cache.update(ext=None, closes=None)
+
+
+def test_the_chip_stocks_move_since_the_close_is_added(world, monkeypatch):
+    with_chips(world, monkeypatch, {"SMH": (431.2, at(2026, 12, 21, 20, 30))})          # -2.0% after hours
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["chip"] == {"symbol": "SMH", "name": "chip stocks", "at_close": 440.0, "now": 431.2, "move_pct": -2.0,
+                         "as_of": "2026-12-21T20:30-05:00"}
+    assert v["own_from"] == "08:00"
+    (s,) = v["stocks"]
+    gap = 0.5 * COIN_MOVE + 0.9 * -2.0
+    assert s["method"] == "model" and s["chip_ratio"] == 0.9 and s["coin_weight"] == 0.5
+    assert s["ratio"] == 1.0                                            # the coin alone: what older app builds show
+    assert s["coin_part"] == round(0.5 * COIN_MOVE, 2) and s["chip_part"] == -1.8
+    assert s["gap_pct"] == round(gap, 2) and s["open"] == round(5.11 * (1 + gap / 100), 2) and s["gap_pct"] < 0
+    band = bo.widened(2.4, 12.5)                                        # 21:00 to 9:30
+    assert s["band"] == round(band, 2)
+    assert s["low"] == round(5.11 * (1 + (gap - band) / 100), 2) and s["high"] == round(5.11 * (1 + (gap + band) / 100), 2)
+    assert "own_price" not in s and "model_gap_pct" not in s
+
+
+def test_a_stock_that_does_not_follow_the_chips_shows_no_chip_part(world, monkeypatch):
+    """A chip ratio of 0 (an old saved build, or a fit on the coin alone): no "chips -0.0%"."""
+    with_chips(world, monkeypatch, {"SMH": (431.2, at(2026, 12, 21, 20, 30))})          # the chips' move is known: -2.0%
+    world["built"]["stocks"]["CLSK"]["fit"] = dict(FIT)                                 # chip_ratio 0.0
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    (s,) = v["stocks"]
+    assert v["chip"]["move_pct"] == -2.0 and s["chip_ratio"] == 0.0
+    assert s["chip_part"] is None and s["coin_part"] == round(1.1 * COIN_MOVE, 2) and s["gap_pct"] == round(1.1 * COIN_MOVE, 2)
+
+
+def test_the_chip_etfs_close_is_read_with_the_stocks(world, monkeypatch):
+    asked = []
+    index = [date(2026, 12, 18), date(2026, 12, 21)]
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: asked.append(list(syms)) or {
+        "CLSK": pd.DataFrame({"close": [5.0, 5.11]}, index=index), "SMH": pd.DataFrame({"close": [450.0, 440.0]}, index=index)})
+    v = bo.view(now=at(2026, 12, 21, 17, 10))
+    assert asked == [bo.SYMBOLS + [bo.CHIP]] and v["chip"]["at_close"] == 440.0
+
+
+def test_a_chip_trade_from_the_session_or_a_wild_one_is_not_used(world, monkeypatch):
+    with_chips(world, monkeypatch, {"SMH": (431.2, at(2026, 12, 21, 16, 0))})           # at the close: the session's
+    v = bo.view(now=at(2026, 12, 21, 17, 10))
+    assert v["chip"] == {"symbol": "SMH", "name": "chip stocks", "at_close": 440.0, "now": None, "move_pct": None, "as_of": None}
+    # the chips' move not known: the coin alone at its own ratio (1.0, not its 0.5 share) and its own wider range
+    s = v["stocks"][0]
+    assert s["gap_pct"] == round(1.0 * COIN_MOVE, 2) and s["chip_part"] is None and s["coin_part"] == round(1.0 * COIN_MOVE, 2)
+    assert s["band"] == round(bo.widened(3.0, 16 + 20 / 60), 2)
+    with_chips(world, monkeypatch, {"SMH": (540.0, at(2026, 12, 21, 20, 0))})           # +22.7%: a bad print
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["chip"]["move_pct"] is None and v["chip"]["now"] is None and v["stocks"][0]["chip_part"] is None
+    assert v["stocks"][0]["gap_pct"] == round(1.0 * COIN_MOVE, 2)
+    with_chips(world, monkeypatch, {"SMH": (374.5, at(2026, 12, 21, 20, 0))})           # -14.9%: wild, but taken
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["chip"]["move_pct"] == round((374.5 / 440 - 1) * 100, 2) and v["stocks"][0]["chip_part"] < -13
+    # no close for the chip ETF: no move, and no price shown beside nothing
+    with_chips(world, monkeypatch, {"SMH": (431.2, at(2026, 12, 21, 20, 30))}, smh_close=None)
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {
+        "CLSK": pd.DataFrame({"close": [5.0, 5.11]}, index=[date(2026, 12, 18), date(2026, 12, 21)])})
+    v = bo.view(now=at(2026, 12, 21, 21, 0))
+    assert v["chip"]["at_close"] is None and v["chip"]["move_pct"] is None and v["stocks"][0]["method"] == "model"
+
+
+def test_from_8_on_the_morning_of_the_open_a_stock_is_estimated_from_its_own_price(world, monkeypatch):
+    with_chips(world, monkeypatch, {"SMH": (431.2, at(2026, 12, 22, 8, 5)), "CLSK": (4.86, at(2026, 12, 22, 8, 10))})
+    v = bo.view(now=at(2026, 12, 22, 8, 30))
+    (s,) = v["stocks"]
+    gap = (4.86 / 5.11 - 1) * 100
+    band = bo.own_range(2.4, 1 + 20 / 60)                               # from that trade (8:10) to the open, not from now
+    assert s["method"] == "own" and s["own_price"] == 4.86 and s["own_at"] == "2026-12-22T08:10-05:00"
+    assert s["open"] == 4.86 and s["gap_pct"] == round(gap, 2) and s["band"] == round(band, 2) and s["last_close"] == 5.11
+    assert s["low"] == round(5.11 * (1 + (gap - band) / 100), 2) and s["high"] == round(5.11 * (1 + (gap + band) / 100), 2)
+    # what its coin and the chips say stays beside it
+    assert s["model_gap_pct"] == round(0.5 * COIN_MOVE - 1.8, 2)
+    assert s["coin_part"] == round(0.5 * COIN_MOVE, 2) and s["chip_part"] == -1.8
+    assert band < bo.widened(2.4, 1.0) and band != bo.own_range(2.4, 1.0)
+
+
+@pytest.mark.parametrize("now, trade_at, price, method", [
+    (at(2026, 12, 22, 8, 0), at(2026, 12, 22, 7, 40), 4.86, "own"),          # from 8:00 exactly
+    (at(2026, 12, 22, 7, 59), at(2026, 12, 22, 7, 40), 4.86, "model"),       # a minute early
+    (at(2026, 12, 22, 7, 3), at(2026, 12, 22, 6, 19), 4.86, "model"),        # 7:03: the fit still (it missed less then)
+    (at(2026, 12, 21, 20, 0), at(2026, 12, 21, 19, 40), 4.86, "model"),      # the evening before: after-hours prints say less
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 22, 7, 14), 4.86, "own"),         # within the hour before the feed's 16 minutes
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 22, 7, 13), 4.86, "model"),       # a minute older: stale
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 21, 19, 59), 4.86, "model"),      # last traded the evening before
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 22, 8, 10), 6.85, "own"),         # +34%
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 22, 8, 10), 6.95, "model"),       # +36%: a split or a bad print
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 22, 8, 10), 0.511, "model"),      # a tenth of the close
+    (at(2026, 12, 22, 8, 30), at(2026, 12, 22, 8, 10), 3.37, "own"),         # -34%
+])
+def test_when_its_own_price_counts(world, monkeypatch, now, trade_at, price, method):
+    with_chips(world, monkeypatch, {"CLSK": (price, trade_at)})
+    (s,) = bo.view(now=now)["stocks"]
+    assert s["method"] == method and ("own_price" in s) == (method == "own")
+    if method == "model":                                               # no chip trade here: the coin alone
+        assert s["gap_pct"] == round(1.0 * COIN_MOVE, 2) and "model_gap_pct" not in s
+
+
+def test_a_weekend_morning_is_not_the_morning_of_the_open(world, monkeypatch):
+    with_chips(world, monkeypatch, {"CLSK": (4.86, at(2026, 12, 20, 8, 10))})            # a Sunday print
+    world["built"]["sessions"] = world["built"]["sessions"][:2]
+    monkeypatch.setattr(bo, "_daily", lambda syms, days, now_et: {
+        "CLSK": pd.DataFrame({"close": [5.0]}, index=[date(2026, 12, 18)])})
+    v = bo.view(now=at(2026, 12, 20, 8, 30))
+    assert v["next_open_at"] == "2026-12-21T09:30-05:00" and v["stocks"][0]["method"] == "model"
+    # and its range is that of 25 hours to go (the coin alone here: the chip ETF has not traded since Friday's close)
+    assert v["stocks"][0]["band"] == round(bo.widened(3.0, 25.0), 2)
+
+
+def test_its_own_price_stands_without_a_coin_price(world, monkeypatch):
+    with_chips(world, monkeypatch, {"CLSK": (4.86, at(2026, 12, 22, 8, 10))})
+    monkeypatch.setattr(bo, "_coin_now", lambda: 1 / 0)
+    (s,) = bo.view(now=at(2026, 12, 22, 8, 30))["stocks"]
+    assert s["method"] == "own" and s["open"] == 4.86 and s["last_close"] == 5.11
+    assert "model_gap_pct" not in s and "coin_part" not in s and "chip_part" not in s
+
+
+def test_no_trades_outside_the_session_costs_only_the_chips_and_its_own_price(world, monkeypatch):
+    with_chips(world, monkeypatch, {})
+    monkeypatch.setattr(bo, "_ext_trades", lambda symbols: 1 / 0)
+    v = bo.view(now=at(2026, 12, 22, 8, 30))
+    (s,) = v["stocks"]
+    assert v["ok"] and v["chip"]["move_pct"] is None and v["chip"]["at_close"] == 440.0
+    assert s["method"] == "model" and s["chip_part"] is None and s["gap_pct"] == round(1.0 * COIN_MOVE, 2)
+
+
+def test_the_range_narrows_as_the_open_nears(world):
+    evening = bo.view(now=at(2026, 12, 21, 17, 10))["stocks"][0]
+    morning = bo.view(now=at(2026, 12, 22, 9, 0))["stocks"][0]
+    assert evening["band"] == round(bo.widened(2.4, 16 + 20 / 60), 2) and morning["band"] == round(bo.widened(2.4, 0.5), 2)
+    assert morning["band"] < evening["band"] and morning["high"] - morning["low"] < evening["high"] - evening["low"]
+    assert evening["range_miss"] == morning["range_miss"] == 2.4        # the fit's own, at 9:30
+
+
+def test_during_the_session_what_the_fit_said_includes_the_chips(world, monkeypatch):
+    with_chips(world, monkeypatch, {"SMH": (431.2, at(2026, 12, 21, 20, 30))})
+    v = bo.view(now=at(2026, 12, 21, 11, 0))
+    assert v["phase"] == "session" and v["chip"] is None                # nothing about the next open yet
+    (s,) = v["stocks"]
+    called = 0.5 * -1.48 + 0.9 * -2.0
+    assert s["today"] == {"date": "2026-12-21", "coin_pct": -1.48, "btc_pct": -1.48, "chip_pct": -2.0,
+                          "said_gap_pct": round(called, 2), "actual_gap_pct": -0.8, "miss": round(-0.8 - called, 2)}
+    assert "gap_pct" not in s and "method" not in s
+    world["built"]["stocks"]["CLSK"]["last_night_chip"] = None          # the chip ETF's gap not known that night
+    (s,) = bo.view(now=at(2026, 12, 21, 11, 0))["stocks"]
+    assert s["today"]["said_gap_pct"] == round(1.0 * -1.48, 2) and "chip_pct" not in s["today"]     # the coin alone
 
 
 def test_route(monkeypatch):

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { coinMovesLine, coinShort, money, useBtcOpen } from "@/hooks/use-btc-open";
+import { coinMovesLine, coinShort, fromLabel, money, ratiosLabel, useBtcOpen } from "@/hooks/use-btc-open";
 import Link from "next/link";
 import { MoonStar } from "lucide-react";
 import {
@@ -203,14 +203,17 @@ function BtcOpen() {
     );
   }
   const before = data.phase === "before_open";
-  // "Bitcoin +0.44%, ether +2.00%" (older servers send only btc)
+  // "Bitcoin +0.44%, ether +2.00%, chip stocks -1.20%" (older servers send only btc)
   const coinMoves = coinMovesLine(
     data.coins ?? { "BTC/USD": { name: "bitcoin", ...(data.btc ?? { at_close: null, now: null, move_pct: null }) } },
+    data.chip,
   );
   return (
     <div className="space-y-2 rounded-lg border border-orange-500/30 bg-orange-500/5 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-orange-300">Crypto points to the open: bitcoin and ether stocks</h2>
+        <h2 className="text-sm font-semibold text-orange-300">
+          Crypto and chips point to the open: bitcoin and ether stocks
+        </h2>
         <span className="text-xs text-zinc-500">
           {before
             ? coinMoves
@@ -218,7 +221,7 @@ function BtcOpen() {
                   data.closes_final === false ? "; closing prices not final until about 20 minutes after the close" : ""
                 }`
               : "Coin prices could not be read right now"
-            : "Session open: what each coin said at 9:30 against the actual open"}
+            : "Session open: what the estimate said at 9:30 against the actual open"}
         </span>
       </div>
       <Table>
@@ -230,15 +233,16 @@ function BtcOpen() {
                 <TableHead className="text-right">Last close</TableHead>
                 <TableHead className="text-right">Estimated open</TableHead>
                 <TableHead className="text-right">Range</TableHead>
+                <TableHead className="text-right">From</TableHead>
               </>
             ) : (
               <>
-                <TableHead className="text-right">Coin overnight</TableHead>
+                <TableHead className="text-right">Overnight</TableHead>
                 <TableHead className="text-right">Said</TableHead>
                 <TableHead className="text-right">Opened</TableHead>
               </>
             )}
-            <TableHead className="text-right">x its coin</TableHead>
+            <TableHead className="text-right">Ratios</TableHead>
             <TableHead className="text-right">Record, 60 sessions</TableHead>
           </TableRow>
         </TableHeader>
@@ -261,17 +265,35 @@ function BtcOpen() {
                   <TableCell className="text-right font-mono tabular-nums text-zinc-400">
                     {s.low != null && s.high != null ? `${money(s.low)} to ${money(s.high)}` : "--"}
                   </TableCell>
+                  <TableCell
+                    className={cn("text-right text-xs", s.method === "own" ? "text-emerald-300" : "text-zinc-400")}
+                    title={
+                      s.method === "own" && s.model_gap_pct != null
+                        ? `Its coin and the chip stocks say ${pct(s.model_gap_pct, 1)}`
+                        : s.coin_part != null
+                          ? `${coinShort(s.driver)} ${pct(s.coin_part, 1)}${s.chip_part != null ? `, chips ${pct(s.chip_part, 1)}` : ""}`
+                          : undefined
+                    }
+                  >
+                    {s.method ? fromLabel(s) : "--"}
+                  </TableCell>
                 </>
               ) : (
                 <>
-                  <TableCell className="text-right font-mono tabular-nums">{s.today ? `${pct(s.today.coin_pct ?? s.today.btc_pct, 2)} ${coinShort(s.driver)}` : "--"}</TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">
+                    {s.today
+                      ? `${pct(s.today.coin_pct ?? s.today.btc_pct, 2)} ${coinShort(s.driver)}${
+                          s.today.chip_pct != null ? `, chips ${pct(s.today.chip_pct, 2)}` : ""
+                        }`
+                      : "--"}
+                  </TableCell>
                   <TableCell className="text-right font-mono tabular-nums">{s.today ? pct(s.today.said_gap_pct, 1) : "--"}</TableCell>
                   <TableCell className={cn("text-right font-mono tabular-nums", tone(s.today?.actual_gap_pct ?? 0))}>
                     {s.today ? pct(s.today.actual_gap_pct, 1) : "--"}
                   </TableCell>
                 </>
               )}
-              <TableCell className="text-right font-mono tabular-nums text-zinc-400">{`${s.ratio.toFixed(2)} × ${coinShort(s.driver)}`}</TableCell>
+              <TableCell className="text-right font-mono tabular-nums text-zinc-400">{ratiosLabel(s)}</TableCell>
               <TableCell className="text-right text-xs text-zinc-400">
                 {s.record.same_direction_pct != null
                   ? `right way ${s.record.same_direction_pct.toFixed(0)}% of ${s.record.moved_days}${
@@ -284,11 +306,16 @@ function BtcOpen() {
         </TableBody>
       </Table>
       <p className="text-xs text-zinc-500">
-        Each stock&apos;s open from its coin&apos;s move since the last close (bitcoin, or ether for BMNR and SBET), at its
-        own ratio (&quot;x its coin&quot;) over the last 250 sessions; the range is as wide as nine of its misses in ten,
-        which held about eight opens in ten out of sample. The record replays the last 60 sessions, each estimated
-        only from the nights before it: &quot;right way&quot; counts nights the coin moved 1% or more, &quot;in range&quot; how often the open fell
-        inside that morning&apos;s range. Past behaviour, not a forecast.
+        Each stock&apos;s open from two moves since the last close: its coin&apos;s (bitcoin, or ether for BMNR and SBET)
+        and the chip stocks&apos; (the chip ETF SMH: its latest trade outside the session, about 15 minutes old), each at
+        the stock&apos;s own ratio over the last 120 sessions. From {data.own_from ?? "08:00"} New York time on the
+        morning of the open, a stock that traded in the last hour is estimated from its own last trade before the
+        open instead (&quot;its last trade&quot; and its time; the feed runs 15 minutes late), which by then says more than
+        either. The range is as wide as nine of its misses in ten at 9:30, widened for the hours left to the open;
+        it held 84% to 88% of opens at every hour from 8 PM to 9 AM, March to December 2026. The record replays the
+        last 60 sessions at 9:30, each estimated only from the nights before it: &quot;right way&quot; counts the nights
+        it called 1% or more, &quot;in range&quot; how often the open fell inside that morning&apos;s 9:30 range (narrower
+        than the range shown earlier in the night). Past behaviour, not a forecast.
         {data.built_at ? ` Ratios and records as of ${nyTime(data.built_at)}.` : ""}
       </p>
     </div>

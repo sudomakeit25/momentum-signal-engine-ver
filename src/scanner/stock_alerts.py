@@ -5,7 +5,10 @@ halves by date):
 - Direction: only bitcoin's overnight move. On the 57 nights bitcoin moved
   4.5% or more (a 5% CLSK gap at about 1.1 times bitcoin), CLSK gapped the
   same way every time, and by 5% or more 71% and 70% of the time in each half.
-  About 16 such nights a year.
+  About 16 such nights a year. Through 2026 the chip stocks' move came to
+  count for more than bitcoin's (src/scanner/btc_open.py): the estimate the
+  gap alert reads now adds it, and from 8:00 on the morning of the open is
+  the stock's own last trade before the open.
 - Size: wild stretches are followed by more. After the last 5 sessions
   averaged a 10%+ high-to-low swing, a 10%+ swing day followed 54% and 43% of
   the time, against 41% and 27% on any day. Nothing about which way.
@@ -16,8 +19,9 @@ Three alerts, each sent once through Telegram, following the Notifications
 page's auto-alert switch:
 1. "gap": before the open (from GAP_AFTER_CLOSE after the close, when the
    closing prices are final, to GAP_BEFORE_OPEN before the open), when the
-   stock's estimated gap from its coin (src/scanner/btc_open.py) reaches 5%,
-   and again if it reaches 10%; once per night, level and direction.
+   stock's estimated gap (src/scanner/btc_open.py: from its coin and the
+   chip stocks, or from its own pre-market price) reaches 5%, and again if
+   it reaches 10%; once per night, level and direction.
 2. "wild": once a trading day between WILD_FROM and WILD_UNTIL, when the last
    WILD_SESSIONS sessions averaged a WILD_RANGE% swing, with the odds measured
    on the stock's last WILD_HISTORY sessions, and only when they are above an
@@ -107,20 +111,38 @@ def gap_alerts(v: dict, now_et: datetime) -> list[dict]:
         if lvl is None:
             continue
         keys = _keys("gap", s["symbol"], nxt.date().isoformat(), gap, lvl)
-        out.append({"key": keys[-1], "keys": keys, "body": _gap_body(s, coins.get(s.get("driver"), {}))})
+        out.append({"key": keys[-1], "keys": keys,
+                    "body": _gap_body(s, coins.get(s.get("driver"), {}), v.get("chip") or {})})
     return out
 
 
-def _gap_body(s: dict, coin: dict) -> str:
+def _gap_body(s: dict, coin: dict, chip: dict | None = None) -> str:
+    """What the estimate rests on: the stock's own last trade before the open
+    (method "own": up to an hour before the feed's 15 minutes, so its time is
+    given), or its coin's move and, when they count, the chip stocks'. The
+    record quoted is the walk-forward one (each night estimated from the
+    nights before it), not the fit's own nights."""
     name = s.get("driver_name") or coin.get("name") or "bitcoin"
-    move = coin.get("move_pct")
-    said = f"{name} {_signed(move, 2)} since the close" if move is not None else f"{name}'s move since the close"
     rng = f" (range {_money(s['low'])} to {_money(s['high'])})" if s.get("low") is not None and s.get("high") is not None else ""
-    body = (f"{s['symbol']}: {said} points to a {_signed(s['gap_pct'])} open, about {_money(s['open'])}{rng}, "
-            f"from {_money(s['last_close'])}.")
-    if s.get("big_same_pct") is not None and s.get("big_n"):
-        body += (f" When {name} moved 2%+ overnight, {s['symbol']} opened the same way "
-                 f"{s['big_same_pct']:.0f}% of {s['big_n']} times (last 250 sessions).")
+    if s.get("method") == "own" and s.get("own_price"):
+        at = f", at {s['own_at'][11:16]} New York time" if s.get("own_at") else ""
+        body = (f"{s['symbol']} last traded at {_money(s['own_price'])} before the open{at}: {_signed(s['gap_pct'])} "
+                f"from {_money(s['last_close'])}{rng}.")
+        if s.get("model_gap_pct") is not None:
+            body += f" Its coin and the chip stocks point to {_signed(s['model_gap_pct'])}."
+        return body + " Its own last trade, not a promise."
+    move = coin.get("move_pct")
+    said = f"{name} {_signed(move, 2)}" if move is not None else f"{name}'s move"
+    chips = (chip or {}).get("move_pct")
+    both = bool(s.get("chip_ratio")) and chips is not None
+    if both:
+        said += f" and {(chip or {}).get('name') or 'chip stocks'} {_signed(chips, 2)}"
+    body = (f"{s['symbol']}: {said} since the close {'point' if both else 'points'} to a {_signed(s['gap_pct'])} open, "
+            f"about {_money(s['open'])}{rng}, from {_money(s['last_close'])}.")
+    rec = s.get("record") or {}
+    if rec.get("same_direction_pct") is not None and rec.get("moved_days"):
+        body += (f" Over the last {rec.get('days')} sessions, when the estimate at 9:30 called 1%+, {s['symbol']} opened "
+                 f"that way {rec['same_direction_pct']:.0f}% of {rec['moved_days']} times.")
     return body + " An estimate from past nights, not a promise."
 
 

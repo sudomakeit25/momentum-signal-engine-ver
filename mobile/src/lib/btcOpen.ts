@@ -1,10 +1,15 @@
 // GET /btc-open (src/scanner/btc_open.py): crypto stocks' opening gaps from
-// their coin's move since the last close (bitcoin, or ether for BMNR and SBET).
+// their coin's move since the last close (bitcoin, or ether for BMNR and SBET)
+// and the chip stocks', and on the morning of the open from each stock's own
+// pre-market price.
 export type BtcOpenStock = {
   symbol: string;
   driver?: string; // "BTC/USD" or "ETH/USD"
   driver_name?: string; // "bitcoin" or "ether"
-  ratio: number;
+  ratio: number; // its gap per 1% of its coin's move, with nothing else known
+  coin_weight?: number; // fitted with the chip stocks: per 1% of its coin's move
+  chip_ratio?: number; // and per 1% of the chip ETF's (0: its coin alone)
+  method?: "model" | "own"; // from its coin and the chips, or from its own price before the open
   typical_miss: number;
   range_miss?: number;
   record: {
@@ -19,7 +24,15 @@ export type BtcOpenStock = {
   open?: number;
   low?: number;
   high?: number;
-  today?: { date: string; coin_pct?: number; btc_pct: number; said_gap_pct: number; actual_gap_pct: number; miss: number };
+  today?: {
+    date: string;
+    coin_pct?: number;
+    chip_pct?: number;
+    btc_pct: number;
+    said_gap_pct: number;
+    actual_gap_pct: number;
+    miss: number;
+  };
 };
 export type CoinMove = { name: string; at_close: number | null; now: number | null; move_pct: number | null };
 export type BtcOpen = {
@@ -29,6 +42,7 @@ export type BtcOpen = {
   closes_final?: boolean;
   coins?: Record<string, CoinMove>;
   btc?: { at_close: number | null; now: number | null; move_pct: number | null };
+  chip?: (CoinMove & { symbol: string; as_of: string | null }) | null; // the chip ETF since its close
   stocks: BtcOpenStock[];
   note?: string;
 };
@@ -38,13 +52,15 @@ const coinName = (s: BtcOpenStock) => s.driver_name ?? "bitcoin";
 // cents, or four places under $1 (a cent is 2% of a $0.50 stock)
 const money = (v: number) => `$${v.toFixed(v < 1 ? 4 : 2)}`;
 
-// "Bitcoin +0.44%, ether +2.00% since the last close" or the session line
-export function btcHeadline(d: Pick<BtcOpen, "phase" | "btc" | "coins" | "closes_final">): string {
-  if (d.phase === "session") return "Session open: what each coin said at 9:30 against the actual open";
+// "Bitcoin +0.44%, ether +2.00%, chip stocks -1.20% since the last close" or the session line
+export function btcHeadline(d: Pick<BtcOpen, "phase" | "btc" | "coins" | "closes_final" | "chip">): string {
+  if (d.phase === "session") return "Session open: what the estimate said at 9:30 against the actual open";
   // older servers send only btc
   const coins = Object.values(d.coins ?? (d.btc ? { "BTC/USD": { name: "bitcoin", ...d.btc } } : {}));
   const moves = coins.filter((c) => c.move_pct != null).map((c) => `${c.name} ${signed(c.move_pct as number, 2)}`);
   if (moves.length === 0) return "Coin prices could not be read right now";
+  // left out until the chip stocks have traded since the close
+  if (d.chip?.move_pct != null) moves.push(`${d.chip.name} ${signed(d.chip.move_pct, 2)}`);
   const line = moves.join(", ");
   const notes = coins.filter((c) => c.move_pct == null).map((c) => `${c.name} price unavailable`);
   if (d.closes_final === false) notes.push("closing prices not final yet");
@@ -64,19 +80,29 @@ export function btcPollMs(d?: Pick<BtcOpen, "retry" | "phase" | "stocks">): numb
 export function btcStockLine(s: BtcOpenStock): string {
   if (s.today) {
     const move = s.today.coin_pct ?? s.today.btc_pct;
-    return `${coinName(s)} ${signed(move, 2)} overnight: said ${signed(s.today.said_gap_pct)}, opened ${signed(s.today.actual_gap_pct)}`;
+    const chips = s.today.chip_pct != null ? `, chips ${signed(s.today.chip_pct, 2)}` : "";
+    return `${coinName(s)} ${signed(move, 2)}${chips} overnight: said ${signed(s.today.said_gap_pct)}, opened ${signed(s.today.actual_gap_pct)}`;
   }
   if (s.open == null || s.gap_pct == null) return "no estimate right now";
   const range = s.low != null && s.high != null ? `, range ${money(s.low)} to ${money(s.high)}` : "";
-  return `${money(s.open)} (${signed(s.gap_pct)})${range}`;
+  // from 8:00 on the morning of the open: the stock's own last trade before it
+  const own = s.method === "own" ? " at its last trade" : "";
+  return `${money(s.open)} (${signed(s.gap_pct)})${own}${range}`;
 }
 
-// "1.10x bitcoin · right way 95% of 39 · in range 80% · miss 1.6 pts"
+// a chip ratio this small is not shown: the stock follows its coin alone
+const usesChips = (s: BtcOpenStock) => Math.abs(s.chip_ratio ?? 0) >= 0.05;
+
+// "0.57x bitcoin + 0.92x chips · right way 95% of 39 · in range 80% · miss 1.6 pts"
 export function btcRecordLine(s: BtcOpenStock): string {
   const r = s.record;
   const inRange = r.inside_pct != null ? ` · in range ${r.inside_pct.toFixed(0)}%` : "";
   const rec = r.same_direction_pct != null && r.moved_days
     ? ` · right way ${r.same_direction_pct.toFixed(0)}% of ${r.moved_days}${inRange} · miss ${(r.median_miss ?? 0).toFixed(1)} pts`
     : "";
-  return `${s.ratio.toFixed(2)}x ${coinName(s)}${rec}`;
+  // the two fitted together, or the coin alone
+  const ratios = usesChips(s)
+    ? `${(s.coin_weight ?? s.ratio).toFixed(2)}x ${coinName(s)} + ${(s.chip_ratio as number).toFixed(2)}x chips`
+    : `${s.ratio.toFixed(2)}x ${coinName(s)}`;
+  return `${ratios}${rec}`;
 }
