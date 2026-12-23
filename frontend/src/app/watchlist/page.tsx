@@ -67,6 +67,7 @@ export default function WatchlistPage() {
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
             placeholder={"RKLB\n10,400 shares\nMU\n900 shares\n..."}
+            maxLength={50000}
             className="h-32 w-full rounded-md border border-zinc-700 bg-zinc-900 p-2 text-xs font-mono"
           />
           <div className="flex items-center gap-2">

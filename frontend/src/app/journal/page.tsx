@@ -104,9 +104,10 @@ function TradeRow({
                 size="sm"
                 className="h-6 px-2 text-xs"
                 onClick={() => {
-                  // the typed price: this used to close every trade at $0
+                  // the typed price: this used to close every trade at $0, typed or not
+                  // (0 itself is allowed: a position that became worthless)
                   const price = Number(exitPrice);
-                  if (Number.isFinite(price) && price > 0) onClose(trade.id, price);
+                  if (exitPrice.trim() !== "" && Number.isFinite(price) && price >= 0) onClose(trade.id, price);
                   setShowClose(false);
                 }}
               >
@@ -159,18 +160,26 @@ export default function JournalPage() {
   });
 
   function handleAdd() {
-    addTrade.mutate({
-      symbol: form.symbol,
-      side: form.side,
-      shares: Number(form.shares),
-      entry_price: Number(form.entry_price),
-      stop_loss: Number(form.stop_loss) || 0,
-      target: Number(form.target) || 0,
-      setup_type: form.setup_type,
-      notes: form.notes,
-    });
-    setShowAdd(false);
-    setForm({ symbol: "", side: "buy", shares: "", entry_price: "", stop_loss: "", target: "", setup_type: "", notes: "" });
+    addTrade.mutate(
+      {
+        symbol: form.symbol,
+        side: form.side,
+        shares: Number(form.shares),
+        entry_price: Number(form.entry_price),
+        stop_loss: Number(form.stop_loss) || 0,
+        target: Number(form.target) || 0,
+        setup_type: form.setup_type,
+        notes: form.notes,
+      },
+      {
+        // Only once it is saved: a refused trade (0 shares, say) used to clear
+        // the form and vanish without a word.
+        onSuccess: () => {
+          setShowAdd(false);
+          setForm({ symbol: "", side: "buy", shares: "", entry_price: "", stop_loss: "", target: "", setup_type: "", notes: "" });
+        },
+      },
+    );
   }
 
   return (
@@ -256,10 +265,17 @@ export default function JournalPage() {
               <Input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="h-8 bg-zinc-900" />
             </div>
           </div>
-          <Button size="sm" onClick={handleAdd} disabled={!form.symbol || !form.shares || !form.entry_price}>
+          <Button size="sm" onClick={handleAdd} disabled={!form.symbol || !form.shares || !form.entry_price || addTrade.isPending}>
             Save Trade
           </Button>
+          {addTrade.error && (
+            <p role="alert" className="text-xs text-red-400">Trade not saved: {addTrade.error.message}</p>
+          )}
         </div>
+      )}
+
+      {closeTrade.error && (
+        <p role="alert" className="text-xs text-red-400">Trade not closed: {closeTrade.error.message}</p>
       )}
 
       {/* Trades Table */}

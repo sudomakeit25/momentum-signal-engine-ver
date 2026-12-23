@@ -9,6 +9,13 @@ export async function apiError(res: Response): Promise<Error> {
     const body: unknown = await res.json();
     const d = (body as { detail?: unknown } | null)?.detail;
     if (typeof d === "string") detail = d.trim();
+    else if (Array.isArray(d) && d.length > 0) {
+      // a value the server refused: [{ loc: ["query", "shares"], msg: "Input should be greater than 0" }]
+      const first = d[0] as { loc?: unknown; msg?: unknown } | null;
+      const loc = Array.isArray(first?.loc) ? first.loc : [];
+      const field = loc.length > 0 ? String(loc[loc.length - 1]) : "";
+      if (typeof first?.msg === "string") detail = field ? `${field}: ${first.msg}` : first.msg;
+    }
   } catch {
     // no JSON body
   }

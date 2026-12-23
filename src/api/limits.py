@@ -55,19 +55,28 @@ class RequestLimits:
                     await _answer(send, 413, "Request body too large")
                     return
         seen = 0
-        started = False
+        started = too_large = answered = False
 
         async def counted_receive():
-            nonlocal seen
+            nonlocal seen, too_large
             message = await receive()
             if message["type"] == "http.request":
                 seen += len(message.get("body") or b"")
                 if seen > self.max_body:
+                    too_large = True
                     raise _TooLarge()
             return message
 
         async def tracked_send(message):
-            nonlocal started
+            # Once the body is over the limit the answer is 413, whatever the
+            # app makes of the error (FastAPI turns it into "400, could not
+            # parse the body" for an endpoint with a body model).
+            nonlocal started, answered
+            if too_large and not started:
+                if not answered:
+                    answered = True
+                    await _answer(send, 413, "Request body too large")
+                return
             if message["type"] == "http.response.start":
                 started = True
             await send(message)
@@ -75,8 +84,9 @@ class RequestLimits:
         try:
             await self.app(scope, counted_receive, tracked_send)
         except _TooLarge:
-            if not started:
-                await _answer(send, 413, "Request body too large")
+            pass
+        if too_large and not started and not answered:
+            await _answer(send, 413, "Request body too large")
 
 
 def _finite(value):

@@ -109,6 +109,7 @@ export default function HoldingsPage() {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={"RKLB\n10,400 shares\n$85.48\nMU\n900 shares\n$459.30"}
+          maxLength={50000}
           className="h-40 w-full rounded-md border border-zinc-700 bg-zinc-900 p-2 text-xs font-mono"
         />
         <Button size="sm" onClick={parseAndAnalyze} disabled={loading || !text.trim()}>

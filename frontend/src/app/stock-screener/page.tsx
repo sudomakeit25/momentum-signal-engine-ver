@@ -85,10 +85,16 @@ export default function StockScreenerPage() {
 
   const runParams = useMemo(() => {
     const p: Record<string, string | number | undefined> = { sector: filters.sector };
-    if (filters.pe) p.max_fwd_pe = Number(filters.pe);
-    if (filters.mom) p.min_momentum = Number(filters.mom);
-    if (filters.rev) p.min_rev_growth = Number(filters.rev);
-    if (filters.cap) p.min_cap = Number(filters.cap) * 1e9;
+    // Text that is not a number ("10%", "$5") leaves the filter out. It used to
+    // be sent as NaN, which the server now refuses.
+    const num = (text: string, scale = 1) => {
+      const n = Number(text);
+      return Number.isFinite(n) ? n * scale : undefined;
+    };
+    if (filters.pe) p.max_fwd_pe = num(filters.pe);
+    if (filters.mom) p.min_momentum = num(filters.mom);
+    if (filters.rev) p.min_rev_growth = num(filters.rev);
+    if (filters.cap) p.min_cap = num(filters.cap, 1e9);
     if (filters.custom) p.custom = filters.custom;
     return p;
   }, [filters]);

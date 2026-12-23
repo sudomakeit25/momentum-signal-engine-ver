@@ -967,13 +967,28 @@ def _require_settings_key(key: str | None) -> None:
         raise HTTPException(status_code=403, detail=why)
 
 
+# What the instrument pages can open: US tickers and share classes (AAPL,
+# BRK.B, NOVO-B.CO), indices (^GSPC), international listings (7203.T,
+# RELIANCE.NS, R3NK.DE), futures (GC=F). One short token: no spaces and no
+# other punctuation, so it cannot carry a sentence into a model's prompt.
+_SYMBOL_SHAPE = re.compile(r"[A-Z0-9^][A-Z0-9.\-=^]{0,14}\Z")
+
+
+def _symbol_or_none(symbol: str) -> str | None:
+    """The symbol in upper case if it is shaped like an instrument symbol,
+    else None. For endpoints where any text was costly: thousands of
+    characters of it went into a paid model's prompt, or became a stored key."""
+    sym = str(symbol or "").strip().upper()
+    return sym if _SYMBOL_SHAPE.match(sym) else None
+
+
 _TICKER_SHAPE = re.compile(r"[A-Z]{1,6}(\.[A-Z]{1,3})?\Z")
 
 
 def _ticker_or_400(symbol: str) -> str:
     """The symbol in upper case if it is shaped like a US ticker (AAPL,
-    BRK.B), else HTTP 400. For endpoints where any text was costly: it went
-    into a paid model's prompt, or became a stored key."""
+    BRK.B), else HTTP 400. The narrow shape, for an endpoint no page calls
+    and whose every distinct symbol becomes a stored key."""
     sym = str(symbol or "").strip().upper()
     if not _TICKER_SHAPE.match(sym):
         raise HTTPException(status_code=400, detail="Not a ticker symbol.")
@@ -1378,7 +1393,7 @@ def journal_trades():
 
 @router.post("/journal/trades")
 def journal_add_trade(
-    symbol: str = Query(..., max_length=15),
+    symbol: str = Query(..., max_length=32),
     side: str = Query(default="buy", max_length=10),
     shares: float = Query(..., gt=0, le=1e9, allow_inf_nan=False),
     entry_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
@@ -1411,11 +1426,11 @@ def journal_add_trade(
 @router.post("/journal/trades/{trade_id}/close")
 def journal_close_trade(
     trade_id: str,
-    exit_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
+    exit_price: float = Query(..., ge=0, le=1e7, allow_inf_nan=False),
 ):
-    """Close an open trade with an exit price. The price must be above
-    zero: the web Journal used to send 0 for every close, which recorded
-    the whole position as lost."""
+    """Close an open trade with an exit price. Zero is a real price (a
+    position that became worthless), so it is accepted; the web Journal used
+    to send 0 for EVERY close, whatever was typed, which is fixed in the page."""
     trades = get_trades()
     trade = next((t for t in trades if t.get("id") == trade_id), None)
     if not trade:
@@ -1721,7 +1736,7 @@ def user_trades(user: dict = Depends(get_current_user)):
 
 @router.post("/user/trades")
 def user_add_trade(
-    symbol: str = Query(..., max_length=15),
+    symbol: str = Query(..., max_length=32),
     side: str = Query(default="buy", max_length=10),
     shares: float = Query(..., gt=0, le=1e9, allow_inf_nan=False),
     entry_price: float = Query(..., gt=0, le=1e7, allow_inf_nan=False),
@@ -3198,14 +3213,27 @@ def portfolio_parse(req: PortfolioParseRequest):
 from src.scanner.portfolio_metrics import analyze_portfolio
 
 
+MAX_ANALYZED_HOLDINGS = 200         # each holding costs data requests
+
+
 class PortfolioAnalyzeRequest(PydanticBaseModel):
-    holdings: list[dict] = Field(max_length=200)        # each holding costs data requests
+    holdings: list[dict]
 
 
 @router.post("/portfolio/analyze")
 def portfolio_analyze(req: PortfolioAnalyzeRequest):
-    """Run portfolio-level metrics (sector weights, correlation, beta, DD)."""
-    return analyze_portfolio(req.holdings)
+    """Run portfolio-level metrics (sector weights, correlation, beta, DD).
+    The first MAX_ANALYZED_HOLDINGS holdings with a symbol are analysed; the
+    answer says how many were left out (a pasted page can yield hundreds of
+    capitalised words, and each one costs data requests)."""
+    usable = [h for h in req.holdings
+              if isinstance(h, dict) and isinstance(h.get("symbol"), str) and _symbol_or_none(h["symbol"])]
+    kept = usable[:MAX_ANALYZED_HOLDINGS]
+    result = analyze_portfolio(kept)
+    left_out = len(req.holdings) - len(kept)
+    if left_out and isinstance(result, dict):
+        result["holdings_left_out"] = left_out
+    return result
 
 
 # --- Instrument overview page ---
@@ -3276,9 +3304,14 @@ def instrument_transcripts_list(symbol: str):
 @router.get("/instrument/{symbol}/transcript/{year}/{quarter}")
 def instrument_transcript_summary(symbol: str, year: int, quarter: int):
     """AI-summarized earnings call transcript for a given quarter."""
-    sym = _ticker_or_400(symbol)      # each uncached call is a paid model request
+    # Each uncached call is a paid model request. A refusal is an {"error"}
+    # answer, like every other failure of this endpoint: the web and phone
+    # panels show that field (the phone app cannot be updated from here).
+    sym = _symbol_or_none(symbol)
+    if sym is None:
+        return {"error": "Not a symbol."}
     if not (1990 <= year <= 2100 and 1 <= quarter <= 4):
-        raise HTTPException(status_code=400, detail="Not a fiscal quarter.")
+        return {"error": "Not a fiscal quarter."}
     cache_key = f"instr_trans_{sym}_{year}_{quarter}"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < 7 * 24 * 60 * 60:
@@ -3472,9 +3505,14 @@ def instrument_agent(symbol: str, topic: str):
     """Run the AI agent for one topic on a symbol. Cached 24h per (symbol, topic)."""
     # Each uncached call is a paid model request with the symbol in its
     # prompt: any text used to be accepted, thousands of characters of it.
-    sym = _ticker_or_400(symbol)
-    if topic not in {entry["key"] for entry in list_topics()}:
-        raise HTTPException(status_code=404, detail="Unknown topic.")
+    # A refusal is an {"error"} answer, like every other failure of this
+    # endpoint: the web and phone panels show that field.
+    sym = _symbol_or_none(symbol)
+    if sym is None:
+        return {"error": "Not a symbol."}
+    topics = [entry["key"] for entry in list_topics()]
+    if topic not in topics:
+        return {"error": f"unknown topic '{topic[:40]}'", "available": topics}
     cache_key = f"agent_{sym}_{topic}"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < 24 * 60 * 60:

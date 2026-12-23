@@ -10,8 +10,12 @@ from __future__ import annotations
 import re
 
 _TICKER_RE = re.compile(r"\b([A-Z]{1,5}(?:\.[A-Z])?)\b")
+# Every repeat is bounded and a number cannot start inside a run of digits, so
+# the work per character is fixed. The unbounded form, [0-9]+(?:,[0-9]{3})*...,
+# rescanned from every position: 8 seconds for 16,000 digits, and 30 seconds
+# for 120,000 characters of ",999,999,..." even with the first repeat fixed.
 _SHARES_RE = re.compile(
-    r"([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:shares?|sh\b)",
+    r"(?<![0-9])([0-9]{1,15}(?:,[0-9]{3}){0,6}(?:\.[0-9]{1,10})?)\s{0,10}(?:shares?|sh\b)",
     re.IGNORECASE,
 )
 
@@ -25,11 +29,9 @@ _BLACKLIST = {
 }
 
 
-# The share-count pattern rescans from every position when a long run of
-# digits is not followed by "shares": its time grows with the square of the
-# line's length (8 seconds for 16,000 digits, minutes for 100,000), and Python
-# holds its interpreter lock for the whole match, so nothing else in the
-# server ran meanwhile. A real line is a few dozen characters.
+# Python holds its interpreter lock for a whole pattern match, so nothing else
+# in the server runs meanwhile: the pattern above does a fixed amount of work
+# per character, and these bound the characters. A real line is a few dozen.
 MAX_LINE = 300
 MAX_LINES = 2000
 
