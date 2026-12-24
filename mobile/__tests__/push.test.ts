@@ -215,6 +215,44 @@ describe("the hourly renewal and a return to the app", () => {
     expect(getPushState().status).toBe("registered");
   });
 
+  it("a look at the permission that throws during a renewal leaves Registered as it was", async () => {
+    let now = 1_000_000;
+    answers({ status: 200 });
+    await refreshPushRegistrationFromIdle(() => now);
+    N.getPermissionsAsync.mockRejectedValue(new Error("native module busy"));
+    now += REGISTER_AGAIN_AFTER_MS + 1;
+    await refreshPushRegistration(() => now);
+    expect(getPushState()).toEqual({ status: "registered", token: TOKEN, error: null });   // nothing was refused
+  });
+
+  it("the system is asked for permission once per app process, never by a return to the app", async () => {
+    answers({ status: 400, body: { detail: "Not a valid Expo push token" } });
+    N.getPermissionsAsync.mockResolvedValue({ status: "undetermined" });
+    N.requestPermissionsAsync.mockResolvedValue({ status: "granted" });
+    N.requestPermissionsAsync.mockClear();
+    await refreshPushRegistrationFromIdle();                              // the first run asks
+    expect(N.requestPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(getPushState().status).toBe("error");
+    N.getPermissionsAsync.mockResolvedValue({ status: "denied" });        // taken away in the system settings
+    await refreshPushRegistration();                                      // a return from the error state only looks
+    expect(N.requestPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(getPushState().status).toBe("denied");
+  });
+
+  it("a first run that never got as far as asking can still ask on a return", async () => {
+    answers({ status: 200 });
+    N.requestPermissionsAsync.mockClear();
+    N.getPermissionsAsync.mockRejectedValueOnce(new Error("native module busy"));
+    await refreshPushRegistrationFromIdle();
+    expect(getPushState().status).toBe("error");
+    expect(N.requestPermissionsAsync).not.toHaveBeenCalled();
+    N.getPermissionsAsync.mockResolvedValue({ status: "undetermined" });
+    N.requestPermissionsAsync.mockResolvedValue({ status: "granted" });
+    await refreshPushRegistration();
+    expect(N.requestPermissionsAsync).toHaveBeenCalledTimes(1);           // the one request this process may make
+    expect(getPushState().status).toBe("registered");
+  });
+
   it("a retry after an error does not go back to asking for permission", async () => {
     answers({ status: 400, body: { detail: "Not a valid Expo push token" } });
     await refreshPushRegistrationFromIdle();

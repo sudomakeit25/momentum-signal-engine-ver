@@ -116,12 +116,17 @@ export async function registerForPushNotifications(
     const existing = await Notifications.getPermissionsAsync();
     status = existing.status;
     if (status !== "granted" && ask) {
+      _asked = true;
       const req = await Notifications.requestPermissionsAsync();
       status = req.status;
     }
   } catch (e) {
     // (a throw here used to reject the whole flow: "Requesting permission..." for good)
-    return { status: "error", token: null, error: `Could not ask for notification permission: ${String(e)}` };
+    // Nothing was refused: trying again later can help, so a quiet renewal keeps "Registered".
+    return {
+      status: "error", token: null, transient: true,
+      error: `Could not ask for notification permission: ${String(e)}`,
+    };
   }
   if (status !== "granted") {
     return {
@@ -170,6 +175,12 @@ export async function registerForPushNotifications(
   return { status: "registered", token, error: null };
 }
 
+// The system is asked for permission at most once per app process, by the
+// first run that gets that far. A run started by a return to the app only
+// looks: on Android a second request can put the system's prompt on screen
+// with nothing in the app asking for it.
+let _asked = false;
+
 // Module-level state: one registration flow at a time, and every hook
 // subscriber observes its progress and result.
 let _cached: PushState = { status: "idle", token: null, error: null };
@@ -188,7 +199,7 @@ function _run(quiet: boolean, now: () => number): Promise<PushState> {
   // (a retry after an error has its permission already: do not show "Requesting permission")
   if (!quiet) _publish({ ..._cached, status: before.status === "error" ? "fetching_token" : "requesting_permission", error: null });
   const report = quiet ? () => {} : (status: Status) => _publish({ ..._cached, status });
-  _running = registerForPushNotifications(report, undefined, !quiet)
+  _running = registerForPushNotifications(report, undefined, !quiet && !_asked)
     .catch((e): PushState => ({ status: "error", token: null, error: String(e), transient: true }))
     .then((result) => {
       _running = null;
@@ -226,6 +237,7 @@ export function _resetPushForTests() {
   _cached = { status: "idle", token: null, error: null };
   _running = null;
   _registeredAt = 0;
+  _asked = false;
   _subscribers.clear();
 }
 
