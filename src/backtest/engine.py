@@ -180,6 +180,7 @@ def _check_exit(bar: pd.Series, position: dict) -> float | None:
 
 
 MIN_BARS = 100      # bars a backtest needs: 50 of warm-up and something to walk through
+MIN_CALENDAR_DAYS = 152     # calendar days that always hold MIN_BARS sessions (146 can hold only 97)
 
 
 def _empty_result(symbol: str, df: pd.DataFrame) -> BacktestResult:
@@ -189,7 +190,7 @@ def _empty_result(symbol: str, df: pd.DataFrame) -> BacktestResult:
     return BacktestResult(
         note=(f"No price history came back for {symbol}. Check the ticker." if bars == 0 else
               f"Not enough price history for {symbol}: {bars} daily bars, and the backtest needs {MIN_BARS} "
-              f"(about {MIN_BARS * 7 // 5 + 6} calendar days)."),
+              f"(ask for at least {MIN_CALENDAR_DAYS} days)."),
         strategy="momentum",
         start_date=now,
         end_date=now,

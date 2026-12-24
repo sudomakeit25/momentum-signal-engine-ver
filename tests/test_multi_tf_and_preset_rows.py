@@ -67,6 +67,15 @@ class TestMultiTimeframe:
         assert got["alignment"] == "unknown" and got["alignment_strength"] == 0
         assert "No price data" in got["recommendation"] and "tight stops" not in got["recommendation"]
 
+    def test_an_outage_is_not_called_no_data_for_the_symbol(self, monkeypatch):
+        def down(symbol, timeframe=None, days=200, **kw):
+            raise ConnectionError("alpaca down")
+
+        monkeypatch.setattr(mtf.alpaca_client, "get_bars", down)
+        got = mtf.analyze_multi_timeframe("AAPL")
+        assert got["alignment"] == "unknown"
+        assert "could not be fetched" in got["recommendation"] and "No price data for this symbol" not in got["recommendation"]
+
     def test_a_missing_timeframe_is_named(self, feed):
         feed(None, 0.004, 0.004)
         got = mtf.analyze_multi_timeframe("AAA")

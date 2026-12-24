@@ -158,6 +158,20 @@ class TestTooLittleHistory:
         df = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1_000}, index=idx)
         got = engine.run_backtest(df, "AAA")
         assert "60 daily bars" in got.note and str(engine.MIN_BARS) in got.note
+        assert f"at least {engine.MIN_CALENDAR_DAYS} days" in got.note
+
+    def test_the_days_named_always_hold_enough_sessions(self):
+        '''146 calendar days can hold only 97 sessions; the number in the note must always be enough.'''
+        import pandas as pd
+        from src.backtest import engine
+        holidays = pd.to_datetime([
+            "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
+            "2026-11-26", "2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+            "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"])
+        fewest = min(
+            len(pd.bdate_range(end - pd.Timedelta(days=engine.MIN_CALENDAR_DAYS), end - pd.Timedelta(days=1)).difference(holidays))
+            for end in pd.date_range("2026-07-01", "2027-12-31"))
+        assert fewest >= engine.MIN_BARS
 
     def test_a_real_run_has_no_note(self):
         import numpy as np

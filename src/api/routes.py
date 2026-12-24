@@ -424,18 +424,28 @@ def _has_data(result) -> bool:
     return True
 
 
-_FAILED_HOLD_SECONDS = 45   # how long a failed answer is served before the source is asked again
+# How long a failed answer is served before the source is asked again. Longer
+# than the fastest poll of any of these pages (Global Markets, 60 s), so one
+# open tab asks a failing source every other poll, and many tabs no more.
+_FAILED_HOLD_SECONDS = 90
 
 
 def _keep(cache_key: str, result, ttl: float, ok: bool | None = None):
     """Store `result` under `cache_key` and return it. An answer with data
     (or one `ok` vouches for) is kept the route's full `ttl`. A failed or
     empty one is held only _FAILED_HOLD_SECONDS, by stamping it as already
-    old: long enough that a page polling every minute, or repeated views of
+    old: long enough that pages polling every minute, or repeated views of
     an unknown ticker, cannot hammer a source that is down, and short enough
-    that trying again a minute later works."""
+    that trying again a little later works. A failure never replaces an
+    answer that is still in its keep time: two requests can miss the cache
+    together, and the one that fails may finish after the one that worked."""
     good = _has_data(result) if ok is None else ok
-    stamp = time.time() if good else time.time() - max(0.0, ttl - _FAILED_HOLD_SECONDS)
+    now = time.time()
+    if not good:
+        kept = _scan_cache.get(cache_key)
+        if kept and now - kept[0] < ttl:
+            return result
+    stamp = now if good else now - max(0.0, ttl - _FAILED_HOLD_SECONDS)
     _scan_cache[cache_key] = (stamp, result)
     return result
 
@@ -2506,13 +2516,14 @@ def multi_timeframe(symbol: str):
         return cached[1]
 
     result = analyze_multi_timeframe(symbol.upper())
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    # an answer with no data on any timeframe (an outage, or an unknown symbol) is only held briefly
+    return _keep(cache_key, result, _SCAN_CACHE_TTL, ok=result.get("alignment") != "unknown")
 
 
 # --- Share Signals + Community Feed Endpoints ---
 
 from src.social.community import (
+    MAX_POST_CHARS,
     share_signal, get_shared_signal, get_recent_shares,
     create_post, get_feed, add_comment, like_post,
 )
@@ -2565,16 +2576,13 @@ class PostRequest(PydanticBaseModel):
     trade_data: dict | None = None
 
 
-_POST_MAX_CHARS = 500
-
-
 @router.post("/community/post")
 def community_post(req: PostRequest, user: dict = Depends(get_current_user)):
     """Create a community feed post."""
     from fastapi import HTTPException
     # judged by its length here, not by the wording of an error text further down
-    if len(req.content) > _POST_MAX_CHARS:
-        raise HTTPException(status_code=400, detail=f"Post too long (max {_POST_MAX_CHARS} characters)")
+    if len(req.content) > MAX_POST_CHARS:
+        raise HTTPException(status_code=400, detail=f"Post too long (max {MAX_POST_CHARS} characters)")
     result = create_post(
         user_id=user["user_id"],
         user_name=user.get("email", "").split("@")[0],

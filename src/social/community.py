@@ -95,6 +95,9 @@ def get_recent_shares(limit: int = 20) -> list[dict]:
 
 # --- Community Feed ---
 
+MAX_POST_CHARS = 500        # the one place the limit is written; the route checks it too
+
+
 def create_post(
     user_id: str,
     user_name: str,
@@ -103,8 +106,8 @@ def create_post(
     trade_data: dict | None = None,
 ) -> dict:
     """Create a community feed post."""
-    if len(content) > 500:
-        return {"error": "Post too long (max 500 characters)"}
+    if len(content) > MAX_POST_CHARS:
+        return {"error": f"Post too long (max {MAX_POST_CHARS} characters)"}
 
     post_id = hashlib.md5(
         f"{user_id}{datetime.now().isoformat()}".encode()

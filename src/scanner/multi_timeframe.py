@@ -178,6 +178,9 @@ def _recommend(alignment: str, results: dict, agree: int | None = None, missing:
     agree = total if agree is None else agree
     missing = missing or []
     if alignment == "unknown":
+        # an outage is not "no data for this symbol": the cards say which it was
+        if any(r.get("trend") == "error" for r in results.values()):
+            return "The price data could not be fetched just now, so there is nothing to compare. Try again shortly."
         return "No price data for this symbol on any timeframe, so there is nothing to compare."
     no_data = f" No data for: {', '.join(missing)}." if missing else ""
     if alignment == "bullish":
