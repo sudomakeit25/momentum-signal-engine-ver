@@ -933,6 +933,13 @@ class TestRestartRecord:
         ('{"date": "2026-12-23", "restarts": "many", "last_notice": 0}', "1798000000"),
         ('{"date": "2026-12-23", "restarts": 4, "last_notice": "then"}', "1798000000"),
         ('{"date": "2026-12-23", "restarts": 4, "last_notice": 0}', "not a time"),
+        # JSON allows these: int(Infinity) raises OverflowError; a NaN time fails every comparison
+        ('{"date": "2026-12-23", "restarts": Infinity, "last_notice": 0}', "1798000000"),
+        ('{"date": "2026-12-23", "restarts": 4, "last_notice": NaN}', "1798000000"),
+        ('{"date": "2026-12-23", "restarts": 4, "last_notice": Infinity}', "1798000000"),
+        ('{"date": "2026-12-23", "restarts": -3, "last_notice": 0}', "1798000000"),
+        ('{"date": "2026-12-23", "restarts": 4, "last_notice": 0}', "NaN"),
+        ('{"date": "2026-12-23", "restarts": 4, "last_notice": 0}', "Infinity"),
     ])
     def test_a_stored_record_that_cannot_be_decoded_is_started_again(self, redis, monkeypatch, boot, alive):
         """Taken for a failed read, it was never written over: every start
@@ -947,10 +954,70 @@ class TestRestartRecord:
             redis.data[hb.ALIVE_KEY] = alive
         now = datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York"))
         hb.restart_notice(now)
+        import math
         first = json.loads(redis.data[hb.BOOT_KEY])
         assert first["date"] == "2026-12-23" and first["restarts"] in (1, 5)      # 5: only the alive time was bad
+        assert math.isfinite(first["last_notice"])                                  # nothing unusable is written back
         hb.restart_notice(now)
         assert json.loads(redis.data[hb.BOOT_KEY])["restarts"] == first["restarts"] + 1
+
+    def test_a_nan_time_of_the_last_notice_no_longer_blocks_every_notice(self, redis, monkeypatch):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from src import keepalive
+        from src.notifications import heartbeat as hb
+        sent = []
+        monkeypatch.setattr(hb, "_redis", lambda: redis)
+        monkeypatch.setattr(hb, "_telegram_ready", lambda: True)
+        monkeypatch.setattr(hb.settings, "restart_notice_enabled", True)
+        monkeypatch.setattr(keepalive, "in_window", lambda et: True)
+        monkeypatch.setattr(hb, "_send", lambda text: sent.append(text) or True)
+        redis.data[hb.BOOT_KEY] = '{"date": "2026-12-23", "restarts": 4, "last_notice": NaN}'
+        hb.restart_notice(datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York")))
+        assert len(sent) == 1
+
+    @pytest.mark.parametrize("alive", ["NaN", "Infinity", "-Infinity", "soon"])
+    def test_an_alive_time_that_is_not_a_time_gives_no_reason(self, redis, monkeypatch, alive):
+        """NaN is not zero, so it read as "was alive just now": the notice
+        then said the server had restarted unexpectedly."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from src import keepalive
+        from src.notifications import heartbeat as hb
+        sent = []
+        monkeypatch.setattr(hb, "_redis", lambda: redis)
+        monkeypatch.setattr(hb, "_telegram_ready", lambda: True)
+        monkeypatch.setattr(hb.settings, "restart_notice_enabled", True)
+        monkeypatch.setattr(keepalive, "in_window", lambda et: True)
+        monkeypatch.setattr(hb, "_send", lambda text: sent.append(text) or True)
+        monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
+        redis.data[hb.ALIVE_KEY] = alive
+        hb.restart_notice(datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York")))
+        assert sent == ["MSE server restarted at 11:00am ET. 1st start today. Alerts resume within about 5 minutes."]
+
+    def test_no_notice_while_the_history_cannot_be_read(self, redis, monkeypatch):
+        """The count and the time of the last notice are unknown then: with
+        the store unreachable every start of a crash loop sent "1st start today"."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from src import keepalive
+        from src.notifications import heartbeat as hb
+        sent = []
+        monkeypatch.setattr(hb, "_redis", lambda: redis)
+        monkeypatch.setattr(hb, "_telegram_ready", lambda: True)
+        monkeypatch.setattr(hb.settings, "restart_notice_enabled", True)
+        monkeypatch.setattr(keepalive, "in_window", lambda et: True)
+        monkeypatch.setattr(hb, "_send", lambda text: sent.append(text) or True)
+        now = datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York"))
+        redis.fail_get = True
+        for _ in range(3):
+            assert hb.restart_notice(now) is None
+        assert sent == [] and hb.BOOT_KEY not in redis.data
+        redis.fail_get = False
+        assert "1st start today" in hb.restart_notice(now)                          # the store is back: said once
+        assert len(sent) == 1
+        assert hb.restart_notice(now) is None                                       # and throttled from then on
+        assert json.loads(redis.data[hb.BOOT_KEY])["restarts"] == 2
 
     def test_a_good_read_counts_the_start(self, redis, monkeypatch):
         from datetime import datetime
@@ -1132,6 +1199,41 @@ class TestPhoneWatchlist:
         """Nothing stored: nothing to lose."""
         r = api.post("/watchlist/server", params={"symbols": "nvda,$$$,NVDA,tsla,amd"})
         assert r.json() == {"status": "saved", "symbols": ["NVDA", "TSLA", "AMD"]}
+
+    def test_a_whole_list_that_adds_a_name_to_a_full_list_is_refused(self, api, redis):
+        """The cut dropped the new name, nothing changed, and the answer said "saved"."""
+        full = ["".join(chr(65 + (i // 26 ** k) % 26) for k in range(3)) for i in range(redis_store.WATCHLIST_MAX)]
+        self._save(redis, full)
+        r = api.post("/watchlist/server", params={"symbols": ",".join(full + ["TSLA"])})
+        assert r.status_code == 409 and "full" in r.json()["detail"]
+        assert self._stored(redis) == full
+        # removing one from the full list, and the same full list again, are still fine
+        assert api.post("/watchlist/server", params={"symbols": ",".join(full)}).status_code == 200
+        assert api.post("/watchlist/server", params={"symbols": ",".join(full[1:])}).json()["symbols"] == full[1:]
+        assert api.post("/watchlist/server", params={"symbols": ",".join(full[1:] + ["TSLA"])}).status_code == 200
+        assert self._stored(redis) == full[1:] + ["TSLA"]
+
+    def test_the_web_sync_waits_for_a_phone_change_in_progress(self, api, redis):
+        """It replaces the list outright; landing between a phone add's read
+        and its save, one of the two changes was lost."""
+        import threading
+        import time
+        from src.api import routes
+        self._save(redis, self.SAVED)
+        done = []
+        with routes._watchlist_lock:                       # a phone's add holds it
+            th = threading.Thread(target=lambda: done.append(api.post("/watchlist/sync", params={"symbols": "TSLA"})))
+            th.start()
+            time.sleep(0.15)
+            assert done == [] and self._stored(redis) == self.SAVED
+        th.join(timeout=5)
+        assert done and self._stored(redis) == ["TSLA"]
+
+    def test_clean_watchlist_without_a_limit_shows_what_a_cut_would_lose(self):
+        many = [f"S{i}" for i in range(250)]
+        assert len(redis_store.clean_watchlist(many)) == redis_store.WATCHLIST_MAX == 200
+        assert len(redis_store.clean_watchlist(many, limit=0)) == 250
+        assert redis_store.clean_watchlist(many, limit=3) == ["S0", "S1", "S2"]
 
     def test_the_web_sync_still_replaces(self, api, redis):
         """/watchlist/sync is the web's list, sent whole on purpose."""

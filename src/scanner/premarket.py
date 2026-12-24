@@ -32,7 +32,9 @@ OPEN = dtime(9, 30)
 CLOSE = dtime(16, 0)
 _CACHE_TTL = 2 * 60
 _MAX_UNIVERSE = 500
-_cache: dict[str, tuple[float, dict]] = {}
+# keyed by the caller's thresholds: bounded, or every value ever sent stays (BoundedCache)
+from src.data.cache import BoundedCache
+_cache: dict[str, tuple[float, dict]] = BoundedCache(max_entries=16, max_age=_CACHE_TTL)
 
 
 def in_scan_hours(now: datetime | None = None) -> bool:

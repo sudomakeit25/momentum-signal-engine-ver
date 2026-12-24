@@ -12,8 +12,14 @@ from src.backtest.engine import run_backtest
 from src.data import client
 import pandas as pd
 
-# In-memory cache for scan results (avoids full recomputation)
-_scan_cache: dict[str, tuple[float, list]] = {}
+# In-memory cache for scan results (avoids full recomputation). Bounded: its
+# keys are built from callers' parameters (src.data.cache.BoundedCache). The
+# AI answers cost money to make, so they are the last entries to go.
+from src.data.cache import BoundedCache
+_scan_cache: dict[str, tuple[float, list]] = BoundedCache(
+    max_entries=128, max_age=3600.0, keep=("instr_trans_", "agent_"), keep_age=7 * 24 * 3600.0,
+    # fixed slots read at any age (the scan loops write the first three)
+    pinned=("scan_full", "scan_20_5.0_500.0_500000", "cyclicals", "leaderboard_stats", "earnings_whisper_14_0"))
 _SCAN_CACHE_TTL = 120  # seconds
 _CACHE_TTL_MED = 300   # 5 min
 _CACHE_TTL_LONG = 600  # 10 min
@@ -1528,21 +1534,27 @@ def _alert_pnl(action, entry, current) -> tuple[float | None, str | None]:
     return round(pnl, 2), "profit" if pnl > 0 else "loss" if pnl < 0 else "flat"
 
 
+_ALERT_HISTORY_MAX = 500
+
+
 @router.get("/alerts/history")
 def alert_history(
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=_ALERT_HISTORY_MAX),
     enrich: bool = Query(default=False, description="Add current price and P&L"),
 ):
     """Get dispatched alert history, optionally enriched with current prices."""
-    alerts = get_alert_history(limit=limit)
-    if not enrich or not alerts:
-        return alerts
+    if not enrich:
+        return get_alert_history(limit=limit)
 
-    # Check cache first
-    cache_key = f"alert_history_enriched_{limit}"
+    # One cached copy of the whole enriched history, cut to `limit` for each
+    # caller. (A copy per limit was 500 entries of the same list.)
+    cache_key = "alert_history_enriched"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < 120:
-        return cached[1]
+        return cached[1][:limit]
+    alerts = get_alert_history(limit=_ALERT_HISTORY_MAX)
+    if not alerts:
+        return alerts
 
     # Batch fetch current prices for all alerted symbols in one call
     symbols = list({a.get("symbol", "") for a in alerts if a.get("symbol")})
@@ -1563,7 +1575,7 @@ def alert_history(
         a["pnl_pct"], a["pnl_direction"] = _alert_pnl(a.get("action"), a.get("entry"), current)
 
     _scan_cache[cache_key] = (time.time(), alerts)
-    return alerts
+    return alerts[:limit]
 
 
 # --- Signal Backtester Endpoints ---
@@ -1636,7 +1648,12 @@ def watchlist_save(
     with _watchlist_lock:
         stored = _stored_watchlist_or_503()
         if symbols is not None:
-            wanted = clean_watchlist(symbols.split(","))
+            asked = clean_watchlist(symbols.split(","), limit=0)
+            wanted = asked[:WATCHLIST_MAX]
+            if stored and set(asked) - set(wanted) and set(wanted) == set(stored):
+                # a full list and one more name: the cut drops the new name, so
+                # nothing would change. That answered "saved".
+                raise HTTPException(status_code=409, detail=f"The watchlist is full ({WATCHLIST_MAX} names).")
             if stored and len(set(wanted) ^ set(stored)) > 1:
                 raise HTTPException(
                     status_code=409,
@@ -1664,7 +1681,8 @@ def watchlist_sync(symbols: str = Query(..., max_length=4000, description="Comma
     many names were kept (see watchlist_save)."""
     from src.data.redis_store import clean_watchlist
     sym_list = clean_watchlist(symbols.split(","))
-    ok = save_watchlist(sym_list)
+    with _watchlist_lock:               # not in the middle of a phone's add or remove
+        ok = save_watchlist(sym_list)
     return {"status": "synced" if ok else "error", "count": len(sym_list)}
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -135,15 +136,22 @@ def restart_notice(now: datetime | None = None) -> str | None:
                 # time either: read as none, so the record below replaces it.
                 try:
                     prev_alive = float(alive_raw or 0)
+                    if not math.isfinite(prev_alive):
+                        raise ValueError("not a time")
                 except (TypeError, ValueError):
                     prev_alive = 0.0
                 try:
                     boot = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
                     if not isinstance(boot, dict):
                         raise ValueError("not a record")
-                    boot = {**boot, "restarts": int(boot.get("restarts") or 0),
-                            "last_notice": float(boot.get("last_notice") or 0)}
-                except (TypeError, ValueError):
+                    # (JSON allows Infinity and NaN: int() of the first raises
+                    # OverflowError, and a NaN time fails every comparison, so
+                    # no notice would ever be allowed again)
+                    count, noticed = int(boot.get("restarts") or 0), float(boot.get("last_notice") or 0)
+                    if count < 0 or not math.isfinite(noticed):
+                        raise ValueError("not a count or not a time")
+                    boot = {**boot, "restarts": count, "last_notice": noticed}
+                except (TypeError, ValueError, OverflowError):
                     logger.error("Stored restart history cannot be decoded; starting it again")
                     boot = {}
         commit = (os.environ.get("RENDER_GIT_COMMIT") or "")[:7]
@@ -156,13 +164,17 @@ def restart_notice(now: datetime | None = None) -> str | None:
         elif prev_alive and now_ts - prev_alive > SLEEP_GAP:
             reason = f"after being down since {_hhmm(prev_alive)} ET (asleep or crashed)"
         elif prev_alive:
-            reason = ("unexpectedly, probably out of memory "
-                      "(Render's Events tab will say)")
+            # the cause is not known here: it used to say "probably out of
+            # memory" for every restart on the same commit
+            reason = "unexpectedly (Render's Events tab says why)"
         else:
             reason = ""
 
         last_notice = float(boot.get("last_notice") or 0)
-        should = (settings.restart_notice_enabled and _telegram_ready()
+        # Not while the history could not be read: the count and the time of
+        # the last notice are unknown then, and with the store unreachable
+        # every start of a crash loop sent "1st start today".
+        should = (settings.restart_notice_enabled and _telegram_ready() and boot_read
                   and keepalive.in_window(et) and now_ts - last_notice >= NOTICE_GAP)
         sent = None
         if should:

@@ -39,7 +39,9 @@ logger = logging.getLogger("mse.spike_reversal")
 
 ET = ZoneInfo("America/New_York")
 _CACHE_TTL = 3 * 60
-_cache: dict[str, tuple[float, dict]] = {}
+# keyed by the symbol list, which changes from cycle to cycle: bounded (BoundedCache)
+from src.data.cache import BoundedCache
+_cache: dict[str, tuple[float, dict]] = BoundedCache(max_entries=8, max_age=_CACHE_TTL)
 
 # Peer groups for sympathy moves. A leader's news often reprices the group.
 EXTRA_GROUPS: dict[str, list[str]] = {
@@ -104,7 +106,9 @@ _PROFILE_KEY = "mse:volume_profile"
 _PROFILE_CHUNK = 8
 _PROFILE_DAYS = 21          # about 15 sessions: a stable median per slot
 _PROFILE_RETRY = 30 * 60    # after a failed build, wait this long before trying again
+_PROFILE_ADD_PER_CALL = 24  # symbols added to an existing profile per call (three requests)
 _profile_failed_at = 0.0
+_profile_asked: set[str] = set()    # symbols asked for today, with or without bars to show for it
 
 
 def _load_saved_profile(today_iso: str) -> dict[str, dict[str, float]] | None:
@@ -139,24 +143,12 @@ def _save_profile(today_iso: str, profile: dict[str, dict[str, float]]) -> None:
         logger.warning("Volume profile not saved: %s", str(e)[:160])
 
 
-def ensure_volume_profile(symbols: list[str], now: datetime | None = None) -> bool:
-    """Make today's profile available: from memory, else from Redis, else
-    built a few symbols at a time and saved. Returns whether one exists."""
-    global _profile, _profile_date, _profile_failed_at
-    today = (now or datetime.now(tz=ET)).astimezone(ET).date()
-    today_iso = today.isoformat()
-    if _profile_date == today_iso and _profile:
-        return True
-    saved = _load_saved_profile(today_iso)
-    if saved:
-        _profile, _profile_date = saved, today_iso
-        logger.info("Volume profile loaded for %d symbols", len(saved))
-        return True
-    if time.time() - _profile_failed_at < _PROFILE_RETRY:
-        return False
+def _profile_chunks(wanted: list[str], today) -> tuple[dict[str, dict[str, float]], list[str], int]:
+    """(profiles built, symbols whose request answered, requests that failed),
+    asking _PROFILE_CHUNK symbols at a time."""
     from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
-    wanted = [s for s in dict.fromkeys(symbols) if _plain(s)]
     built: dict[str, dict[str, float]] = {}
+    answered: list[str] = []
     failed = 0
     for i in range(0, len(wanted), _PROFILE_CHUNK):
         chunk = wanted[i:i + _PROFILE_CHUNK]
@@ -165,15 +157,65 @@ def ensure_volume_profile(symbols: list[str], now: datetime | None = None) -> bo
                 chunk, timeframe=TimeFrame(5, TimeFrameUnit.Minute), days=_PROFILE_DAYS
             )
             built.update(build_volume_profile(raw, today))
+            answered.extend(chunk)
             del raw
         except Exception as e:
             failed += 1
             logger.warning("Volume profile chunk failed (%s...): %s", chunk[0], str(e)[:160])
+    return built, answered, failed
+
+
+def _add_missing(symbols: list[str], today, today_iso: str) -> int:
+    """Add the symbols today's profile does not cover yet, at most
+    _PROFILE_ADD_PER_CALL a call. Returns how many were added.
+
+    The profile used to be built once a day from whatever list the first
+    call had. After a start in market hours that is the watchlist alone (the
+    daily scan's list is not in yet), so volume ignition was silently off
+    for every other stock for the rest of the day; symbols of a request that
+    failed during the build were never asked for again either."""
+    global _profile_failed_at
+    missing = [s for s in dict.fromkeys(symbols)
+               if _plain(s) and s not in _profile and s not in _profile_asked]
+    if not missing or time.time() - _profile_failed_at < _PROFILE_RETRY:
+        return 0
+    built, answered, failed = _profile_chunks(missing[:_PROFILE_ADD_PER_CALL], today)
+    _profile_asked.update(answered)         # a symbol with no bars is not asked for again today
+    if failed:
+        _profile_failed_at = time.time()    # the rest wait, as after a failed build
+    if built:
+        _profile.update(built)
+        _save_profile(today_iso, _profile)
+        logger.info("Volume profile: %d symbols added (%d now, %d still to add)",
+                    len(built), len(_profile), max(len(missing) - _PROFILE_ADD_PER_CALL, 0))
+    return len(built)
+
+
+def ensure_volume_profile(symbols: list[str], now: datetime | None = None) -> bool:
+    """Make today's profile available: from memory, else from Redis, else
+    built a few symbols at a time and saved; then add the symbols it does
+    not cover yet (_add_missing). Returns whether one exists."""
+    global _profile, _profile_date, _profile_failed_at, _profile_asked
+    today = (now or datetime.now(tz=ET)).astimezone(ET).date()
+    today_iso = today.isoformat()
+    if _profile_date == today_iso and _profile:
+        _add_missing(symbols, today, today_iso)
+        return True
+    saved = _load_saved_profile(today_iso)
+    if saved:
+        _profile, _profile_date, _profile_asked = saved, today_iso, set()
+        logger.info("Volume profile loaded for %d symbols", len(saved))
+        _add_missing(symbols, today, today_iso)
+        return True
+    if time.time() - _profile_failed_at < _PROFILE_RETRY:
+        return False
+    wanted = [s for s in dict.fromkeys(symbols) if _plain(s)]
+    built, answered, failed = _profile_chunks(wanted, today)
     if not built:
         _profile_failed_at = time.time()
         logger.warning("Volume profile unavailable; retrying in %d minutes", _PROFILE_RETRY // 60)
         return False
-    _profile, _profile_date = built, today_iso
+    _profile, _profile_date, _profile_asked = built, today_iso, set(answered)
     _save_profile(today_iso, built)
     logger.info("Volume profile built for %d symbols (%d chunks failed)", len(built), failed)
     return True

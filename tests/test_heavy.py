@@ -288,16 +288,18 @@ class TestVolumeProfile:
         monkeypatch.setattr(sr, "_profile", {})
         monkeypatch.setattr(sr, "_profile_date", "")
         monkeypatch.setattr(sr, "_profile_failed_at", 0.0)
+        monkeypatch.setattr(sr, "_profile_asked", set())
         self.redis = _Redis()
         monkeypatch.setattr(redis_store, "_get_redis", lambda: self.redis)
         self.calls = []
         self.fail = set()
+        self.no_bars = set()
 
         def fake_bars(symbols, timeframe=None, days=200):
             self.calls.append(list(symbols))
             if set(symbols) & self.fail:
                 raise RuntimeError("alpaca error")
-            return {s: _bars() for s in symbols}
+            return {s: _bars() for s in symbols if s not in self.no_bars}
 
         monkeypatch.setattr(client, "get_multi_bars", fake_bars)
 
@@ -354,6 +356,94 @@ class TestVolumeProfile:
         monkeypatch.setattr(self.sr, "_profile_failed_at", time.time() - self.sr._PROFILE_RETRY - 1)
         self.fail = set()
         assert self.sr.ensure_volume_profile(self.syms(10), now=TODAY) is True
+
+    # --- symbols the day's profile does not cover yet
+
+    def _asked(self):
+        return sorted(s for c in self.calls for s in c)
+
+    def test_a_profile_built_from_the_watchlist_alone_is_filled_in_later(self):
+        """After a start in market hours the first cycle has only the
+        watchlist. The profile was built for it and kept all day: volume
+        ignition was silently off for every other stock."""
+        assert self.sr.ensure_volume_profile(["WATCH"], now=TODAY) is True
+        assert list(self.sr._profile) == ["WATCH"]
+        self.calls.clear()
+        full = ["WATCH"] + self.syms(30)
+        assert self.sr.ensure_volume_profile(full, now=TODAY) is True
+        assert len(self.sr._profile) == 1 + self.sr._PROFILE_ADD_PER_CALL          # a bounded piece a call
+        assert "WATCH" not in self._asked() and all(len(c) <= self.sr._PROFILE_CHUNK for c in self.calls)
+        self.sr.ensure_volume_profile(full, now=TODAY)
+        assert sorted(self.sr._profile) == sorted(full)
+        import json
+        saved = json.loads(self.redis.store[self.sr._PROFILE_KEY])
+        assert saved["date"] == TODAY.date().isoformat() and sorted(saved["profile"]) == sorted(full)
+        self.calls.clear()
+        self.sr.ensure_volume_profile(full, now=TODAY)                              # all there: nothing fetched
+        assert self.calls == []
+
+    def test_the_piece_added_per_call_is_bounded(self):
+        assert self.sr._PROFILE_ADD_PER_CALL == 24
+        self.sr.ensure_volume_profile(["WATCH"], now=TODAY)
+        self.calls.clear()
+        self.sr.ensure_volume_profile(self.syms(100), now=TODAY)
+        assert len(self._asked()) == 24 and self._asked() == sorted(self.syms(100)[:24])
+
+    def test_a_symbol_with_no_bars_is_asked_for_once_a_day(self):
+        """A new listing has no history: it must not cost a request every cycle."""
+        self.no_bars = {"NEW"}
+        self.sr.ensure_volume_profile(["SAA", "NEW"], now=TODAY)
+        self.calls.clear()
+        for _ in range(3):
+            self.sr.ensure_volume_profile(["SAA", "NEW", "SAB"], now=TODAY)
+        assert self._asked() == ["SAB"] and "NEW" not in self.sr._profile
+
+    def test_the_symbols_of_a_failed_request_are_asked_for_again(self, monkeypatch):
+        """They were never asked for again that day."""
+        self.fail = {"SAA"}
+        self.sr.ensure_volume_profile(self.syms(20), now=TODAY)
+        first_chunk = self.syms(20)[:self.sr._PROFILE_CHUNK]
+        self.fail = set()
+        self.calls.clear()
+        self.sr.ensure_volume_profile(self.syms(20), now=TODAY)
+        assert self._asked() == sorted(first_chunk) and len(self.sr._profile) == 20
+
+    def test_a_request_that_fails_while_adding_waits_before_the_next_try(self, monkeypatch):
+        self.sr.ensure_volume_profile(["WATCH"], now=TODAY)
+        self.fail = {"SAA"}
+        self.calls.clear()
+        self.sr.ensure_volume_profile(["WATCH"] + self.syms(20), now=TODAY)
+        asked_once = len(self.calls)
+        assert len(self.sr._profile) == 1 + 20 - self.sr._PROFILE_CHUNK              # the other pieces were added
+        self.sr.ensure_volume_profile(["WATCH"] + self.syms(20), now=TODAY)
+        assert len(self.calls) == asked_once                                         # waiting
+        monkeypatch.setattr(self.sr, "_profile_failed_at", time.time() - self.sr._PROFILE_RETRY - 1)
+        self.fail = set()
+        self.sr.ensure_volume_profile(["WATCH"] + self.syms(20), now=TODAY)
+        assert len(self.sr._profile) == 21
+
+    def test_after_a_restart_the_saved_profile_is_loaded_and_then_filled_in(self, monkeypatch):
+        self.sr.ensure_volume_profile(self.syms(10), now=TODAY)
+        monkeypatch.setattr(self.sr, "_profile", {})          # what a restart loses
+        monkeypatch.setattr(self.sr, "_profile_date", "")
+        monkeypatch.setattr(self.sr, "_profile_asked", set())
+        self.calls.clear()
+        assert self.sr.ensure_volume_profile(self.syms(14), now=TODAY) is True
+        assert self._asked() == sorted(self.syms(14)[10:]) and len(self.sr._profile) == 14
+
+    def test_a_new_day_starts_the_asked_list_again(self):
+        self.no_bars = {"NEW"}
+        self.sr.ensure_volume_profile(["SAA", "NEW"], now=TODAY - timedelta(days=1))
+        self.no_bars = set()
+        self.calls.clear()
+        self.sr.ensure_volume_profile(["SAA", "NEW"], now=TODAY)
+        assert "NEW" in self._asked() and "NEW" in self.sr._profile
+
+    def test_malformed_and_repeated_symbols_are_not_added_either(self):
+        self.sr.ensure_volume_profile(["WATCH"], now=TODAY)
+        self.calls.clear()
+        self.sr.ensure_volume_profile(["WATCH", "BRK-B", "SAA", "btc/usd", "SAA"], now=TODAY)
+        assert self._asked() == ["SAA"]
 
     def test_malformed_and_repeated_symbols_are_not_requested(self):
         self.sr.ensure_volume_profile(["SAA", "BRK-B", "SAA", "btc/usd", "SAB"], now=TODAY)

@@ -171,7 +171,8 @@ class TestRestartNotice:
         self._boot(redis)
         redis.d[hb.ALIVE_KEY] = str(int(at(10, 58).timestamp()))
         text = hb.restart_notice(at(11, 0))
-        assert "restarted at 11:00am ET unexpectedly, probably out of memory" in text
+        assert "restarted at 11:00am ET unexpectedly (Render's Events tab says why)" in text
+        assert "out of memory" not in text                     # a cause it does not know
         assert "1st start today" in text and sent == [text]
         assert json.loads(redis.d[hb.BOOT_KEY])["restarts"] == 1
 

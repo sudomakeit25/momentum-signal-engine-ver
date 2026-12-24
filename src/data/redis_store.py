@@ -222,10 +222,12 @@ WATCHLIST_MAX = 200
 _WATCHLIST_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-/=^]{0,14}\Z")    # AAPL, BRK.B, BTC/USD, ^GSPC, GC=F
 
 
-def clean_watchlist(symbols) -> list[str]:
+def clean_watchlist(symbols, limit: int | None = None) -> list[str]:
     """The list as the watchlist keeps it: upper-case, ticker-shaped names
-    only, no repeats, the first WATCHLIST_MAX. Applied when it is saved and
+    only, no repeats, the first `limit` (WATCHLIST_MAX unless given; 0 for
+    no limit, to see what a cut would lose). Applied when it is saved and
     again when it is read, so a list saved before this check cannot hurt."""
+    limit = WATCHLIST_MAX if limit is None else limit
     if not isinstance(symbols, (list, tuple)):
         return []
     out: list[str] = []
@@ -238,7 +240,7 @@ def clean_watchlist(symbols) -> list[str]:
             continue
         seen.add(s)
         out.append(s)
-        if len(out) >= WATCHLIST_MAX:
+        if limit and len(out) >= limit:
             break
     return out
 
