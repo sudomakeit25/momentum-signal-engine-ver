@@ -42,6 +42,8 @@ def _report(day: int) -> dict:
 def wire(monkeypatch):
     monkeypatch.setattr(fc, "datetime", _FixedDatetime)
     monkeypatch.setattr(fc, "_cache", _MemCache())
+    monkeypatch.setattr(fc, "_reports", _MemCache())
+    monkeypatch.setattr(fc, "_failed_at", {})
     fetched = []
 
     def fake_fetch(date):

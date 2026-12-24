@@ -28,10 +28,16 @@ class Cache:
     _last_sweep: dict[str, float] = {}      # {directory: when it was last swept}
     _last_warning = 0.0
 
-    def __init__(self) -> None:
-        self._dir = Path(settings.cache_dir)
+    def __init__(self, ttl_seconds: float | None = None, subdir: str | None = None) -> None:
+        """A store with its own keep time lives in its own folder: files are
+        swept by the keep time of the folder they are in, so in the shared
+        folder a longer-lived value would be removed after 15 minutes."""
+        if ttl_seconds is not None and not subdir:
+            raise ValueError("a cache with its own keep time needs its own folder")
+        base = Path(settings.cache_dir)
+        self._dir = base / subdir if subdir else base
         self._dir.mkdir(parents=True, exist_ok=True)
-        self._ttl = settings.cache_ttl_minutes * 60
+        self._ttl = ttl_seconds if ttl_seconds is not None else settings.cache_ttl_minutes * 60
 
     def _path(self, key: str) -> Path:
         hashed = hashlib.md5(key.encode()).hexdigest()

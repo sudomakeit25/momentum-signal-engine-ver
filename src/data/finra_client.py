@@ -6,6 +6,7 @@ Short volume is a proxy for dark pool / off-exchange activity.
 """
 
 import logging
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -15,6 +16,64 @@ from src.data.cache import Cache
 logger = logging.getLogger("mse.finra")
 
 _cache = Cache()
+# A published day's report and a published short-interest cycle do not change,
+# but they were kept 15 minutes like everything else: one short-squeeze
+# refresh is 55 requests of up to 5,000 rows, and it was repeated all day.
+REPORT_KEEP_SECONDS = 24 * 60 * 60
+_reports = Cache(ttl_seconds=REPORT_KEEP_SECONDS, subdir="finra")
+# A fetch that failed is not tried again for this long: with FINRA not
+# answering, every candidate date waited out its own 30-second timeout.
+FAILURE_MEMORY_SECONDS = 300
+_failed_at: dict[str, float] = {}
+
+
+def _recently_failed(key: str) -> bool:
+    at = _failed_at.get(key)
+    return at is not None and time.time() - at < FAILURE_MEMORY_SECONDS
+
+
+def _note_failure(key: str) -> None:
+    now = time.time()
+    for k in [k for k, at in list(_failed_at.items()) if now - at >= FAILURE_MEMORY_SECONDS]:
+        _failed_at.pop(k, None)
+    _failed_at[key] = now
+
+
+def _pages(url: str, payload: dict, what: str, limit: int = 5000):
+    """Yield the pages of one report, then raise _CutShort if it could not be
+    read to its end. A report whose later page failed used to be kept as the
+    whole report: a symbol on a page that was never read was then "not in
+    the report" for as long as it stayed cached."""
+    offset = 0
+    while True:
+        try:
+            resp = requests.post(url, json={**payload, "limit": limit, "offset": offset},
+                                 headers=_HEADERS, timeout=30)
+        except Exception as e:
+            logger.warning("FINRA %s error at offset %d: %s", what, offset, e)
+            raise _CutShort() from e
+        if resp.status_code == 204:
+            return                                  # no (more) rows
+        if resp.status_code != 200:
+            logger.debug("FINRA %s returned %d at offset %d", what, resp.status_code, offset)
+            if offset or resp.status_code >= 500:
+                raise _CutShort()
+            return                                  # refused outright: nothing published for it
+        try:
+            rows = resp.json()
+        except Exception as e:
+            logger.warning("FINRA %s answer unreadable at offset %d: %s", what, offset, e)
+            raise _CutShort() from e
+        if not rows:
+            return
+        yield rows
+        if len(rows) < limit:
+            return
+        offset += limit
+
+
+class _CutShort(Exception):
+    """A report could not be read to its end."""
 _FINRA_API = "https://api.finra.org/data/group/OTCMarket/name/regShoDaily"
 # Bi-monthly consolidated short interest (shares short, days-to-cover).
 # Different dataset from the daily RegSHO short *volume* above — this is
@@ -53,57 +112,42 @@ def _fetch_daily_report(date: datetime) -> dict[str, dict]:
     """
     date_str = date.strftime("%Y-%m-%d")
     cache_key = f"finra_daily_{date_str}"
-    cached = _cache.get(cache_key)
+    cached = _reports.get(cache_key)
     if cached is not None:
         return cached
+    if _recently_failed(cache_key):
+        return {}
 
     # FINRA API requires tradeReportDate as partition key
     # Fetch all symbols for this date (paginate with offset). Each page is
     # folded into the result as it arrives rather than collected first, so
     # the raw rows of a whole report are never held at once.
+    payload = {
+        "fields": [
+            "securitiesInformationProcessorSymbolIdentifier",
+            "shortParQuantity",
+            "shortExemptParQuantity",
+            "totalParQuantity",
+        ],
+        "compareFilters": [
+            {
+                "fieldName": "tradeReportDate",
+                "fieldValue": date_str,
+                "compareType": "EQUAL",
+            }
+        ],
+    }
     result: dict[str, dict] = {}
-    offset = 0
-    limit = 5000
-
-    while True:
-        payload = {
-            "fields": [
-                "securitiesInformationProcessorSymbolIdentifier",
-                "shortParQuantity",
-                "shortExemptParQuantity",
-                "totalParQuantity",
-            ],
-            "compareFilters": [
-                {
-                    "fieldName": "tradeReportDate",
-                    "fieldValue": date_str,
-                    "compareType": "EQUAL",
-                }
-            ],
-            "limit": limit,
-            "offset": offset,
-        }
-
-        try:
-            resp = requests.post(_FINRA_API, json=payload, headers=_HEADERS, timeout=30)
-            if resp.status_code != 200:
-                logger.debug("FINRA API returned %d for %s", resp.status_code, date_str)
-                break
-            rows = resp.json()
-            if not rows:
-                break
+    try:
+        for rows in _pages(_FINRA_API, payload, f"daily report {date_str}"):
             _aggregate_short_volume(result, rows)
-            n = len(rows)
             del rows
-            if n < limit:
-                break
-            offset += limit
-        except Exception as e:
-            logger.warning("FINRA API error for %s: %s", date_str, e)
-            break
+    except _CutShort:
+        _note_failure(cache_key)
+        return {}                   # part of a report is not the day's report
 
     if result:
-        _cache.set(cache_key, result)
+        _reports.set(cache_key, result)
         logger.info("FINRA: fetched %d symbols for %s", len(result), date_str)
 
     return result
@@ -196,45 +240,33 @@ def _fetch_short_interest_cycle(date_str: str) -> dict[str, dict]:
     avg_daily_volume, days_to_cover, change_pct}}. Empty if not published.
     """
     cache_key = f"finra_si_{date_str}"
-    cached = _cache.get(cache_key)
+    cached = _reports.get(cache_key)
     if cached is not None:
         return cached
+    if _recently_failed(cache_key):
+        return {}
 
+    payload = {
+        "fields": [
+            "symbolCode",
+            "currentShortPositionQuantity",
+            "previousShortPositionQuantity",
+            "averageDailyVolumeQuantity",
+            "daysToCoverQuantity",
+            "changePercent",
+            "settlementDate",
+        ],
+        "compareFilters": [
+            {"fieldName": "settlementDate", "fieldValue": date_str, "compareType": "EQUAL"}
+        ],
+    }
     all_rows = []
-    offset = 0
-    limit = 5000
-    while True:
-        payload = {
-            "fields": [
-                "symbolCode",
-                "currentShortPositionQuantity",
-                "previousShortPositionQuantity",
-                "averageDailyVolumeQuantity",
-                "daysToCoverQuantity",
-                "changePercent",
-                "settlementDate",
-            ],
-            "compareFilters": [
-                {"fieldName": "settlementDate", "fieldValue": date_str, "compareType": "EQUAL"}
-            ],
-            "limit": limit,
-            "offset": offset,
-        }
-        try:
-            resp = requests.post(_FINRA_SI_API, json=payload, headers=_HEADERS, timeout=30)
-            if resp.status_code != 200:
-                logger.debug("FINRA SI API returned %d for %s", resp.status_code, date_str)
-                break
-            rows = resp.json()
-            if not rows:
-                break
+    try:
+        for rows in _pages(_FINRA_SI_API, payload, f"short interest {date_str}"):
             all_rows.extend(rows)
-            if len(rows) < limit:
-                break
-            offset += limit
-        except Exception as e:
-            logger.warning("FINRA SI API error for %s: %s", date_str, e)
-            break
+    except _CutShort:
+        _note_failure(cache_key)
+        return {}                   # part of a cycle is not the cycle
 
     result: dict[str, dict] = {}
     for row in all_rows:
@@ -252,7 +284,7 @@ def _fetch_short_interest_cycle(date_str: str) -> dict[str, dict]:
         }
 
     if result:
-        _cache.set(cache_key, result)
+        _reports.set(cache_key, result)
         logger.info("FINRA SI: fetched %d symbols for %s", len(result), date_str)
     return result
 
