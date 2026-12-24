@@ -605,30 +605,80 @@ SECTOR_MAP = {
 }
 
 
+def _sector_member(df, spy_df) -> dict | None:
+    """One stock's part in its sector's averages, from its own daily bars:
+    today's change, strength against SPY over three months, momentum score.
+    None without two closes to compare."""
+    if df is None or df.empty or len(df) < 2:
+        return None
+    last, prev = float(df["close"].iloc[-1]), float(df["close"].iloc[-2])
+    if not (prev > 0 and last == last):
+        return None
+    rs = score = None
+    spy_ok = spy_df is not None and not spy_df.empty
+    if spy_ok and len(df) >= 64 and len(spy_df) >= 64:
+        value = relative_strength_vs_spy(df["close"], spy_df["close"], 63).iloc[-1]
+        rs = float(value) if pd.notna(value) else None
+    if spy_ok and len(df) >= 50:
+        try:
+            from src.scanner.momentum import compute_momentum_score
+            score = float(compute_momentum_score(df, spy_df))
+        except Exception:
+            score = None
+    return {"change_pct": (last - prev) / prev * 100, "rs": rs, "score": score}
+
+
+def _mean(values: list) -> float:
+    known = [v for v in values if v is not None and v == v]
+    return sum(known) / len(known) if known else 0.0
+
+
 @router.get("/sectors")
 def sector_performance():
-    """Sector rotation: average change % and RS by sector."""
-    results = scan_universe(get_default_universe(), top_n=100, min_price=0, max_price=9999, min_volume=0)
-    result_map = {r.symbol: r for r in results}
+    """Sector rotation: average change %, strength against SPY and momentum
+    score by sector, over EVERY member with price data.
+
+    It used to average only the stocks that came through the momentum scan
+    (the top 100 with a score of 20 or more, over $5 and 500,000 shares).
+    Those are the strong ones, so a sector could show green on a day its
+    members were mostly red: with half of each sector up 1% and half down
+    2% it reported +0.3% to +1.0% where the average was -0.5%. It also ran
+    a full scan on every request; the answer is now kept two minutes."""
+    cache_key = "sectors"
+    cached = _scan_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
+        return cached[1]
+
+    every = list(dict.fromkeys(s for symbols in SECTOR_MAP.values() for s in symbols))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        spy_future = pool.submit(client.get_bars, "SPY", days=200)
+        bars_future = pool.submit(client.get_multi_bars, every, days=200)
+        spy_df, bars_map = spy_future.result(), bars_future.result()
 
     sectors = []
     for sector, symbols in SECTOR_MAP.items():
-        members = [result_map[s] for s in symbols if s in result_map]
+        members = {}
+        for s in symbols:
+            try:
+                part = _sector_member(bars_map.get(s), spy_df)
+            except Exception:
+                part = None
+            if part:
+                members[s] = part
         if not members:
             continue
-        avg_change = sum(m.change_pct for m in members) / len(members)
-        avg_rs = sum(m.relative_strength for m in members) / len(members)
-        avg_score = sum(m.score for m in members) / len(members)
         sectors.append({
             "sector": sector,
-            "avg_change_pct": round(avg_change, 2),
-            "avg_rs": round(avg_rs, 3),
-            "avg_score": round(avg_score, 1),
+            "avg_change_pct": round(_mean([m["change_pct"] for m in members.values()]), 2),
+            "avg_rs": round(_mean([m["rs"] for m in members.values()]), 3),
+            "avg_score": round(_mean([m["score"] for m in members.values()]), 1),
             "count": len(members),
-            "top_stock": max(members, key=lambda m: m.change_pct).symbol,
+            "of": len(symbols),
+            "top_stock": max(members, key=lambda s: members[s]["change_pct"]),
         })
 
     sectors.sort(key=lambda s: s["avg_change_pct"], reverse=True)
+    _scan_cache[cache_key] = (time.time(), sectors)
     return sectors
 
 

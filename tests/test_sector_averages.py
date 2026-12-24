@@ -1,0 +1,156 @@
+"""GET /sectors averages every member of a sector, not only the stocks that
+came through the momentum scan (src/api/routes.sector_performance).
+
+The scan keeps the strong ones (a score of 20 or more, the top 100), so the
+averages left the weak stocks out: with half of each sector up 1% today and
+half down 2%, sectors showed +0.3% to +1.0% where the average is -0.5%. On
+a red day a sector showed green. No network.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.api import routes
+
+
+def bars(today_pct: float, drift: float = 0.0, n: int = 200, last_price: float = 100.0) -> pd.DataFrame:
+    """Daily bars ending in a day of `today_pct`, after a steady `drift` a day."""
+    idx = pd.bdate_range(end="2026-12-23", periods=n, tz="UTC")
+    closes = [last_price / (1 + today_pct / 100)]
+    for _ in range(n - 2):
+        closes.append(closes[-1] / (1 + drift))
+    closes = list(reversed(closes)) + [last_price]
+    c = np.array(closes)
+    return pd.DataFrame({"open": c, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": 2_000_000}, index=idx)
+
+
+@pytest.fixture
+def api(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    world = {"bars": {}, "calls": 0, "spy": bars(0.1, 0.0005)}
+
+    def multi(symbols, days=200, **kw):
+        world["calls"] += 1
+        world["asked"] = list(symbols)
+        return {s: world["bars"][s] for s in symbols if s in world["bars"]}
+
+    monkeypatch.setattr(routes.client, "get_multi_bars", multi)
+    monkeypatch.setattr(routes.client, "get_bars", lambda symbol, days=200, **kw: world["spy"])
+    monkeypatch.setattr(routes, "_scan_cache", {})
+    monkeypatch.setattr(routes, "SECTOR_MAP", {"Tech": ["AAA", "BBB", "CCC", "DDD"], "Energy": ["EEE", "FFF"],
+                                               "Empty": ["ZZZ"]})
+    app = FastAPI()
+    app.include_router(routes.router)
+    return TestClient(app), world
+
+
+def by_sector(rows):
+    return {r["sector"]: r for r in rows}
+
+
+class TestEveryMemberCounts:
+    def test_the_reviewed_case_a_red_sector_is_red(self, api):
+        """Half up 1%, half down 2%, the losers in a downtrend the scan drops."""
+        client, world = api
+        world["bars"] = {"AAA": bars(1.0, 0.003), "BBB": bars(1.0, 0.003),
+                         "CCC": bars(-2.0, -0.003), "DDD": bars(-2.0, -0.003),
+                         "EEE": bars(1.0, 0.003), "FFF": bars(-2.0, -0.003)}
+        got = by_sector(client.get("/sectors").json())
+        assert got["Tech"]["avg_change_pct"] == -0.5 and got["Tech"]["count"] == 4 and got["Tech"]["of"] == 4
+        assert got["Energy"]["avg_change_pct"] == -0.5 and got["Energy"]["count"] == 2
+
+    def test_the_weak_stocks_the_scan_drops_are_in_the_average(self, api):
+        """The control: the scan itself keeps only the two strong ones."""
+        client, world = api
+        world["bars"] = {"AAA": bars(1.0, 0.003), "BBB": bars(1.0, 0.003),
+                         "CCC": bars(-2.0, -0.003), "DDD": bars(-2.0, -0.003)}
+        from src.scanner.momentum import compute_momentum_score
+        scores = {s: compute_momentum_score(df, world["spy"]) for s, df in world["bars"].items()}
+        assert scores["CCC"] < 20 and scores["DDD"] < 20 <= scores["AAA"]      # the old average was of AAA and BBB: +1.0
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["avg_change_pct"] == -0.5
+        assert tech["avg_score"] == round(sum(scores.values()) / 4, 1)
+
+    def test_a_cheap_or_thinly_traded_stock_counts_too(self, api):
+        """The scan's price and volume floors ($5, 500,000 shares) do not apply to an average."""
+        client, world = api
+        cheap = bars(-4.0, -0.001, last_price=3.0)
+        cheap["volume"] = 10_000
+        world["bars"] = {"AAA": bars(2.0, 0.001), "BBB": cheap}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 2 and tech["avg_change_pct"] == -1.0
+
+    def test_the_leader_is_the_biggest_gainer_and_sectors_are_sorted(self, api):
+        client, world = api
+        world["bars"] = {"AAA": bars(0.5), "BBB": bars(3.0), "CCC": bars(-1.0), "EEE": bars(4.0), "FFF": bars(2.0)}
+        rows = client.get("/sectors").json()
+        assert [r["sector"] for r in rows] == ["Energy", "Tech"]            # best first, not the map's order
+        assert by_sector(rows)["Tech"]["top_stock"] == "BBB" and by_sector(rows)["Energy"]["top_stock"] == "EEE"
+
+    def test_strength_against_spy_is_averaged_over_the_members_that_have_one(self, api):
+        client, world = api
+        world["spy"] = bars(0.0, 0.0)                                           # SPY flat: RS is the stock's own 3-month move
+        world["bars"] = {"AAA": bars(0.0, 0.0), "BBB": bars(0.0, 0.0), "CCC": bars(1.0, 0.0, n=30)}   # CCC too new for an RS
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 3 and tech["avg_rs"] == 1.0                     # CCC's missing RS is not counted as 0
+
+
+class TestMissingData:
+    def test_a_member_without_bars_is_left_out_and_the_answer_says_how_many_counted(self, api):
+        client, world = api
+        world["bars"] = {"AAA": bars(1.0), "BBB": bars(3.0)}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 2 and tech["of"] == 4 and tech["avg_change_pct"] == 2.0
+
+    def test_a_sector_with_no_data_at_all_is_not_listed(self, api):
+        client, world = api
+        world["bars"] = {"AAA": bars(1.0)}
+        assert [r["sector"] for r in client.get("/sectors").json()] == ["Tech"]
+
+    @pytest.mark.parametrize("frame", [pd.DataFrame(), bars(1.0, n=2).iloc[:1], None])
+    def test_a_stock_with_fewer_than_two_closes_is_left_out(self, api, frame):
+        client, world = api
+        world["bars"] = {"AAA": bars(1.0)}
+        if frame is not None:
+            world["bars"]["BBB"] = frame
+        assert by_sector(client.get("/sectors").json())["Tech"]["count"] == 1
+
+    def test_a_bad_close_does_not_break_the_page(self, api):
+        client, world = api
+        nan = bars(1.0)
+        nan.iloc[-1, nan.columns.get_loc("close")] = float("nan")
+        zero = bars(1.0)
+        zero.iloc[-2, zero.columns.get_loc("close")] = 0.0
+        world["bars"] = {"AAA": bars(2.0), "BBB": nan, "CCC": zero}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 1 and tech["avg_change_pct"] == 2.0
+
+    def test_no_data_anywhere_is_an_empty_list(self, api):
+        client, _ = api
+        assert client.get("/sectors").json() == []
+
+    def test_without_spy_the_change_is_still_shown(self, api):
+        client, world = api
+        world["spy"] = pd.DataFrame()
+        world["bars"] = {"AAA": bars(1.0), "BBB": bars(3.0)}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["avg_change_pct"] == 2.0 and tech["avg_rs"] == 0.0 and tech["avg_score"] == 0.0
+
+
+class TestCost:
+    def test_every_member_is_asked_for_once_and_the_answer_is_kept(self, api):
+        """It ran a full scan on every request; the page asks every minute."""
+        client, world = api
+        world["bars"] = {"AAA": bars(1.0)}
+        first = client.get("/sectors").json()
+        assert client.get("/sectors").json() == first and world["calls"] == 1
+        assert sorted(world["asked"]) == ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "ZZZ"]
+
+    def test_every_symbol_of_the_real_map_is_one_the_price_fetch_accepts(self):
+        """A name the fetch refuses (BRK-B for BRK.B) would be left out of its sector without a word."""
+        from src.data import client
+        every = [s for symbols in routes.SECTOR_MAP.values() for s in symbols]
+        assert len(every) > 100
+        assert [s for s in every if not client.stock_symbol_ok(s)] == []
