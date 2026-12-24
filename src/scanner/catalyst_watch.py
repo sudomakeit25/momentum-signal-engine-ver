@@ -41,7 +41,17 @@ _MAX_UPCOMING = 400       # symbols priced for the upcoming list
 _MAX_REACTING = 1500      # a busy earnings week has well over 1,000 reporters
 _MAX_HISTORY = 160        # companies whose past earnings reactions are looked up
 
-_cache: dict[str, tuple[float, dict]] = {}
+# Keyed by the caller's thresholds: bounded, or every value ever sent keeps a
+# whole result (src.data.cache.BoundedCache). The thresholds are rounded
+# first (_rounded), so 3.0 and 3.0001 are one scan and one entry: each
+# uncached call prices up to 1,900 symbols.
+from src.data.cache import BoundedCache
+_cache: dict[str, tuple[float, dict]] = BoundedCache(max_entries=6, max_age=_CACHE_TTL)
+
+
+def _rounded(value: float, digits: int = 1) -> float:
+    """A threshold as it is used and keyed: to one decimal by default."""
+    return round(float(value), digits)
 
 
 def _trading_days(start: date, count: int, step: int) -> list[date]:
@@ -228,8 +238,14 @@ def scan_catalyst_watch(
     now: datetime | None = None,
 ) -> dict:
     """Build both lists. Returns {upcoming, reacting, data_ok, notes, ...}."""
+    # the thresholds as used: rounded, so near-equal values share one scan
+    min_days_to_cover, min_price = _rounded(min_days_to_cover), _rounded(min_price, 2)
+    min_reaction_pct, min_reaction_rvol = _rounded(min_reaction_pct), _rounded(min_reaction_rvol)
+    min_excess_pct = _rounded(min_excess_pct)
+    min_market_cap = float(round(min_market_cap, -6))                 # to the million
+    min_avg_volume = int(round(min_avg_volume, -3))                   # to the thousand
     cache_key = (f"{days_ahead}_{days_back}_{min_days_to_cover}_{min_price}_"
-                 f"{min_avg_volume}_{min_market_cap}_{min_reaction_pct}_{min_reaction_rvol}")
+                 f"{min_avg_volume}_{min_market_cap}_{min_reaction_pct}_{min_reaction_rvol}_{min_excess_pct}")
     cached = _cache.get(cache_key)
     if now is None and cached and time.time() - cached[0] < _CACHE_TTL:
         return cached[1]
@@ -311,7 +327,9 @@ def scan_catalyst_watch(
         stats = price_stats(bars.get(sym))
         if not stats or stats["price"] < min_price or stats["avg_volume"] < min_avg_volume:
             continue
-        cal, si = ahead[sym], short_interest[sym]
+        # .get: with a minimum of 0 days to cover a stock with no short
+        # interest on file passes the filter above, and [sym] raised (HTTP 500)
+        cal, si = ahead[sym], short_interest.get(sym, {})
         dtc = float(si.get("days_to_cover", 0.0) or 0.0)
         si_chg = float(si.get("change_pct", 0.0) or 0.0)
         upcoming.append({

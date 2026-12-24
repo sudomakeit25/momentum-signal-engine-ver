@@ -251,3 +251,33 @@ class TestSessionsAndFailures:
         body = c.get("/scanner/premarket-gaps").json()
         assert set(body) >= {"gaps", "phase", "notes", "data_ok"}
         assert c.get("/scanner/premarket-gaps?min_gap_pct=0").status_code == 422
+
+
+class TestNearEqualThresholdsAreOneScan:
+    """Each distinct value of the gap threshold rescanned 500 stocks on the
+    request thread and kept its own result: it is rounded to one decimal
+    before it is used and keyed."""
+
+    @pytest.mark.parametrize("asked, listed", [(2.04, True), (1.96, True), (2.0, True), (2.06, False), (2.1, False)])
+    def test_the_threshold_used_is_the_rounded_one(self, world, asked, listed):
+        add(world, "EDGE", 102.02, 500_000)                           # a gap of 2.02%
+        got = [g["symbol"] for g in run(world, ["EDGE"], min_gap_pct=asked)["gaps"]]
+        assert (got == ["EDGE"]) is listed
+
+    def test_near_equal_values_share_one_cache_entry(self, world, monkeypatch):
+        import time as _time
+        seen = []
+        real_get = pm._cache.get
+        monkeypatch.setattr(pm, "_cache", {})
+
+        class Spy(dict):
+            def get(self, key, default=None):
+                seen.append(key)
+                return dict.get(self, key, default)
+
+        monkeypatch.setattr(pm, "_cache", Spy())
+        for value in (2.0, 2.01, 2.04, 1.96):
+            pm.scan_premarket_gaps(symbols=["AAA"], min_gap_pct=value)
+        assert len(set(seen)) == 1 and seen[0].startswith("2.0_")
+        pm.scan_premarket_gaps(symbols=["AAA"], min_gap_pct=2.06)
+        assert len(set(seen)) == 2

@@ -122,6 +122,9 @@ def scan_premarket_gaps(
     20,000-share floor hid a 21% earnings gap in a stock that had already
     traded 1% of its day at 6 AM.)
     """
+    # the thresholds as used: rounded, so near-equal values share one scan
+    # (each distinct value used to rescan 500 stocks on the request thread)
+    min_gap_pct, min_day_share_pct = round(float(min_gap_pct), 1), round(float(min_day_share_pct), 2)
     key = f"{min_gap_pct}_{min_volume}_{min_day_share_pct}_{'d' if symbols is None else len(symbols)}"
     cached = _cache.get(key)
     if now is None and cached and time.time() - cached[0] < _CACHE_TTL:

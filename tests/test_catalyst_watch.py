@@ -305,6 +305,58 @@ class TestFailures:
         cw.scan_catalyst_watch()
         assert cw._cache == {}
 
+    def test_a_minimum_of_zero_days_to_cover_no_longer_crashes(self, world):
+        """A stock with no short interest on file passes "0 or more", and the
+        lookup of its entry raised: HTTP 500."""
+        world["cal"]["2026-11-11"] = [cal("NOSI"), cal("COIL")]
+        world["si"] = {"COIL": si(8.0, 12.0)}
+        world["bars"] = {"NOSI": bars(FLAT), "COIL": bars(FLAT)}
+        r = run(min_days_to_cover=0)
+        rows = {x["symbol"]: x for x in r["upcoming"]}
+        assert set(rows) == {"NOSI", "COIL"}
+        assert rows["NOSI"]["days_to_cover"] == 0.0 and rows["NOSI"]["si_change_pct"] == 0.0
+
+    def test_the_route_with_a_zero_minimum(self, world):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        today = datetime.now(tz=ET).date().isoformat()
+        world["cal"][today] = [cal("NOSI")]
+        world["si"] = {"OTHER": si(8.0)}
+        world["bars"] = {"NOSI": bars(FLAT)}
+        app = FastAPI(); app.include_router(router)
+        assert TestClient(app).get("/scanner/catalyst-watch?min_days_to_cover=0").status_code == 200
+
+    def test_near_equal_thresholds_are_one_scan(self, world):
+        """The key held the caller's raw numbers: 200 requests with different
+        values ran 200 full scans (up to 1,900 symbols each) and kept 200 results."""
+        world["cal"][datetime.now(tz=ET).date().isoformat()] = [cal("COIL")]
+        world["si"] = {"COIL": si(8.0)}
+        world["bars"] = {"COIL": bars(FLAT)}
+        for value in (3.0, 3.01, 3.04, 2.96):
+            cw.scan_catalyst_watch(min_days_to_cover=value, min_market_cap=300_000_000 + value * 1000)
+        assert len(cw._cache) == 1 and len(world["bar_calls"]) == 1
+        cw.scan_catalyst_watch(min_days_to_cover=3.2)
+        assert len(cw._cache) == 2
+
+    def test_the_cache_cannot_grow_without_limit(self, world):
+        from src.data.cache import BoundedCache
+        assert isinstance(cw._cache, BoundedCache) and cw._cache.max_entries == 6
+        assert cw._cache.max_age == cw._CACHE_TTL
+        world["cal"][datetime.now(tz=ET).date().isoformat()] = []
+        world["si"] = {"ANY": si(1.0)}
+        for n in range(40):
+            cw.scan_catalyst_watch(min_days_to_cover=float(n))
+        assert len(cw._cache) == 6
+
+    def test_a_different_excess_threshold_is_a_different_result(self, world):
+        """It was not in the key: the second caller got the first one's answer."""
+        world["cal"][datetime.now(tz=ET).date().isoformat()] = []
+        world["si"] = {"ANY": si(1.0)}
+        cw.scan_catalyst_watch(min_excess_pct=4.0)
+        cw.scan_catalyst_watch(min_excess_pct=9.0)
+        assert len(cw._cache) == 2
+
     def test_route(self, world):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
