@@ -146,7 +146,12 @@ export default function BacktestPage() {
         </div>
       )}
 
-      {data && !isLoading && (
+      {data && !isLoading && !!data.note && (
+        // too little history used to show "Total Trades 0, Win Rate 0.0%, Period today - today"
+        <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-400">{data.note}</div>
+      )}
+
+      {data && !isLoading && !data.note && (
         <>
           {/* Stats Cards */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">

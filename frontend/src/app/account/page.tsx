@@ -3,7 +3,8 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { User, Mail, Calendar, Lock, Pencil, Check, X } from "lucide-react";
-import { useAuth, getAuthToken, forgetAuth } from "@/hooks/use-auth";
+import { useAuth, getAuthToken, forgetAuth, renameSavedUser } from "@/hooks/use-auth";
+import { apiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,7 +23,7 @@ function authedGet<T>(path: string): Promise<T> {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   }).then((r) => {
     if (r.status === 401) signedOut();
-    if (!r.ok) throw new Error(`API error: ${r.status}`);
+    if (!r.ok) return apiError(r).then((e) => { throw e; });      // with the server's reason, not only the status
     return r.json();
   });
 }
@@ -47,7 +48,7 @@ function authedPost<T>(path: string, body: Record<string, unknown>): Promise<T> 
     body: JSON.stringify(body),
   }).then((r) => {
     if (r.status === 401) signedOut();
-    if (!r.ok) throw new Error(`API error: ${r.status}`);
+    if (!r.ok) return apiError(r).then((e) => { throw e; });      // with the server's reason, not only the status
     return r.json();
   });
 }
@@ -61,6 +62,9 @@ export default function AccountPage() {
   const [editingName, setEditingName] = useState(false);
   const [newName, setNewName] = useState("");
   const [nameMsg, setNameMsg] = useState("");
+  const [nameFailed, setNameFailed] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [busy, setBusy] = useState(false);          // a password change in flight
 
   // Password change
   const [showPassword, setShowPassword] = useState(false);
@@ -78,32 +82,37 @@ export default function AccountPage() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      authedGet<UserProfile>("/auth/me").then(setProfile).catch(() => {});
+      // A failure other than a sign-in that ended (a 500, a 503, no
+      // network) used to be dropped: "Loading..." for ever.
+      authedGet<UserProfile>("/auth/me")
+        .then((p) => { setProfile(p); setProfileError(""); })
+        .catch((e) => setProfileError((e as Error).message));
     }
   }, [isAuthenticated]);
 
   async function handleNameSave() {
     if (!newName.trim()) return;
     try {
-      const res = await authedPost<{ status: string; name?: string }>(
+      const res = await authedPost<{ status: string; name?: string; message?: string }>(
         "/auth/update-name",
         { name: newName.trim() }
       );
       if (res.status === "ok") {
         setProfile((p) => (p ? { ...p, name: res.name || newName.trim() } : p));
         setEditingName(false);
+        setNameFailed(false);
         setNameMsg("Name updated");
-        // Update localStorage
-        const saved = localStorage.getItem("mse-auth-user");
-        if (saved) {
-          const u = JSON.parse(saved);
-          u.name = res.name || newName.trim();
-          localStorage.setItem("mse-auth-user", JSON.stringify(u));
-        }
+        // through use-auth, so the sidebar hears of it (it kept the old name until a reload)
+        renameSavedUser(res.name || newName.trim());
         setTimeout(() => setNameMsg(""), 3000);
+      } else {
+        // an answer like {"status": "error", "message": "User not found"} used to show nothing
+        setNameFailed(true);
+        setNameMsg(res.message || "The name was not changed.");
       }
-    } catch {
-      setNameMsg("Failed to update name");
+    } catch (e) {
+      setNameFailed(true);
+      setNameMsg(`The name was not changed: ${(e as Error).message}`);
     }
   }
 
@@ -122,6 +131,8 @@ export default function AccountPage() {
       return;
     }
 
+    if (busy) return;          // a second press while the first is in flight
+    setBusy(true);
     try {
       const res = await authedPost<{ status: string; message?: string }>(
         "/auth/change-password",
@@ -138,10 +149,26 @@ export default function AccountPage() {
         setPwMsg(res.message || "Failed to update password");
         setPwError(true);
       }
-    } catch {
-      setPwMsg("Failed to update password");
+    } catch (e) {
+      // the server's reason ("The new password could not be saved. Try again."), not a fixed sentence
+      setPwMsg(`The password was not changed: ${(e as Error).message}`);
       setPwError(true);
+    } finally {
+      setBusy(false);
     }
+  }
+
+  if (!loading && !profile && profileError) {
+    return (
+      <div role="alert" className="mx-auto mt-16 max-w-md rounded-lg border border-red-900 bg-red-950/40 p-6 text-center text-sm text-red-300">
+        Your account could not be loaded: {profileError}
+        <div>
+          <button onClick={() => window.location.reload()} className="mt-3 rounded bg-red-900/60 px-3 py-1.5 text-sm text-red-100 hover:bg-red-900">
+            Try again
+          </button>
+        </div>
+      </div>
+    );
   }
 
   if (loading || !profile) {
@@ -199,7 +226,7 @@ export default function AccountPage() {
             )}
           </div>
           {nameMsg && (
-            <span className="text-xs text-emerald-400">{nameMsg}</span>
+            <span className={nameFailed ? "text-xs text-red-400" : "text-xs text-emerald-400"}>{nameMsg}</span>
           )}
         </div>
 

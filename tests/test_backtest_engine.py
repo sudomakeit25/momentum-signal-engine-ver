@@ -137,3 +137,33 @@ class TestARun:
 
     def test_too_little_history(self):
         assert engine.run_backtest(frame(FLAT[:50]), "X").total_trades == 0
+
+
+class TestTooLittleHistory:
+    """An unknown ticker, or a window under about 146 days, answered an
+    all-zero result dated today with nothing to say why."""
+
+    def test_no_bars_says_to_check_the_ticker(self):
+        import pandas as pd
+        from src.backtest import engine
+        got = engine.run_backtest(pd.DataFrame(columns=["open", "high", "low", "close", "volume"]), "ZZZZ")
+        assert got.total_trades == 0 and "No price history came back for ZZZZ" in got.note
+
+    def test_too_few_bars_says_how_many_are_needed(self):
+        import numpy as np
+        import pandas as pd
+        from src.backtest import engine
+        idx = pd.bdate_range(end="2026-12-23", periods=60, tz="UTC")
+        close = np.linspace(50, 60, 60)
+        df = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1_000}, index=idx)
+        got = engine.run_backtest(df, "AAA")
+        assert "60 daily bars" in got.note and str(engine.MIN_BARS) in got.note
+
+    def test_a_real_run_has_no_note(self):
+        import numpy as np
+        import pandas as pd
+        from src.backtest import engine
+        idx = pd.bdate_range(end="2026-12-23", periods=160, tz="UTC")
+        close = 50 * 1.002 ** np.arange(160)
+        df = pd.DataFrame({"open": close, "high": close * 1.01, "low": close * 0.99, "close": close, "volume": 1_000_000}, index=idx)
+        assert engine.run_backtest(df, "AAA").note is None

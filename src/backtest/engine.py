@@ -28,7 +28,7 @@ def run_backtest(
     Returns:
         BacktestResult with performance stats and trade log.
     """
-    if len(df) < 100:
+    if len(df) < MIN_BARS:
         return _empty_result(symbol, df)
 
     capital = initial_capital
@@ -179,10 +179,17 @@ def _check_exit(bar: pd.Series, position: dict) -> float | None:
     return None
 
 
+MIN_BARS = 100      # bars a backtest needs: 50 of warm-up and something to walk through
+
+
 def _empty_result(symbol: str, df: pd.DataFrame) -> BacktestResult:
-    """Return an empty backtest result when insufficient data."""
+    """Return an empty backtest result when insufficient data, saying so."""
     now = datetime.now()
+    bars = 0 if df is None else len(df)
     return BacktestResult(
+        note=(f"No price history came back for {symbol}. Check the ticker." if bars == 0 else
+              f"Not enough price history for {symbol}: {bars} daily bars, and the backtest needs {MIN_BARS} "
+              f"(about {MIN_BARS * 7 // 5 + 6} calendar days)."),
         strategy="momentum",
         start_date=now,
         end_date=now,

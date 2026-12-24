@@ -18,6 +18,22 @@ function announce() {
  * The app used to go on counting "a token is saved" as signed in, so every
  * signed-in page failed with "API error: 401" until the user signed out and
  * in again by hand. */
+/** The signed-in user's saved name changed (the Account page): store it and
+ *  tell every hook, so the sidebar shows the new name without a reload. */
+export function renameSavedUser(name: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const saved = localStorage.getItem(USER_KEY);
+    if (!saved) return;
+    const user = JSON.parse(saved);
+    user.name = name;
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  } catch {
+    return;
+  }
+  announce();
+}
+
 export function forgetAuth() {
   if (typeof window === "undefined") return;
   localStorage.removeItem(TOKEN_KEY);

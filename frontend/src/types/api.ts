@@ -104,6 +104,7 @@ export interface BacktestResult {
   total_return_pct: number;
   max_drawdown_pct: number;
   trades: BacktestTrade[];
+  note?: string | null;   // why there is no result (too little price history)
 }
 
 export interface ChartBar {

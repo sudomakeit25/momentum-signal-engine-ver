@@ -206,6 +206,9 @@ class BacktestResult(BaseModel):
     total_return_pct: float
     max_drawdown_pct: float
     trades: list[dict]
+    # Why there is no result, when there is none (too little price history):
+    # the all-zero answer dated today used to be all a caller got.
+    note: str | None = None
 
 
 # --- Dark Pool Models ---

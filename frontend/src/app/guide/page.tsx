@@ -41,8 +41,8 @@ export default function GuidePage() {
       {/* Overview */}
       <Section title="Overview">
         <p>
-          The Momentum Signal Engine scans a universe of 76 liquid US equities
-          every 30 seconds, ranks them by momentum, and generates actionable
+          The Momentum Signal Engine scans a universe of about 150 liquid US equities
+          every two minutes, ranks them by momentum, and generates actionable
           buy/sell signals with entry, stop-loss, and target prices. It uses
           real market data from Alpaca Markets.
         </p>
@@ -362,7 +362,7 @@ export default function GuidePage() {
           simulated in paper trading mode.
         </p>
         <p>
-          The scanner universe includes 76 liquid US stocks across tech,
+          The scanner universe includes about 150 liquid US stocks across tech,
           healthcare, energy, financials, industrials, and major ETFs (SPY,
           QQQ, IWM, DIA).
         </p>

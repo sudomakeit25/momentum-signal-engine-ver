@@ -44,8 +44,12 @@ export default function PerformancePage() {
     ? scanResults.reduce((sum, r) => sum + r.score, 0) / scanResults.length
     : 0;
   const topScorers = [...(scanResults ?? [])].sort((a, b) => b.score - a.score).slice(0, 10);
-  const topGainers = [...(scanResults ?? [])].sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
-  const topLosers = [...(scanResults ?? [])].sort((a, b) => a.change_pct - b.change_pct).slice(0, 5);
+  // Only stocks that are up are gainers, and only those that are down are
+  // losers. On a day with fewer than five risers the list showed "+-1.2%",
+  // and on a day everything was up "Top Losers" listed the five smallest
+  // gains in red.
+  const topGainers = [...(scanResults ?? [])].filter((r) => r.change_pct > 0).sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
+  const topLosers = [...(scanResults ?? [])].filter((r) => r.change_pct < 0).sort((a, b) => a.change_pct - b.change_pct).slice(0, 5);
 
   return (
     <div className="space-y-4">
@@ -68,7 +72,8 @@ export default function PerformancePage() {
             <StatCard label="Buy Signals" value={buySignals.length} valueColor="text-emerald-400" />
             <StatCard label="Sell Signals" value={sellSignals.length} valueColor="text-red-400" />
             <StatCard label="Avg Confidence" value={`${(avgConfidence * 100).toFixed(0)}%`} />
-            <StatCard label="Stocks Scanned" value={scanResults?.length ?? 0} />
+            {/* the rows asked for (the 50 best), not the size of the universe scanned */}
+            <StatCard label="Top Stocks Listed" value={scanResults?.length ?? 0} />
             <StatCard label="Avg Score" value={avgScore.toFixed(1)} />
             <StatCard
               label="Market Bullish"
@@ -136,6 +141,7 @@ export default function PerformancePage() {
                 <TrendingUp className="h-4 w-4 text-emerald-400" /> Top Gainers
               </h3>
               <div className="space-y-2">
+                {topGainers.length === 0 && <p className="text-xs text-zinc-500">None of the listed stocks is up today.</p>}
                 {topGainers.map((r) => (
                   <div key={r.symbol} className="flex items-center justify-between text-sm">
                     <span className="font-bold text-cyan-400">{r.symbol}</span>
@@ -154,6 +160,7 @@ export default function PerformancePage() {
                 <TrendingDown className="h-4 w-4 text-red-400" /> Top Losers
               </h3>
               <div className="space-y-2">
+                {topLosers.length === 0 && <p className="text-xs text-zinc-500">None of the listed stocks is down today.</p>}
                 {topLosers.map((r) => (
                   <div key={r.symbol} className="flex items-center justify-between text-sm">
                     <span className="font-bold text-cyan-400">{r.symbol}</span>

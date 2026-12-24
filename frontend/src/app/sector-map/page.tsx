@@ -10,7 +10,7 @@ import {
 } from "recharts";
 
 const SECTOR_COLORS: Record<string, string> = {
-  SPY: "#000000",
+  SPY: "#e4e4e7",       // the baseline: it was black, on a dark page
   XLF: "#ef4444",
   XLE: "#c2410c",
   XLU: "#f59e0b",
