@@ -111,6 +111,32 @@ class TestNearHigh:
         got = custom_screener.run_custom_scan()
         assert [r["symbol"] for r in got] == ["ATHIGH", "BASE", "NOBARS"] and scan == []
 
+    def test_when_the_year_of_bars_cannot_be_fetched_the_route_says_so(self, scan, monkeypatch):
+        """It answered HTTP 500. No rows and the reason, not unfiltered rows."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api import routes
+        from src.data import client
+
+        def broken(symbols, days=200, **kw):
+            raise ConnectionError("alpaca down")
+
+        monkeypatch.setattr(client, "get_multi_bars", broken)
+        app = FastAPI()
+        app.include_router(routes.router)
+        r = TestClient(app).get("/screener/nl", params={"q": "tech stocks near 52 week high"})
+        assert r.status_code == 200
+        assert r.json()["results"] == [] and "could not be applied" in r.json()["note"]
+
+    def test_a_query_without_the_filter_has_no_note(self, scan):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api import routes
+        app = FastAPI()
+        app.include_router(routes.router)
+        body = TestClient(app).get("/screener/nl", params={"q": "strong momentum"}).json()
+        assert "note" not in body and [r["symbol"] for r in body["results"]] == ["ATHIGH", "BASE"]
+
     def test_the_route_passes_the_filter_on(self, scan, monkeypatch):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

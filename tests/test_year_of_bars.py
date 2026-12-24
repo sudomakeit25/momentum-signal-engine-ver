@@ -154,3 +154,22 @@ class TestPresets:
         monkeypatch.setattr(client, "get_multi_bars", broken)
         got = preset_screener.run_preset("momentum", symbols=["UP1"])
         assert "error" not in got and got["universe_size"] == 1
+
+
+class TestEmaCrosses:
+    def test_the_scan_asks_for_the_same_year_as_market_breadth(self, feed, monkeypatch):
+        """Its 200-day average ran on about 172 bars, and with breadth on the
+        new window the two pages swept the same list twice."""
+        from src.scanner import advanced_signals
+
+        class NoCache:
+            def get(self, k):
+                return None
+
+            def set(self, k, v):
+                pass
+
+        monkeypatch.setattr(advanced_signals, "_cache", NoCache())
+        monkeypatch.setattr(advanced_signals, "get_default_universe", lambda: ["UP1", "UP2"])
+        advanced_signals.scan_ema_crosses()
+        assert feed["single"] == [("UP1", YEAR_OF_BARS_DAYS), ("UP2", YEAR_OF_BARS_DAYS)]

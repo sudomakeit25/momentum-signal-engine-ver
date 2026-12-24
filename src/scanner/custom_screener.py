@@ -16,6 +16,10 @@ from src.signals.indicators import relative_strength_vs_spy
 logger = logging.getLogger("mse.custom_screener")
 
 
+class YearBarsUnavailable(Exception):
+    """The year of bars the near-high filter needs could not be fetched."""
+
+
 def run_custom_scan(
     min_price: float = 5,
     max_price: float = 500,
@@ -98,7 +102,10 @@ def run_custom_scan(
         from src.data import client
         from src.data.sessions import YEAR_OF_BARS_DAYS
         from src.scanner.momentum import is_near_52w_high
-        year = client.get_multi_bars([r["symbol"] for r in filtered], days=YEAR_OF_BARS_DAYS)
+        try:
+            year = client.get_multi_bars([r["symbol"] for r in filtered], days=YEAR_OF_BARS_DAYS)
+        except Exception as e:
+            raise YearBarsUnavailable(str(e)[:200]) from e
         filtered = [r for r in filtered
                     if year.get(r["symbol"]) is not None and is_near_52w_high(year[r["symbol"]], 0.05)]
 

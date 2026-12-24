@@ -3148,8 +3148,27 @@ def natural_language_screen(q: str = Query(..., description="Natural language qu
     filters = parsed["parsed_filters"]
 
     # Run the scan with parsed filters
-    from src.scanner.custom_screener import run_custom_scan
-    results = run_custom_scan(
+    from src.scanner.custom_screener import YearBarsUnavailable, run_custom_scan
+    note = None
+    try:
+        results = _nl_scan(run_custom_scan, filters)
+    except YearBarsUnavailable:
+        # the near-high filter needs a year of bars; without them the honest
+        # answer is no rows and why, not a 500 and not unfiltered rows
+        results = []
+        note = "The 52-week-high filter could not be applied just now (price history unavailable). Try again."
+
+    return {
+        "query": parsed["query"],
+        "parsed": parsed["parsed_filters"],
+        "description": parsed["description"],
+        "results": results,
+        **({"note": note} if note else {}),
+    }
+
+
+def _nl_scan(run_custom_scan, filters: dict):
+    return run_custom_scan(
         min_price=filters.get("min_price", 5),
         max_price=filters.get("max_price", 10_000),
         min_volume=filters.get("min_volume", 500000),
@@ -3160,13 +3179,6 @@ def natural_language_screen(q: str = Query(..., description="Natural language qu
         top_n=filters.get("top_n", 20),
         near_high=bool(filters.get("near_high", False)),
     )
-
-    return {
-        "query": parsed["query"],
-        "parsed": parsed["parsed_filters"],
-        "description": parsed["description"],
-        "results": results,
-    }
 
 
 # --- Feedback Widget (#89) ---

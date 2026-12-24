@@ -9,6 +9,7 @@ import pandas as pd
 
 from src.data import client as alpaca_client
 from src.data.cache import Cache
+from src.data.sessions import YEAR_OF_BARS_DAYS
 from src.scanner.screener import get_default_universe
 
 logger = logging.getLogger("mse.advanced")
@@ -493,7 +494,11 @@ def scan_ema_crosses() -> list[dict]:
 
     for sym in symbols:
         try:
-            df = alpaca_client.get_bars(sym, days=250)
+            # A year of bars: 250 calendar days were about 172 sessions, so
+            # the "200" average was mostly its own starting value. The same
+            # window as Market Breadth, which sweeps the same list, so the
+            # two pages share one fetch per stock.
+            df = alpaca_client.get_bars(sym, days=YEAR_OF_BARS_DAYS)
             if df is None or len(df) < 210:
                 continue
 
