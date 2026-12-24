@@ -347,7 +347,14 @@ def mobile_test_push():
     if not tokens:
         return {"status": "no_tokens"}
     ok = send_expo_push(tokens, [_Stub()])
-    return {"status": "sent" if ok else "error", "token_count": len(tokens)}
+    if ok:
+        return {"status": "sent", "token_count": len(tokens)}
+    # The test text never changes, so a second tap within half an hour is
+    # held back as a repeat: the commonest way to get here after a first
+    # test that worked. The phone shows this answer as it is.
+    return {"status": "error", "token_count": len(tokens),
+            "message": "Not sent. The same test push is held back for 30 minutes after it was last sent; "
+                       "if none was sent in that time, the push service refused it."}
 
 
 @router.get("/scan", response_model=list[ScanResult])
@@ -1646,10 +1653,19 @@ def journal_close_trade(
     """Close an open trade with an exit price. Zero is a real price (a
     position that became worthless), so it is accepted; the web Journal used
     to send 0 for EVERY close, whatever was typed, which is fixed in the page."""
-    trades = get_trades()
-    trade = next((t for t in trades if t.get("id") == trade_id), None)
+    # A trade that is not there is a 404, and a journal that cannot be read
+    # is a 503. Both used to answer 200 {"status": "error"}: the web and the
+    # phone look only at the status, closed the dialog and showed nothing,
+    # so a trade that was still open read as closed.
+    from fastapi import HTTPException
+    from src.data import redis_store
+    try:
+        trades = redis_store.read_trades_strict()
+    except redis_store.ReadFailed:
+        raise HTTPException(status_code=503, detail="The journal could not be read just now. Try again.")
+    trade = next((t for t in trades if isinstance(t, dict) and t.get("id") == trade_id), None)
     if not trade:
-        return {"status": "error", "message": "Trade not found"}
+        raise HTTPException(status_code=404, detail="Trade not found.")
 
     entry = trade.get("entry_price", 0)
     shares = trade.get("shares", 0)

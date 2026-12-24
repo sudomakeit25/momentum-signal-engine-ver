@@ -274,11 +274,20 @@ def calculate_volume_profile(symbol: str, bins: int = 20) -> dict:
 
 # --- 13. Ichimoku Cloud ---
 
+ICHIMOKU_DAYS = 160         # calendar days asked for: about 110 sessions
+ICHIMOKU_MIN_BARS = 78      # Senkou B is a 52-bar range drawn 26 bars ahead
+
+
 def calculate_ichimoku(symbol: str) -> dict:
-    """Calculate Ichimoku cloud components."""
+    """Calculate Ichimoku cloud components.
+
+    It used to ask for 100 calendar days, about 70 bars. Senkou B needs 78,
+    so it was always missing at the last bar; max() and min() of a number
+    and a missing value give the number, so the cloud's top and bottom were
+    both Senkou A: a cloud of no width on every stock, never "in cloud"."""
     try:
-        df = alpaca_client.get_bars(symbol, days=100)
-        if df is None or len(df) < 52:
+        df = alpaca_client.get_bars(symbol, days=ICHIMOKU_DAYS)
+        if df is None or len(df) < ICHIMOKU_MIN_BARS:
             return {"symbol": symbol, "error": "Insufficient data"}
 
         high = df["high"]
@@ -292,6 +301,8 @@ def calculate_ichimoku(symbol: str) -> dict:
         chikou = close.shift(-26)
 
         current = float(close.iloc[-1])
+        if pd.isna(senkou_a.iloc[-1]) or pd.isna(senkou_b.iloc[-1]):
+            return {"symbol": symbol, "error": "Insufficient data"}      # no cloud is better than half of one
         cloud_top = max(float(senkou_a.iloc[-1]), float(senkou_b.iloc[-1]))
         cloud_bottom = min(float(senkou_a.iloc[-1]), float(senkou_b.iloc[-1]))
 

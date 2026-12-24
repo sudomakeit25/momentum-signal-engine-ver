@@ -124,6 +124,16 @@ def save_trade(trade: dict) -> bool:
         return False
 
 
+def read_trades_strict() -> list[dict]:
+    """The journal, for code that has to tell "no such trade" from "the
+    journal could not be read": raises ReadFailed instead of answering an
+    empty list."""
+    redis = _get_redis()
+    if not redis:
+        raise ReadFailed("no store")
+    return _read_for_update(redis, _TRADES_KEY, [])
+
+
 def get_trades() -> list[dict]:
     """Get all trades from the journal."""
     redis = _get_redis()
