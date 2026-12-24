@@ -24,5 +24,8 @@ export function usePositionSize(params: PositionSizeParams, enabled = false) {
         target: params.target,
       }),
     enabled,
+    // a refused number (risk outside 0.1 to 10) is refused again on a retry:
+    // the page showed nothing for seconds, then still nothing
+    retry: false,
   });
 }

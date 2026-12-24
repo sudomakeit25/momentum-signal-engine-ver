@@ -31,7 +31,7 @@ export default function PositionSizerPage() {
   const [target, setTarget] = useState<number | undefined>(undefined);
   const [enabled, setEnabled] = useState(false);
 
-  const { data, isLoading } = usePositionSize(
+  const { data, isLoading, error } = usePositionSize(
     { account, risk, entry, stop, target: target || undefined },
     enabled
   );
@@ -40,10 +40,19 @@ export default function PositionSizerPage() {
     setEnabled(true);
   };
 
-  // Price ladder calculations
-  const riskPerShare = Math.abs(entry - stop);
-  const effectiveTarget = target || entry + 2 * riskPerShare;
-  const rewardPerShare = effectiveTarget - entry;
+  // The bar and the ladder are drawn from the server's answer, not from the
+  // boxes. A stop above the entry is a short: its target is below the entry
+  // and its reward is the fall. (Worked out as target minus entry, a short
+  // drew a bar "-100%" wide labelled "+$-6.00".)
+  const short = data ? data.stop_loss > data.entry_price : false;
+  const riskPerShare = data ? Math.abs(data.entry_price - data.stop_loss) : 0;
+  const rewardPerShare = data
+    ? Math.max(0, short ? data.entry_price - data.target : data.target - data.entry_price)
+    : 0;
+  const span = riskPerShare + rewardPerShare;
+  const riskWidth = span > 0 ? (riskPerShare / span) * 100 : 50;
+  const pctOfEntry = (v: number) =>
+    data && data.entry_price > 0 ? ((v / data.entry_price) * 100).toFixed(1) : "0.0";
 
   return (
     <div className="space-y-6">
@@ -146,7 +155,7 @@ export default function PositionSizerPage() {
               <div className="grid grid-cols-2 gap-3">
                 <Card className="border-zinc-800 bg-zinc-900/50">
                   <CardContent className="p-4">
-                    <div className="text-xs text-zinc-500">Shares to Buy</div>
+                    <div className="text-xs text-zinc-500">{short ? "Shares to Short" : "Shares to Buy"}</div>
                     <div className="text-3xl font-bold text-cyan-400">
                       {data.shares}
                     </div>
@@ -192,17 +201,13 @@ export default function PositionSizerPage() {
                   <div className="flex h-8 overflow-hidden rounded">
                     <div
                       className="flex items-center justify-center bg-red-500/30 text-xs font-medium text-red-400"
-                      style={{
-                        width: `${(riskPerShare / (riskPerShare + rewardPerShare)) * 100}%`,
-                      }}
+                      style={{ width: `${riskWidth}%` }}
                     >
                       -${riskPerShare.toFixed(2)}
                     </div>
                     <div
                       className="flex items-center justify-center bg-emerald-500/30 text-xs font-medium text-emerald-400"
-                      style={{
-                        width: `${(rewardPerShare / (riskPerShare + rewardPerShare)) * 100}%`,
-                      }}
+                      style={{ width: `${100 - riskWidth}%` }}
                     >
                       +${rewardPerShare.toFixed(2)}
                     </div>
@@ -214,7 +219,8 @@ export default function PositionSizerPage() {
               <Card className="border-zinc-800 bg-zinc-900/50">
                 <CardContent className="p-4">
                   <div className="mb-3 text-xs text-zinc-500">Price Ladder</div>
-                  <div className="relative flex flex-col gap-1 pl-4">
+                  {/* highest price on top: for a short that is the stop */}
+                  <div className={`relative flex gap-1 pl-4 ${short ? "flex-col-reverse" : "flex-col"}`}>
                     {/* Target */}
                     <div className="flex items-center gap-3">
                       <div className="h-0.5 w-12 bg-emerald-500" />
@@ -224,8 +230,7 @@ export default function PositionSizerPage() {
                       <span className="text-xs text-zinc-500">Target</span>
                     </div>
                     <div className="ml-6 text-[10px] text-emerald-500/60">
-                      +${(data.target - data.entry_price).toFixed(2)} (
-                      {(((data.target - data.entry_price) / data.entry_price) * 100).toFixed(1)}%)
+                      +${rewardPerShare.toFixed(2)} ({pctOfEntry(rewardPerShare)}%)
                     </div>
                     {/* Entry */}
                     <div className="flex items-center gap-3">
@@ -236,8 +241,7 @@ export default function PositionSizerPage() {
                       <span className="text-xs text-zinc-500">Entry</span>
                     </div>
                     <div className="ml-6 text-[10px] text-red-500/60">
-                      -${(data.entry_price - data.stop_loss).toFixed(2)} (
-                      {(((data.entry_price - data.stop_loss) / data.entry_price) * 100).toFixed(1)}%)
+                      -${riskPerShare.toFixed(2)} ({pctOfEntry(riskPerShare)}%)
                     </div>
                     {/* Stop */}
                     <div className="flex items-center gap-3">
@@ -253,7 +257,12 @@ export default function PositionSizerPage() {
             </>
           )}
 
-          {!data && !isLoading && (
+          {!data && !isLoading && error && (
+            <div role="alert" className="flex h-64 items-center justify-center rounded-lg border border-red-900 bg-red-950/40 p-6 text-center text-sm text-red-300">
+              Could not calculate: {error.message}
+            </div>
+          )}
+          {!data && !isLoading && !error && (
             <div className="flex h-64 items-center justify-center rounded-lg border border-zinc-800 text-zinc-500">
               Enter parameters and click Calculate
             </div>

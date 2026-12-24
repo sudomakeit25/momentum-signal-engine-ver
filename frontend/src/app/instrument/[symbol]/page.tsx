@@ -131,10 +131,13 @@ type Fundamentals = {
 
 function fmtMoney(n: number) {
   if (!n) return "--";
-  if (n >= 1e12) return `$${(n / 1e12).toFixed(2)}T`;
-  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
-  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
-  return `$${n.toFixed(2)}`;
+  // by size, whatever the sign: a negative (CapEx, a loss, net insider selling) printed as "$-10959000000.00"
+  const a = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (a >= 1e12) return `${sign}$${(a / 1e12).toFixed(2)}T`;
+  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(2)}B`;
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1)}M`;
+  return `${sign}$${a.toFixed(2)}`;
 }
 
 function fmtShares(n: number) {
@@ -269,6 +272,7 @@ export default function InstrumentPage({
       {/* Tab content */}
       {tab === "Overview" && (
         <OverviewTab
+          symbol={symbol}
           header={header}
           analyzer={analyzer as Record<string, unknown> | undefined}
           trends={trends as Record<string, unknown> | undefined}
@@ -422,10 +426,12 @@ function InsiderTab({ symbol }: { symbol: string }) {
 /* --------------- Overview --------------- */
 
 function OverviewTab({
+  symbol,
   header,
   analyzer,
   trends,
 }: {
+  symbol: string;
   header: Header | undefined;
   analyzer: Record<string, unknown> | undefined;
   trends: Record<string, unknown> | undefined;
@@ -481,9 +487,11 @@ function OverviewTab({
         />
       </div>
 
-      <EventsPanel symbol={header?.symbol ?? "-"} />
+      {/* the page's own symbol: until the fundamentals arrived these were given "-",
+          which asked the server for the events of a stock called "-" on every view */}
+      <EventsPanel symbol={header?.symbol ?? symbol} />
 
-      <AgentPanel symbol={header?.symbol ?? "-"} />
+      <AgentPanel symbol={header?.symbol ?? symbol} />
     </div>
   );
 }

@@ -5,12 +5,35 @@ import { Activity } from "lucide-react";
 import { useIntradayPatterns, IntradayPattern } from "@/hooks/use-intraday-patterns";
 import { actionHint, actionLabel, entryPrice, planLabel, recoveryLabel } from "@/lib/intraday-labels";
 
+// The loop writes a batch every 5 minutes in market hours and nothing at any
+// other time, and the stored batch has no expiry. Three missed batches means
+// the loop is not running: what is stored is the last session's.
+const NOT_LIVE_AFTER_MS = 15 * 60_000;
+
+export function newestDetection(patterns: IntradayPattern[]): number | null {
+  const times = patterns.map((p) => Date.parse(p.detected_at)).filter((t) => Number.isFinite(t));
+  return times.length ? Math.max(...times) : null;
+}
+
+export function isLive(newest: number | null, now: number): boolean {
+  return newest !== null && now - newest <= NOT_LIVE_AFTER_MS;
+}
+
+function whenLabel(t: number): string {
+  return `${new Date(t).toLocaleString("en-US", {
+    timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "2-digit",
+  })} ET`;
+}
+
 export function IntradayReversalsWidget() {
-  const { data, isLoading } = useIntradayPatterns();
+  // dataUpdatedAt is when this list was fetched (every minute): "now" without reading the clock while rendering
+  const { data, isLoading, dataUpdatedAt } = useIntradayPatterns();
   const patterns = data?.patterns ?? [];
 
   if (isLoading) return null;
   if (!patterns.length) return null;
+  const newest = newestDetection(patterns);
+  const live = isLive(newest, dataUpdatedAt);
 
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-900/50">
@@ -24,9 +47,16 @@ export function IntradayReversalsWidget() {
             {patterns.length}
           </span>
         </div>
-        <span className="text-[10px] text-zinc-500">
-          5-min bars · refreshed live
-        </span>
+        {live ? (
+          <span className="text-[10px] text-zinc-500">
+            5-min bars · prices 15 min behind{newest !== null ? ` · as of ${whenLabel(newest)}` : ""}
+          </span>
+        ) : (
+          // Saturday morning this listed Friday's last batch, with BUY and SELL tags, under "refreshed live"
+          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-400">
+            Not live: from the last session{newest !== null ? ` (${whenLabel(newest)})` : ""}
+          </span>
+        )}
       </div>
       <div className="divide-y divide-zinc-800">
         {patterns.slice(0, 8).map((p, i) => (

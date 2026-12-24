@@ -72,8 +72,11 @@ export function useAutoTraderPause() {
           {},
           { "X-Resume-Key": action.key }
         );
-      } catch {
-        throw new Error("Resume refused: wrong key, or resume is not set up on the server");
+      } catch (e) {
+        // The server says why (a wrong key, resume not set up, or the change
+        // could not be saved). Every failure, a network error included, used
+        // to read "wrong key, or resume is not set up".
+        throw new Error(`Resume failed: ${(e as Error).message}`);
       }
     },
     onSuccess: (data) => queryClient.setQueryData(["auto-trader"], data),

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Eye, Upload } from "lucide-react";
 import { useScan } from "@/hooks/use-scan";
 import { useWatchlist } from "@/hooks/use-watchlist";
@@ -21,6 +22,11 @@ export default function WatchlistPage() {
   const [importing, setImporting] = useState(false);
 
   const filtered = data?.filter((r) => symbols.includes(r.symbol)) ?? [];
+  // The scan covers a fixed list and keeps its best 76. A name outside it (any
+  // imported ticker, or a starred stock that dropped out) was counted in the
+  // header and shown nowhere, so it could not be removed from the web at all.
+  const scanned = new Set(filtered.map((r) => r.symbol));
+  const others = symbols.filter((s) => !scanned.has(s));
 
   async function handleImport() {
     if (!importText.trim()) return;
@@ -87,14 +93,44 @@ export default function WatchlistPage() {
             <Skeleton key={i} className="h-12 w-full bg-zinc-800" />
           ))}
         </div>
-      ) : filtered.length > 0 ? (
-        <ScannerTable results={filtered} isWatched={isWatched} onToggleWatch={toggle} />
-      ) : (
+      ) : symbols.length === 0 ? (
         <div className="rounded-lg border border-zinc-800 p-12 text-center text-zinc-500">
-          {symbols.length === 0
-            ? "No stocks in your watchlist. Star stocks from the Scanner or click Import."
-            : "Your watchlisted stocks are not in the current scan results."}
+          No stocks in your watchlist. Star stocks from the Scanner or click Import.
         </div>
+      ) : (
+        <>
+          {filtered.length > 0 && (
+            <ScannerTable results={filtered} isWatched={isWatched} onToggleWatch={toggle} />
+          )}
+          {others.length > 0 && (
+            <div className="rounded-lg border border-zinc-800">
+              <div className="border-b border-zinc-800 px-4 py-2 text-xs text-zinc-500">
+                Not in the current scan results ({others.length})
+              </div>
+              <ul className="divide-y divide-zinc-800">
+                {others.map((s) => (
+                  <li key={s} className="flex items-center justify-between px-4 py-2">
+                    <Link
+                      href={`/instrument/${encodeURIComponent(s)}`}
+                      className="font-mono text-sm font-bold text-zinc-100 hover:text-cyan-400"
+                    >
+                      {s}
+                    </Link>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs text-zinc-400 hover:text-red-400"
+                      aria-label={`Remove ${s} from the watchlist`}
+                      onClick={() => toggle(s)}
+                    >
+                      Remove
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

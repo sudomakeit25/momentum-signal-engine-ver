@@ -18,8 +18,12 @@ export function useKeyboardShortcuts() {
   useEffect(() => {
     function handler(e: KeyboardEvent) {
       // Don't fire when typing in inputs
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const target = e.target as HTMLElement;
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
+      // Nor with a modifier held: Cmd+2 and Ctrl+2 switch browser tabs, and
+      // the app used to jump to another page (dropping an unsaved form) too.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       // Number keys for navigation
       if (SHORTCUTS[e.key]) {

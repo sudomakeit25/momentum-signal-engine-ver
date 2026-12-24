@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ChopBadge } from "@/components/chop-badge";
 import { AlertTriangle, Zap } from "lucide-react";
@@ -42,10 +42,17 @@ export default function IntradayMoversPage() {
   const [minChange, setMinChange] = useState(2);
   const [minRvol, setMinRvol] = useState(1.5);
   const [minPrice, setMinPrice] = useState(20);
-  const { data, isLoading } = useIntradayMovers({
-    min_change_pct: minChange,
-    min_rvol: minRvol,
-    min_price: minPrice,
+  // The request follows the boxes half a second after typing stops: each
+  // keystroke used to start its own scan on the server.
+  const [applied, setApplied] = useState({ minChange, minRvol, minPrice });
+  useEffect(() => {
+    const t = setTimeout(() => setApplied({ minChange, minRvol, minPrice }), 500);
+    return () => clearTimeout(t);
+  }, [minChange, minRvol, minPrice]);
+  const { data, isLoading, error } = useIntradayMovers({
+    min_change_pct: applied.minChange,
+    min_rvol: applied.minRvol,
+    min_price: applied.minPrice,
   });
 
   return (
@@ -92,6 +99,12 @@ export default function IntradayMoversPage() {
           {Array.from({ length: 8 }).map((_, i) => (
             <Skeleton key={i} className="h-10 w-full" />
           ))}
+        </div>
+      ) : error && !data ? (
+        // a refused filter (a negative number), a server error or a timeout
+        // used to read "No qualifying movers ... this is expected"
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-6 text-center text-sm text-red-300">
+          The movers screen could not be loaded: {error.message}
         </div>
       ) : !data || data.length === 0 ? (
         <div className="rounded-lg border border-dashed p-10 text-center text-sm text-zinc-500">

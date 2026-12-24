@@ -37,7 +37,7 @@ export default function ChartPage() {
     projections: false,
   });
 
-  const { data: chartData, isLoading } = useChartData(symbol, days);
+  const { data: chartData, isLoading, error } = useChartData(symbol, days);
   const { data: scanResult } = useScanSymbol(symbol);
 
   const handleIndicatorToggle = (key: string, val: boolean) => {
@@ -59,7 +59,17 @@ export default function ChartPage() {
         onAnalysisToggle={handleAnalysisToggle}
       />
 
-      {isLoading || !chartData ? (
+      {error && !chartData ? (
+        // a failed request used to be a skeleton for ever
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-8 text-center text-sm text-red-300">
+          The chart for {symbol} could not be loaded: {error.message}
+        </div>
+      ) : chartData && chartData.bars.length === 0 ? (
+        // an unknown ticker answers with no bars: it drew four empty boxes
+        <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-400">
+          No price history for {symbol}. Check the ticker.
+        </div>
+      ) : isLoading || !chartData ? (
         <div className="space-y-2">
           <Skeleton className="h-8 w-96 bg-zinc-800" />
           <Skeleton className="h-[420px] w-full bg-zinc-800" />

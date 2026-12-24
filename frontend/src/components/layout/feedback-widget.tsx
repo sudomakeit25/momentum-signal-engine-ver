@@ -9,15 +9,23 @@ export function FeedbackWidget() {
   const [message, setMessage] = useState("");
   const [rating, setRating] = useState(0);
   const [sent, setSent] = useState(false);
+  const [failed, setFailed] = useState("");
 
   async function submit() {
     if (!message.trim()) return;
-    await apiPostJson("/feedback", {
-      type: "general",
-      message: message.trim(),
-      page: typeof window !== "undefined" ? window.location.pathname : "",
-      rating,
-    }).catch(() => {});
+    setFailed("");
+    try {
+      await apiPostJson("/feedback", {
+        type: "general",
+        message: message.trim(),
+        page: typeof window !== "undefined" ? window.location.pathname : "",
+        rating,
+      });
+    } catch (e) {
+      // it said "Thanks for your feedback!" and cleared the text whatever happened
+      setFailed(`Not sent: ${(e as Error).message}`);
+      return;
+    }
     setSent(true);
     setTimeout(() => { setSent(false); setOpen(false); setMessage(""); setRating(0); }, 2000);
   }
@@ -50,6 +58,7 @@ export function FeedbackWidget() {
             <button onClick={submit} disabled={!message.trim()} className="flex w-full items-center justify-center gap-1 rounded bg-cyan-600 px-3 py-1.5 text-sm text-white hover:bg-cyan-500 disabled:opacity-50">
               <Send className="h-3.5 w-3.5" /> Submit
             </button>
+            {failed && <p role="alert" className="text-xs text-red-400">{failed}</p>}
           </>
         )}
       </div>
