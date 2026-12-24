@@ -58,8 +58,10 @@ def _num(value) -> float:
     return n if math.isfinite(n) else 0.0
 
 
-def get_positions() -> list[dict]:
-    """Get all open positions."""
+def get_positions(strict: bool = False) -> list[dict]:
+    """Get all open positions. With `strict`, a failed read raises instead of
+    answering an empty list: the Trading page took that list for "No open
+    positions"."""
     try:
         return [
             {
@@ -77,11 +79,14 @@ def get_positions() -> list[dict]:
         ]
     except Exception as e:
         logger.warning("Failed to get positions: %s", e)
+        if strict:
+            raise
         return []
 
 
-def get_account_info() -> dict:
-    """Get paper trading account info."""
+def get_account_info(strict: bool = False) -> dict:
+    """Get paper trading account info. With `strict`, a failed read raises
+    instead of answering {}: the Trading page drew "$NaN" tiles from it."""
     try:
         client = _get_trading_client()
         account = client.get_account()
@@ -95,6 +100,8 @@ def get_account_info() -> dict:
         }
     except Exception as e:
         logger.warning("Failed to get account: %s", e)
+        if strict:
+            raise
         return {}
 
 
@@ -190,9 +197,10 @@ def close_position(symbol: str) -> dict:
         return {"error": str(e)}
 
 
-def get_orders(status: str = "open", limit: int = 20) -> list[dict]:
+def get_orders(status: str = "open", limit: int = 20, strict: bool = False) -> list[dict]:
     """Recent orders: "open", "closed" or "all". Raises ValueError for any
-    other status."""
+    other status. With `strict`, a failed read raises instead of answering
+    an empty list."""
     from alpaca.trading.enums import QueryOrderStatus
     from alpaca.trading.requests import GetOrdersRequest
 
@@ -223,6 +231,8 @@ def get_orders(status: str = "open", limit: int = 20) -> list[dict]:
         ]
     except Exception as e:
         logger.warning("Failed to get orders: %s", e)
+        if strict:
+            raise
         return []
 
 

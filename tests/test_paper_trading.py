@@ -457,6 +457,31 @@ class TestRoutes:
         assert c.get("/portfolio").json()["positions"] == [] and "error" in c.get("/portfolio").json()
         assert c.get("/risk-report").json()["position_count"] == 0
 
+    def test_an_unreadable_broker_is_a_502_on_the_trading_page_endpoints(self, monkeypatch):
+        """They answered 200 with [] and {}: the page said "No open positions."
+        and drew "$NaN" tiles."""
+        c = self._app(monkeypatch, {"/positions": RuntimeError("down"), "/account": RuntimeError("down"),
+                                    "/orders": RuntimeError("down")})
+        for path in ("/trading/positions", "/trading/account", "/trading/orders"):
+            r = c.get(path)
+            assert r.status_code == 502 and "could not be read" in r.json()["detail"], path
+            assert "down" not in r.text                               # the broker's own error text stays in the log
+
+    def test_a_readable_broker_with_nothing_open_is_still_an_empty_list(self, monkeypatch):
+        c = self._app(monkeypatch, {"/positions": [], "/account": ACCOUNT, "/orders": []})
+        assert c.get("/trading/positions").json() == [] and c.get("/trading/orders").json() == []
+        account = c.get("/trading/account")
+        assert account.status_code == 200 and account.json()["equity"] == 100000.0
+
+    def test_the_other_callers_still_get_the_forgiving_answer(self, monkeypatch):
+        """Portfolio analytics, tax lots and the reports read through these and handle "nothing"."""
+        self._app(monkeypatch, {"/positions": RuntimeError("down"), "/account": RuntimeError("down"),
+                                "/orders": RuntimeError("down")})
+        assert paper.get_positions() == [] and paper.get_account_info() == {} and paper.get_orders() == []
+        for read in (paper.get_positions, paper.get_account_info, paper.get_orders):
+            with pytest.raises(Exception):
+                read(strict=True)
+
     def test_open_orders(self, monkeypatch):
         c = self._app(monkeypatch, {"/orders": [_order()]})
         r = c.get("/trading/orders")

@@ -11,9 +11,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 export default function TradingPage() {
-  const { data: account } = useTradingAccount();
-  const { data: positions, isLoading } = useTradingPositions();
-  const { data: orders } = useTradingOrders("open");
+  const { data: account, error: accountError } = useTradingAccount();
+  const { data: positions, isLoading, error: positionsError } = useTradingPositions();
+  const { data: orders, error: ordersError } = useTradingOrders("open");
+  // The account could not be read: said, instead of "No open positions."
+  const readError = accountError || positionsError || ordersError;
   const placeOrder = usePlaceOrder();
   const closePos = useClosePosition();
   const [showOrder, setShowOrder] = useState(false);
@@ -50,8 +52,14 @@ export default function TradingPage() {
         </div>
       )}
 
+      {readError && (
+        <div role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 p-3 text-xs text-amber-300">
+          The paper account could not be read: {readError.message}. What is shown below may be out of date.
+        </div>
+      )}
+
       {/* Account Summary */}
-      {account && (
+      {account && account.equity != null && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3 text-center">
             <p className="text-lg font-bold text-zinc-200">${Number(account.equity).toLocaleString()}</p>
@@ -106,6 +114,8 @@ export default function TradingPage() {
             </tbody>
           </table>
         </div>
+      ) : positionsError ? (
+        <div className="rounded-lg border border-zinc-800 p-8 text-center text-zinc-500">Positions unavailable.</div>
       ) : <div className="rounded-lg border border-zinc-800 p-8 text-center text-zinc-500">No open positions.</div>}
 
       {/* Open Orders */}

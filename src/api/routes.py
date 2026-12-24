@@ -2145,22 +2145,34 @@ from src.trading.paper import (
 )
 
 
+def _broker_read(read, *args, **kwargs):
+    """What the broker answers, or HTTP 502 when it cannot be read. These
+    endpoints answered 200 with an empty list or {} then, and the Trading
+    page showed "No open positions." over tiles reading "$NaN"."""
+    try:
+        return read(*args, strict=True, **kwargs)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=502, detail="The paper account could not be read just now. Try again.")
+
+
 @router.get("/trading/account")
 def trading_account():
     """Get paper trading account info."""
-    return get_account_info()
+    return _broker_read(get_account_info)
 
 
 @router.get("/trading/positions")
 def trading_positions():
     """Get all open positions."""
-    return get_positions()
+    return _broker_read(get_positions)
 
 
 @router.get("/trading/orders")
 def trading_orders(status: str = Query(default="open", pattern="^(open|closed|all)$")):
     """Get recent orders: open, closed or all."""
-    return get_orders(status=status)
+    return _broker_read(get_orders, status=status)
 
 
 def _order_result(result: dict) -> dict:
