@@ -14,9 +14,10 @@ import pytest
 from src.api import routes
 
 
-def bars(today_pct: float, drift: float = 0.0, n: int = 200, last_price: float = 100.0) -> pd.DataFrame:
-    """Daily bars ending in a day of `today_pct`, after a steady `drift` a day."""
-    idx = pd.bdate_range(end="2026-12-23", periods=n, tz="UTC")
+def bars(today_pct: float, drift: float = 0.0, n: int = 200, last_price: float = 100.0,
+         end: str = "2026-12-23") -> pd.DataFrame:
+    """Daily bars ending on `end` in a day of `today_pct`, after a steady `drift` a day."""
+    idx = pd.bdate_range(end=end, periods=n, tz="UTC") + pd.Timedelta(hours=5)     # stamped as Alpaca stamps them
     closes = [last_price / (1 + today_pct / 100)]
     for _ in range(n - 2):
         closes.append(closes[-1] / (1 + drift))
@@ -131,12 +132,73 @@ class TestMissingData:
         client, _ = api
         assert client.get("/sectors").json() == []
 
-    def test_without_spy_the_change_is_still_shown(self, api):
+    def test_without_spy_the_change_is_still_shown_and_the_answer_is_not_kept(self, api):
+        """Every strength and score reads 0 then, which looks neutral, not
+        missing: the next request must ask again."""
         client, world = api
         world["spy"] = pd.DataFrame()
         world["bars"] = {"AAA": bars(1.0), "BBB": bars(3.0)}
         tech = by_sector(client.get("/sectors").json())["Tech"]
         assert tech["avg_change_pct"] == 2.0 and tech["avg_rs"] == 0.0 and tech["avg_score"] == 0.0
+        world["spy"] = bars(0.1, 0.0005)                                         # SPY is back
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert world["calls"] == 2 and tech["avg_rs"] != 0.0
+        client.get("/sectors")
+        assert world["calls"] == 2                                               # now it is kept
+
+
+class TestStaleMembers:
+    """A stock whose bars stopped some time ago (delisted, renamed, halted)."""
+
+    def test_the_reviewed_case_a_stale_gain_does_not_turn_a_red_sector_green(self, api):
+        """Every live member down 1% today; one member's bars ended 30
+        sessions ago on a +40% day. The sector showed +1.93% with that stock
+        as its leader."""
+        client, world = api
+        world["bars"] = {"AAA": bars(-1.0), "BBB": bars(-1.0), "CCC": bars(-1.0),
+                         "DDD": bars(40.0, end="2026-11-10")}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["avg_change_pct"] == -1.0 and tech["count"] == 3 and tech["of"] == 4
+        assert tech["top_stock"] != "DDD"
+
+    def test_a_member_one_session_behind_is_left_out_too(self, api):
+        """Halted today: it has no change today to average."""
+        client, world = api
+        world["bars"] = {"AAA": bars(2.0), "BBB": bars(-9.0, end="2026-12-22")}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 1 and tech["avg_change_pct"] == 2.0
+
+    def test_the_newest_session_is_taken_from_spy_as_well(self, api):
+        """Early in the day only SPY may have today's bar: yesterday's moves are not shown as today's."""
+        client, world = api
+        world["spy"] = bars(0.1, 0.0005, end="2026-12-23")
+        world["bars"] = {"AAA": bars(2.0, end="2026-12-22"), "EEE": bars(1.0, end="2026-12-22")}
+        assert client.get("/sectors").json() == []
+
+    def test_without_spy_the_newest_session_is_the_newest_among_the_members(self, api):
+        client, world = api
+        world["spy"] = pd.DataFrame()
+        world["bars"] = {"AAA": bars(2.0), "BBB": bars(40.0, end="2026-11-10")}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 1 and tech["avg_change_pct"] == 2.0
+
+    def test_on_a_weekend_the_last_session_counts_for_everyone(self, api):
+        client, world = api
+        world["spy"] = bars(0.1, 0.0005, end="2026-12-18")
+        world["bars"] = {"AAA": bars(2.0, end="2026-12-18"), "BBB": bars(4.0, end="2026-12-18")}
+        assert by_sector(client.get("/sectors").json())["Tech"]["avg_change_pct"] == 3.0
+
+
+class TestTheRealMap:
+    def test_renamed_and_delisted_names_are_brought_up_to_date(self):
+        """Not in Alpaca's asset list of 2026-11-30: SQ (now XYZ), MMC (now MRSH), HES (bought by Chevron)."""
+        every = [s for symbols in routes.SECTOR_MAP.values() for s in symbols]
+        assert not {"SQ", "MMC", "HES"} & set(every)
+        assert "XYZ" in routes.SECTOR_MAP["Fintech"] and "MRSH" in routes.SECTOR_MAP["Financials"]
+
+    def test_no_stock_is_in_two_sectors(self):
+        every = [s for symbols in routes.SECTOR_MAP.values() for s in symbols]
+        assert len(every) == len(set(every))
 
 
 class TestCost:

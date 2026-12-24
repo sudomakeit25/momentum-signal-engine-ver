@@ -588,14 +588,14 @@ SECTOR_MAP = {
     "Tech": ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "AMD", "AVGO", "QCOM", "INTC", "MU", "ORCL", "CRM", "ADBE", "NFLX"],
     "Semis": ["LRCX", "KLAC", "AMAT", "MRVL", "ON", "SWKS", "TXN"],
     "Software": ["NOW", "INTU", "WDAY", "TEAM", "ZM", "OKTA", "MDB", "HUBS"],
-    "Fintech": ["SQ", "PYPL", "COIN", "SOFI", "SHOP", "PLTR"],
+    "Fintech": ["XYZ", "PYPL", "COIN", "SOFI", "SHOP", "PLTR"],          # XYZ: Block, formerly SQ
     "Cloud/Cyber": ["SNOW", "DDOG", "NET", "CRWD", "ZS", "PANW"],
     "Consumer Disc.": ["TSLA", "ABNB", "UBER", "DASH", "RBLX", "U", "TTD", "NKE", "SBUX", "MCD", "HD", "LOW", "TGT"],
     "Consumer Staples": ["WMT", "COST", "PG", "KO", "PEP", "CL", "EL", "MNST"],
-    "Energy": ["XOM", "CVX", "COP", "SLB", "OXY", "DVN", "MPC", "PSX", "EOG", "HES", "VLO", "HAL"],
+    "Energy": ["XOM", "CVX", "COP", "SLB", "OXY", "DVN", "MPC", "PSX", "EOG", "VLO", "HAL"],     # HES: bought by Chevron
     "Clean Energy": ["ENPH", "SEDG", "FSLR", "CEG"],
     "Healthcare": ["LLY", "UNH", "JNJ", "PFE", "ABBV", "MRK", "BMY", "AMGN", "TMO", "ABT", "DHR", "ISRG", "MDT", "GILD", "VRTX", "REGN"],
-    "Financials": ["JPM", "BAC", "GS", "MS", "WFC", "C", "SCHW", "BLK", "AXP", "COF", "ICE", "CME", "SPGI", "MMC"],
+    "Financials": ["JPM", "BAC", "GS", "MS", "WFC", "C", "SCHW", "BLK", "AXP", "COF", "ICE", "CME", "SPGI", "MRSH"],     # MRSH: Marsh, formerly MMC
     "Industrials": ["CAT", "DE", "HON", "GE", "RTX", "LMT", "BA", "NOC", "UNP", "UPS", "FDX", "WM", "EMR", "ITW"],
     "Telecom/Media": ["DIS", "CMCSA", "T", "VZ", "CHTR", "TMUS"],
     "RE/Utilities": ["AMT", "PLD", "CCI", "EQIX", "NEE", "DUK", "SO", "AEP"],
@@ -628,6 +628,14 @@ def _sector_member(df, spy_df) -> dict | None:
     return {"change_pct": (last - prev) / prev * 100, "rs": rs, "score": score}
 
 
+def _bar_day(df):
+    """The day of a frame's last daily bar; None when it has none."""
+    try:
+        return pd.Timestamp(df.index[-1]).date()
+    except Exception:
+        return None
+
+
 def _mean(values: list) -> float:
     known = [v for v in values if v is not None and v == v]
     return sum(known) / len(known) if known else 0.0
@@ -655,12 +663,22 @@ def sector_performance():
         bars_future = pool.submit(client.get_multi_bars, every, days=200)
         spy_df, bars_map = spy_future.result(), bars_future.result()
 
+    # Only members whose last bar is the newest session's count. A stock
+    # whose bars stopped some time ago (delisted, renamed, halted) would
+    # otherwise be shown with its last move as if it happened today: one such
+    # member, up 40% on its last day, turned a sector that was down 1% green
+    # and was named its leader.
+    spy_ok = spy_df is not None and not spy_df.empty
+    days = [d for d in [_bar_day(spy_df) if spy_ok else None, *(_bar_day(bars_map.get(s)) for s in every)] if d]
+    latest = max(days) if days else None
+
     sectors = []
     for sector, symbols in SECTOR_MAP.items():
         members = {}
         for s in symbols:
             try:
-                part = _sector_member(bars_map.get(s), spy_df)
+                df = bars_map.get(s)
+                part = _sector_member(df, spy_df) if _bar_day(df) == latest else None
             except Exception:
                 part = None
             if part:
@@ -678,7 +696,9 @@ def sector_performance():
         })
 
     sectors.sort(key=lambda s: s["avg_change_pct"], reverse=True)
-    _scan_cache[cache_key] = (time.time(), sectors)
+    if spy_ok:
+        # without SPY every strength and score reads 0: not kept, so the next request asks again
+        _scan_cache[cache_key] = (time.time(), sectors)
     return sectors
 
 
