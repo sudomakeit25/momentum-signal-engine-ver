@@ -23,6 +23,8 @@ import {
   SqueezeCandidate,
 } from "../../src/lib/api";
 import { actionLabel, entryPrice, planLabel, recoveryLabel } from "../../src/lib/intradayLabels";
+import { nyStamp } from "../../src/lib/format";
+import { isLive, newestDetection } from "../../src/lib/patternStatus";
 import {
   btcHeadline,
   btcPollMs,
@@ -115,6 +117,7 @@ export default function MarketScreen() {
         <IntradayCard
           data={intraday.data?.patterns ?? []}
           loading={intraday.isLoading}
+          checkedAt={Math.max(intraday.dataUpdatedAt, intraday.errorUpdatedAt)}
         />
         <SqueezeCard
           data={squeeze.data ?? []}
@@ -152,9 +155,12 @@ export default function MarketScreen() {
 function IntradayCard({
   data,
   loading,
+  checkedAt,
 }: {
   data: IntradayPattern[];
   loading: boolean;
+  // when the list was last asked for (a failed ask counts): "now", without reading the clock while drawing
+  checkedAt: number;
 }) {
   if (loading) return <CardSkeleton title="INTRADAY REVERSALS" />;
   if (!data || data.length === 0) {
@@ -162,9 +168,19 @@ function IntradayCard({
     // detected. Avoids a stale empty card sitting at the top of the tab.
     return null;
   }
+  // The stored batch has no expiry: on a Saturday, or at 20:00, this card
+  // listed Friday's last patterns with BUY and SELL tags and nothing said
+  // when they were seen.
+  const newest = newestDetection(data);
+  const live = isLive(newest, checkedAt);
   return (
     <View style={styles.card}>
       <Text style={styles.cardTitle}>INTRADAY REVERSALS</Text>
+      <Text style={[styles.muted, { fontSize: 11, marginBottom: 4 }, !live && { color: colors.amber, fontWeight: "700" }]}>
+        {live
+          ? `as of ${nyStamp(newest ? new Date(newest).toISOString() : null)} · prices 15 min behind`
+          : `Not live: from the last session${newest ? ` (${nyStamp(new Date(newest).toISOString())})` : ""}`}
+      </Text>
       {data.slice(0, 10).map((p, i) => {
         const glyph = patternGlyph(p.pattern_type);
         const action = actionLabel(p);

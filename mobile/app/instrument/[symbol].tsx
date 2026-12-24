@@ -37,6 +37,7 @@ import {
   TranscriptQuarter,
   VolumeProfileResponse,
 } from "../../src/lib/api";
+import { insiderKind, insiderTotals, otherLabel } from "../../src/lib/insider";
 import { colors, radius, spacing } from "../../src/lib/theme";
 import { entryLabel, footerLine, money, verdictLabel } from "../../src/lib/buyCheck";
 import { sideLine, todayLine, windowLine } from "../../src/lib/gapStats";
@@ -1893,21 +1894,9 @@ function InsiderSection({ symbol }: { symbol: string }) {
     );
   }
 
-  // Aggregate: buys vs sells in last 90 days
-  const now = new Date();
-  const ninetyDaysAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-  let buyValue = 0;
-  let sellValue = 0;
-  for (const t of trades) {
-    const d = new Date(t.filing_date);
-    if (d < ninetyDaysAgo) continue;
-    const isBuy = /purchase|buy|acquisition/i.test(
-      `${t.transaction_type} ${t.acquired_disposed}`,
-    );
-    if (isBuy) buyValue += t.value;
-    else sellValue += t.value;
-  }
-  const net = buyValue - sellValue;
+  // Open-market buys against open-market sales in the last 90 days. Grants,
+  // option exercises and gifts are neither (src/lib/insider.ts).
+  const { buys: buyValue, sells: sellValue, net } = insiderTotals(trades, new Date());
   const netColor =
     net > 0 ? colors.bullish : net < 0 ? colors.bearish : colors.textMuted;
 
@@ -1947,10 +1936,9 @@ function InsiderSection({ symbol }: { symbol: string }) {
 }
 
 function InsiderRow({ trade }: { trade: InsiderTrade }) {
-  const isBuy = /purchase|buy|acquisition/i.test(
-    `${trade.transaction_type} ${trade.acquired_disposed}`,
-  );
-  const color = isBuy ? colors.bullish : colors.bearish;
+  const kind = insiderKind(trade);
+  const color = kind === "buy" ? colors.bullish : kind === "sell" ? colors.bearish : colors.textMuted;
+  const label = kind === "buy" ? "BUY" : kind === "sell" ? "SELL" : otherLabel(trade);
   const openLink = () => {
     if (trade.link) Linking.openURL(trade.link).catch(() => {});
   };
@@ -1965,7 +1953,7 @@ function InsiderRow({ trade }: { trade: InsiderTrade }) {
     >
       <View style={styles.row}>
         <Text style={[styles.mono, { color }]}>
-          {isBuy ? "BUY" : "SELL"}
+          {label}
         </Text>
         <Text style={styles.muted}>{trade.filing_date}</Text>
       </View>
@@ -1974,7 +1962,9 @@ function InsiderRow({ trade }: { trade: InsiderTrade }) {
       </Text>
       <View style={[styles.row, { marginTop: 2 }]}>
         <Text style={styles.muted}>
-          {trade.shares.toLocaleString()} sh @ ${trade.price?.toFixed(2)}
+          {/* shares and price can be missing in the feed: a missing count used to take the screen down */}
+          {typeof trade.shares === "number" ? trade.shares.toLocaleString() : "--"} sh @ $
+          {typeof trade.price === "number" ? trade.price.toFixed(2) : "--"}
         </Text>
         <Text style={[styles.mono, { color }]}>{fmtMoney(trade.value)}</Text>
       </View>

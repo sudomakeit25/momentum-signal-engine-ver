@@ -22,3 +22,26 @@ describe("patternStatus", () => {
     expect(liveTarget({ bias: "bullish", target_price: 110.49 })).toBeNull();
   });
 });
+
+
+describe("is the stored batch of intraday patterns live", () => {
+  const { isLive, newestDetection, NOT_LIVE_AFTER_MS } = require("../src/lib/patternStatus");
+  const t0 = Date.parse("2026-12-23T20:55:00+00:00");
+  const rows = [{ detected_at: "2026-12-23T20:50:00+00:00" }, { detected_at: "2026-12-23T20:55:00+00:00" }, { detected_at: "junk" }];
+
+  it("finds the newest detection, whatever the order, ignoring junk", () => {
+    expect(newestDetection(rows)).toBe(t0);
+    expect(newestDetection([...rows].reverse())).toBe(t0);
+    expect(newestDetection([])).toBeNull();
+    expect(newestDetection([{ detected_at: "junk" }, {}])).toBeNull();
+  });
+
+  it("is live for 15 minutes and not after", () => {
+    expect(NOT_LIVE_AFTER_MS).toBe(15 * 60_000);
+    expect(isLive(t0, t0 + 14 * 60_000)).toBe(true);
+    expect(isLive(t0, t0 + 15 * 60_000)).toBe(true);
+    expect(isLive(t0, t0 + 16 * 60_000)).toBe(false);
+    expect(isLive(t0, t0 + 17 * 3600_000)).toBe(false);     // the next morning
+    expect(isLive(null, t0)).toBe(false);
+  });
+});

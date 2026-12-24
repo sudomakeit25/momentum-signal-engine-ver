@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Line as SvgLine, Path, Text as SvgText } from "react-native-svg";
 import { api, ChartBar } from "../src/lib/api";
+import { alignByDate } from "../src/lib/compare";
 import { colors, radius, spacing } from "../src/lib/theme";
 
 const RANGE_OPTIONS: { label: string; days: number }[] = [
@@ -138,7 +139,10 @@ function CompareChart({
   const padY = 20;
 
   const { pathA, pathB, series, minPct, maxPct, lastA, lastB } = useMemo(() => {
-    if (a.bars.length < 2 || b.bars.length < 2) {
+    // The two series joined on the bar's date (src/lib/compare.ts).
+    const { aPct: aPcts, bPct: bPcts } = alignByDate(a.bars, b.bars);
+    const n = aPcts.length;
+    if (n < 2) {
       return {
         pathA: "",
         pathB: "",
@@ -148,15 +152,6 @@ function CompareChart({
         lastA: 0,
         lastB: 0,
       };
-    }
-    const firstA = a.bars[0].close;
-    const firstB = b.bars[0].close;
-    const n = Math.min(a.bars.length, b.bars.length);
-    const aPcts: number[] = [];
-    const bPcts: number[] = [];
-    for (let i = 0; i < n; i++) {
-      aPcts.push(((a.bars[i].close - firstA) / firstA) * 100);
-      bPcts.push(((b.bars[i].close - firstB) / firstB) * 100);
     }
     const allPcts = [...aPcts, ...bPcts];
     const min = Math.min(...allPcts);

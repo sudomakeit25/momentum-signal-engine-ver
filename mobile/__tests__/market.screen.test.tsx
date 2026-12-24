@@ -148,6 +148,7 @@ const BTC_OPEN = {
 
 // space stocks added to the answer by the test that wants them
 let spaceRows: object[] = [];
+let reversals: { patterns: object[] } = REVERSALS;
 
 function routeFetch(url: string) {
   if (url.includes("/btc-open")) {
@@ -156,7 +157,7 @@ function routeFetch(url: string) {
           markets: { QQQ: { symbol: "QQQ", name: "the Nasdaq 100", at_close: 600, now: 597, move_pct: -0.5, as_of: null } } }
       : BTC_OPEN;
   }
-  if (url.includes("/scanner/intraday-patterns")) return REVERSALS;
+  if (url.includes("/scanner/intraday-patterns")) return reversals;
   if (url.includes("/whole-market")) return MARKET;
   if (url.includes("/overnight-picks")) return PICKS;
   if (url.includes("/overnight-screen") && url.includes("sort=big_")) return BIG;
@@ -173,6 +174,7 @@ function routeFetch(url: string) {
 describe("MarketScreen", () => {
   beforeEach(() => {
     spaceRows = [];
+    reversals = REVERSALS;
     (global as unknown as { fetch: jest.Mock }).fetch = jest.fn((url: string) =>
       Promise.resolve({
         ok: true,
@@ -226,6 +228,20 @@ describe("MarketScreen", () => {
     const { findByText, getByText } = renderWithProviders(<MarketScreen />);
     expect(await findByText(/^Breakdown · SELL · move -3\.4% · bounced 5\.1% of drop · stop \$5\.91 · target \$5\.40$/)).toBeTruthy();
     expect(getByText(/^V-reversal · BUY · move -6\.0% · \+3\.9% off low · stop \$45\.05 · target \$50\.30$/)).toBeTruthy();
+  });
+
+  it("says a batch from the last session is not live, and when it was seen", async () => {
+    // The stored batch has no expiry: on a Saturday the card listed Friday's patterns with nothing to say so.
+    const { findByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/^Not live: from the last session \(Dec 15, 11:50 AM ET\)$/)).toBeTruthy();
+  });
+
+  it("shows the time of a batch that is live", async () => {
+    const now = new Date().toISOString();
+    reversals = { patterns: REVERSALS.patterns.map((p) => ({ ...p, detected_at: now })) };
+    const { findByText, queryByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/^as of .* ET · prices 15 min behind$/)).toBeTruthy();
+    expect(queryByText(/Not live/)).toBeNull();
   });
 
   it("renders the crypto open card, eight rows and then all", async () => {

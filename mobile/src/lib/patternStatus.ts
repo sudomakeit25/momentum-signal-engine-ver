@@ -31,3 +31,20 @@ export function patternStatus(p: PatternLike): string {
 export function liveTarget(p: PatternLike): number | null {
   return p.confirmed === true && !p.target_reached && typeof p.target_price === "number" ? p.target_price : null;
 }
+
+
+// --- Is the stored batch of intraday patterns live? ---
+// Keep in step with frontend/src/components/scanner/intraday-reversals.tsx.
+// The server writes a batch every 5 minutes in market hours and nothing at
+// any other time, and the stored batch has no expiry: three missed batches
+// means the loop is not running and what is stored is the last session's.
+export const NOT_LIVE_AFTER_MS = 15 * 60_000;
+
+export function newestDetection(patterns: { detected_at?: string | null }[]): number | null {
+  const times = (patterns ?? []).map((p) => Date.parse(p.detected_at ?? "")).filter((t) => Number.isFinite(t));
+  return times.length ? Math.max(...times) : null;
+}
+
+export function isLive(newest: number | null, now: number): boolean {
+  return newest !== null && now - newest <= NOT_LIVE_AFTER_MS;
+}
