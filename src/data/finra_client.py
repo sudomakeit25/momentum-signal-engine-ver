@@ -77,7 +77,8 @@ def _pages(url: str, payload: dict, what: str, limit: int = 5000):
             return                                  # no (more) rows
         if resp.status_code != 200:
             logger.debug("FINRA %s returned %d at offset %d", what, resp.status_code, offset)
-            if offset or resp.status_code >= 500:
+            # (a first page throttled twice is a failure to remember, not "nothing published")
+            if offset or resp.status_code >= 500 or resp.status_code == 429:
                 raise _CutShort()
             return                                  # refused outright: nothing published for it
         try:

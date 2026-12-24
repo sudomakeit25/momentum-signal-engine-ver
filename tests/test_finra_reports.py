@@ -104,10 +104,13 @@ class TestADailyReport:
         finra["pages"] = [Resp(status=503), Resp(FULL), Resp(status=429), Resp([row("AMC")])]
         assert "AMC" in fc._fetch_daily_report(DAY) and len(finra["slept"]) == 2
 
-    def test_a_first_page_that_fails_twice_is_a_failure(self, finra):
-        finra["pages"] = [Resp(status=503), Resp(status=503)]
+    @pytest.mark.parametrize("status", [503, 429])
+    def test_a_first_page_that_fails_twice_is_a_failure(self, finra, status):
+        """Throttled twice is not "nothing published": it is remembered, so FINRA is not asked again at once."""
+        finra["pages"] = [Resp(status=status), Resp(status=status), Resp([row("GME")])]
         assert fc._fetch_daily_report(DAY) == {} and "finra_daily_2026-11-10" in fc._failed_at
         assert len(finra["sent"]) == 2 and len(finra["slept"]) == 1
+        assert fc._fetch_daily_report(DAY) == {} and len(finra["sent"]) == 2
 
     def test_a_report_that_ends_on_a_full_page(self, finra):
         finra["pages"] = [Resp(FULL), Resp([])]
