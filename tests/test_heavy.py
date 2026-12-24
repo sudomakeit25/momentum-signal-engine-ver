@@ -443,6 +443,14 @@ class TestVolumeProfile:
         assert self.sr.ensure_volume_profile(["SAA", "NEW", "NEWER", "SAB"], now=TODAY) is True
         assert self._asked() == ["SAB"]
 
+    @pytest.mark.parametrize("asked", [["NEW", 5, None, {"x": 1}], "NEW", {"NEW": 1}])
+    def test_only_names_are_restored_from_a_stored_asked_list(self, monkeypatch, asked):
+        import json
+        self.redis.store[self.sr._PROFILE_KEY] = json.dumps(
+            {"date": TODAY.date().isoformat(), "profile": {"SAA": {"09:30": 1000.0}}, "asked": asked})
+        assert self.sr.ensure_volume_profile(["SAA"], now=TODAY) is True
+        assert self.sr._profile_asked == ({"NEW"} if isinstance(asked, list) else set())
+
     def test_a_profile_saved_before_the_asked_list_was_kept_still_loads(self, monkeypatch):
         import json
         self.redis.store[self.sr._PROFILE_KEY] = json.dumps(

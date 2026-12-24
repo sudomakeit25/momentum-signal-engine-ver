@@ -129,7 +129,7 @@ def _load_saved_profile(today_iso: str, asked: set[str] | None = None) -> dict[s
         profile = {str(s): {str(k): float(v) for k, v in slots.items()}
                    for s, slots in (data.get("profile") or {}).items()}
         if asked is not None and isinstance(data.get("asked"), list):
-            asked.update(str(s) for s in data["asked"])
+            asked.update(s for s in data["asked"] if isinstance(s, str))
         return profile
     except Exception as e:
         logger.warning("Saved volume profile unreadable: %s", str(e)[:160])
