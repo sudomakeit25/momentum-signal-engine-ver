@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api, JournalStats, JournalTrade } from "../src/lib/api";
+import { parseDecimal } from "../src/lib/format";
 import { colors, radius, spacing } from "../src/lib/theme";
 
 export default function JournalScreen() {
@@ -108,12 +109,13 @@ function StatsCard({
       <View style={styles.row}>
         <Text style={styles.muted}>Win rate</Text>
         <Text style={[styles.mono, { color: winColor }]}>
-          {data.win_rate?.toFixed(1) ?? "--"}%
+          {/* with nothing closed there is no rate: it read "0.0%" */}
+          {(data.closed_trades ?? 0) > 0 && data.win_rate != null ? `${data.win_rate.toFixed(1)}%` : "--"}
         </Text>
       </View>
       <View style={styles.row}>
         <Text style={styles.muted}>Avg R</Text>
-        <Text style={styles.mono}>{data.avg_r?.toFixed(2) ?? "--"}</Text>
+        <Text style={styles.mono}>{data.avg_r_multiple?.toFixed(2) ?? "--"}</Text>
       </View>
       <View style={styles.row}>
         <Text style={styles.muted}>Total P&L</Text>
@@ -132,8 +134,14 @@ function TradeRow({ trade }: { trade: JournalTrade }) {
   const [exitPrice, setExitPrice] = useState("");
 
   const closeTrade = useMutation({
-    mutationFn: () =>
-      api.closeTrade(String(trade.id), parseFloat(exitPrice)),
+    mutationFn: () => {
+      // "152,30" (a comma locale's decimal pad) was read as 152
+      const price = parseDecimal(exitPrice);
+      if (!Number.isFinite(price) || price < 0) {
+        return Promise.reject(new Error("Enter the exit price as a number."));
+      }
+      return api.closeTrade(String(trade.id), price);
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["journal-trades"] });
       qc.invalidateQueries({ queryKey: ["journal-stats"] });
@@ -270,15 +278,19 @@ function AddTradeSheet({
   const [setup, setSetup] = useState("");
 
   const add = useMutation({
-    mutationFn: () =>
-      api.addTrade({
-        symbol: symbol.trim().toUpperCase(),
-        shares: parseFloat(shares),
-        entry_price: parseFloat(entry),
-        stop_loss: stop ? parseFloat(stop) : undefined,
-        target: target ? parseFloat(target) : undefined,
-        setup_type: setup,
-      }),
+    mutationFn: () => {
+      const numbers = {
+        shares: parseDecimal(shares),
+        entry_price: parseDecimal(entry),
+        stop_loss: stop ? parseDecimal(stop) : undefined,
+        target: target ? parseDecimal(target) : undefined,
+      };
+      const bad = Object.entries(numbers).find(([, v]) => v !== undefined && !Number.isFinite(v));
+      if (bad) {
+        return Promise.reject(new Error(`Enter ${bad[0].replace("_", " ")} as a number.`));
+      }
+      return api.addTrade({ symbol: symbol.trim().toUpperCase(), ...numbers, setup_type: setup });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["journal-trades"] });
       qc.invalidateQueries({ queryKey: ["journal-stats"] });

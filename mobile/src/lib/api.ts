@@ -12,6 +12,27 @@ const DEFAULT = "https://momentum-signal-engine.onrender.com";
 export const API_BASE: string =
   (Constants.expoConfig?.extra?.apiBase as string) || DEFAULT;
 
+// The free host takes about 45 seconds to wake. React Native sets no read
+// timeout on Android, so a request to a server that accepted the connection
+// and then stalled never settled: the spinner stayed and no retry started.
+export const REQUEST_TIMEOUT_MS = 60_000;
+
+/** A symbol as one path segment ("BTC/USD" must not become two). */
+const seg = (s: string) => encodeURIComponent(s);
+
+/** The reason the server gave for a refusal (FastAPI's `detail`), if any. */
+async function reasonOf(resp: { json: () => Promise<unknown> }): Promise<string> {
+  try {
+    const body = (await resp.json()) as { detail?: unknown } | null;
+    const d = body?.detail;
+    if (typeof d === "string") return d.trim();
+    if (Array.isArray(d) && typeof d[0]?.msg === "string") return d[0].msg;
+  } catch {
+    // no JSON body
+  }
+  return "";
+}
+
 async function request<T>(
   path: string,
   params?: Record<string, string | number | boolean | undefined>,
@@ -23,9 +44,26 @@ async function request<T>(
       if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     }
   }
-  const resp = await fetch(url.toString(), { method });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  // (under node, in tests, a pending timer keeps the process alive; on the phone this is a no-op)
+  (timer as unknown as { unref?: () => void }).unref?.();
+  let resp: Awaited<ReturnType<typeof fetch>>;
+  try {
+    resp = await fetch(url.toString(), { method, signal: controller.signal });
+  } catch (e) {
+    if (controller.signal.aborted) {
+      throw new Error(`The server did not answer in ${REQUEST_TIMEOUT_MS / 1000} seconds: ${path}`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   if (!resp.ok) {
-    throw new Error(`API error ${resp.status}: ${path}`);
+    // The server says why it refused ("The watchlist is full", "Trade not
+    // found."); only the status used to be shown.
+    const why = await reasonOf(resp);
+    throw new Error(why ? `${why} (API error ${resp.status})` : `API error ${resp.status}: ${path}`);
   }
   return (await resp.json()) as T;
 }
@@ -35,13 +73,13 @@ export const api = {
     request<ScanRow[]>("/scan", { top }),
 
   analyzer: (symbol: string) =>
-    request<AnalyzerResponse>(`/analyzer/${symbol}`),
+    request<AnalyzerResponse>(`/analyzer/${seg(symbol)}`),
 
   buyCheck: (symbol: string) =>
-    request<BuyCheck>(`/buy-check/${encodeURIComponent(symbol)}`),
+    request<BuyCheck>(`/buy-check/${seg(symbol)}`),
 
   gapStats: (symbol: string) =>
-    request<GapStats>(`/gap-stats/${encodeURIComponent(symbol)}`),
+    request<GapStats>(`/gap-stats/${seg(symbol)}`),
 
   overnightScreen: (sessions = 20, sort: OvernightSort = "opened_higher", limit = 10) =>
     request<OvernightScreen>("/overnight-screen", { sessions, sort, limit }),
@@ -54,16 +92,16 @@ export const api = {
     request<WholeMarket>("/whole-market", { sort, limit }),
 
   trends: (symbol: string) =>
-    request<TrendsResponse>(`/trends/${symbol}`),
+    request<TrendsResponse>(`/trends/${seg(symbol)}`),
 
   seasonality: (symbol: string) =>
-    request<SeasonalityResponse>(`/instrument/${symbol}/seasonality`),
+    request<SeasonalityResponse>(`/instrument/${seg(symbol)}/seasonality`),
 
   fundamentals: (symbol: string) =>
-    request<FundamentalsResponse>(`/instrument/${symbol}/fundamentals`),
+    request<FundamentalsResponse>(`/instrument/${seg(symbol)}/fundamentals`),
 
   news: (symbol: string) =>
-    request<NewsResponse>(`/instrument/${symbol}/news`),
+    request<NewsResponse>(`/instrument/${seg(symbol)}/news`),
 
   watchlist: () => request<string[]>("/watchlist/server"),
 
@@ -84,42 +122,42 @@ export const api = {
     ),
 
   chart: (symbol: string, days = 180) =>
-    request<ChartResponse>(`/chart/${symbol}`, { days }),
+    request<ChartResponse>(`/chart/${seg(symbol)}`, { days }),
 
   indicators: (symbol: string) =>
-    request<IndicatorsResponse>(`/instrument/${symbol}/indicators`),
+    request<IndicatorsResponse>(`/instrument/${seg(symbol)}/indicators`),
 
   agentTopics: () => request<AgentTopic[]>("/agent/topics"),
 
   agent: (symbol: string, topic: string) =>
-    request<AgentResponse>(`/instrument/${symbol}/agent/${topic}`),
+    request<AgentResponse>(`/instrument/${seg(symbol)}/agent/${topic}`),
 
   // --- Stage 1: Instrument tab endpoints ---
   events: (symbol: string) =>
-    request<EventsResponse>(`/instrument/${symbol}/events`),
+    request<EventsResponse>(`/instrument/${seg(symbol)}/events`),
 
   insiderTrades: (symbol: string) =>
-    request<InsiderTradesResponse>(`/instrument/${symbol}/insider-trades`),
+    request<InsiderTradesResponse>(`/instrument/${seg(symbol)}/insider-trades`),
 
   transcripts: (symbol: string) =>
-    request<TranscriptsResponse>(`/instrument/${symbol}/transcripts`),
+    request<TranscriptsResponse>(`/instrument/${seg(symbol)}/transcripts`),
 
   transcript: (symbol: string, year: number, quarter: number) =>
     request<TranscriptSummary>(
-      `/instrument/${symbol}/transcript/${year}/${quarter}`,
+      `/instrument/${seg(symbol)}/transcript/${year}/${quarter}`,
     ),
 
   multiTf: (symbol: string) =>
-    request<MultiTFResponse>(`/multi-tf/${symbol}`),
+    request<MultiTFResponse>(`/multi-tf/${seg(symbol)}`),
 
   fibonacci: (symbol: string) =>
-    request<FibonacciResponse>(`/analysis/fibonacci/${symbol}`),
+    request<FibonacciResponse>(`/analysis/fibonacci/${seg(symbol)}`),
 
   ichimoku: (symbol: string) =>
-    request<IchimokuResponse>(`/analysis/ichimoku/${symbol}`),
+    request<IchimokuResponse>(`/analysis/ichimoku/${seg(symbol)}`),
 
   volumeProfile: (symbol: string) =>
-    request<VolumeProfileResponse>(`/analysis/volume-profile/${symbol}`),
+    request<VolumeProfileResponse>(`/analysis/volume-profile/${seg(symbol)}`),
 
   shareSignal: (params: {
     symbol: string;
@@ -171,7 +209,7 @@ export const api = {
     request<{ status: string }>("/journal/trades", params, "POST"),
   closeTrade: (tradeId: string, exit_price: number) =>
     request<{ status: string; pnl: number }>(
-      `/journal/trades/${tradeId}/close`,
+      `/journal/trades/${seg(tradeId)}/close`,
       { exit_price },
       "POST",
     ),
@@ -642,7 +680,8 @@ export type AlertHistoryItem = {
   target?: number;
   stop_loss?: number;
   confidence?: number;
-  dispatched_at?: string;
+  timestamp?: string;     // when it was sent (UTC, with its zone): what the server stores
+  dispatched_at?: string; // never sent by the server; kept for old cached answers
   channel?: string;
   current_price?: number | null;
   pnl_pct?: number | null;
@@ -674,7 +713,7 @@ export type JournalStats = {
   winners?: number;
   losers?: number;
   win_rate?: number;
-  avg_r?: number;
+  avg_r_multiple?: number;   // the server's name; the screen read `avg_r`, which is never sent
   total_pnl?: number;
 };
 

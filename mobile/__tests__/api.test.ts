@@ -60,3 +60,62 @@ describe("API client", () => {
     expect(r.months).toBeUndefined();
   });
 });
+
+
+describe("request errors and limits", () => {
+  const { api, REQUEST_TIMEOUT_MS } = require("../src/lib/api");
+
+  it("gives the server's reason for a refusal", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn().mockResolvedValue({
+      ok: false, status: 404, json: () => Promise.resolve({ detail: "Trade not found." }),
+    });
+    await expect(api.closeTrade("t9", 10)).rejects.toThrow("Trade not found. (API error 404)");
+  });
+
+  it("falls back to the status when there is no reason", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn().mockResolvedValue({
+      ok: false, status: 500, json: () => Promise.reject(new Error("not json")),
+    });
+    await expect(api.scan(5)).rejects.toThrow("API error 500: /scan");
+  });
+
+  it("reads the first message of a validation refusal", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn().mockResolvedValue({
+      ok: false, status: 422, json: () => Promise.resolve({ detail: [{ msg: "Input should be greater than 0" }] }),
+    });
+    await expect(api.scan(5)).rejects.toThrow("Input should be greater than 0 (API error 422)");
+  });
+
+  it("gives up on a server that never answers", async () => {
+    jest.useFakeTimers();
+    try {
+      const fetchMock = jest.fn((_url: string, init: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }));
+      (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+      const pending = api.scan(5);
+      const settled = expect(pending).rejects.toThrow(/did not answer in 60 seconds/);
+      // the request itself carries the signal, and it is not aborted before the limit
+      const signal = fetchMock.mock.calls[0][1].signal as AbortSignal;
+      expect(signal).toBeDefined();
+      jest.advanceTimersByTime(REQUEST_TIMEOUT_MS - 1);
+      expect(signal.aborted).toBe(false);
+      jest.advanceTimersByTime(2);
+      expect(signal.aborted).toBe(true);
+      await settled;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("sends a symbol with a slash as one path segment", async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    await api.analyzer("BTC/USD");
+    await api.chart("BTC/USD", 30);
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls[0]).toContain("/analyzer/BTC%2FUSD");
+    expect(urls[1]).toContain("/chart/BTC%2FUSD");
+  });
+});

@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api, AlertHistoryItem } from "../src/lib/api";
+import { nyStamp } from "../src/lib/format";
 import { colors, radius, spacing } from "../src/lib/theme";
 
 export default function AlertsScreen() {
@@ -24,6 +25,16 @@ export default function AlertsScreen() {
         <View style={styles.center}>
           <ActivityIndicator color={colors.primary} />
         </View>
+      ) : q.isError && !q.data ? (
+        // a failed load used to read "No alerts have been dispatched yet"
+        <View style={styles.center}>
+          <Text style={styles.muted}>
+            The alert history could not be loaded: {String((q.error as Error)?.message ?? q.error)}
+          </Text>
+          <Pressable onPress={() => q.refetch()} style={styles.retry} accessibilityRole="button">
+            <Text style={styles.retryText}>Try again</Text>
+          </Pressable>
+        </View>
       ) : !q.data || q.data.length === 0 ? (
         <View style={styles.center}>
           <Text style={styles.muted}>
@@ -35,7 +46,7 @@ export default function AlertsScreen() {
         <FlatList
           data={q.data}
           keyExtractor={(item, i) =>
-            `${item.symbol}-${item.dispatched_at ?? i}`
+            `${item.symbol}-${item.timestamp ?? item.dispatched_at ?? ""}-${i}`
           }
           renderItem={({ item }) => <AlertRow item={item} />}
           contentContainerStyle={{ paddingBottom: spacing.xxl }}
@@ -48,6 +59,9 @@ export default function AlertsScreen() {
 function AlertRow({ item }: { item: AlertHistoryItem }) {
   const isBuy = item.action === "BUY";
   const actionColor = isBuy ? colors.bullish : colors.bearish;
+  // The server stores `timestamp`. The screen read `dispatched_at`, which no
+  // writer has ever sent, so no alert showed when it was sent.
+  const when = nyStamp(item.timestamp ?? item.dispatched_at);
   const pnl = item.pnl_pct;
   const pnlColor =
     pnl === null || pnl === undefined
@@ -73,9 +87,9 @@ function AlertRow({ item }: { item: AlertHistoryItem }) {
             <Text style={styles.setup}>
               {(item.setup_type ?? "").replace(/_/g, " ")}
             </Text>
-            {item.dispatched_at && (
+            {when !== "" && (
               <Text style={styles.when}>
-                {item.dispatched_at.slice(0, 16)}
+                {when}
                 {item.channel ? ` · ${item.channel}` : ""}
               </Text>
             )}
@@ -103,6 +117,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     padding: spacing.lg,
   },
+  retry: {
+    marginTop: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  retryText: { color: colors.primary, fontSize: 13, fontWeight: "600" },
   muted: {
     color: colors.textDim,
     textAlign: "center",
