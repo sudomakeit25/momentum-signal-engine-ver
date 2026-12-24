@@ -60,29 +60,56 @@ class TestBoundedCache:
         _put(c, "new")
         assert set(c) == {"edge", "new"}
 
-    def test_costly_answers_are_kept_longer_and_go_last(self):
-        """The AI summaries: each is a paid request."""
-        c = BoundedCache(max_entries=3, max_age=3600, keep=("instr_trans_", "agent_"), keep_age=7 * 86400)
-        _put(c, "instr_trans_AAPL_2026_1", age=5 * 86400)        # five days old: kept
-        _put(c, "agent_AAPL_outlook", age=20 * 3600)
-        _put(c, "scan_1", age=10)
-        _put(c, "scan_2", age=5)                                  # full: the cheap, older one goes
-        assert set(c) == {"instr_trans_AAPL_2026_1", "agent_AAPL_outlook", "scan_2"}
-        _put(c, "scan_3")
-        assert set(c) == {"instr_trans_AAPL_2026_1", "agent_AAPL_outlook", "scan_3"}
+    KEEP = {"instr_trans_": 7 * 86400.0, "agent_": 86400.0}
 
-    def test_when_only_costly_answers_are_left_the_oldest_of_them_goes(self):
-        c = BoundedCache(max_entries=2, keep=("agent_",))
-        _put(c, "agent_A", age=100)
-        _put(c, "agent_B", age=50)
-        _put(c, "agent_C")
-        assert set(c) == {"agent_B", "agent_C"}
-
-    def test_a_costly_answer_past_its_own_keep_time_is_dropped(self):
-        c = BoundedCache(keep=("agent_",), keep_age=7 * 86400)
-        _put(c, "agent_A", age=8 * 86400)
+    def test_costly_answers_are_kept_as_long_as_their_reader_uses_them(self):
+        """The AI answers: each is a paid request. A transcript summary is
+        read for a week, an agent answer for a day."""
+        c = BoundedCache(max_entries=10, max_age=3600, keep=self.KEEP)
+        _put(c, "instr_trans_AAPL_2026_1", age=5 * 86400)        # five days: still read
+        _put(c, "agent_AAPL_outlook", age=20 * 3600)             # twenty hours: still read
+        _put(c, "scan_1", age=3601)                              # an ordinary entry past its hour
         _put(c, "x")
-        assert set(c) == {"x"}
+        assert set(c) == {"instr_trans_AAPL_2026_1", "agent_AAPL_outlook", "x"}
+
+    def test_a_costly_answer_nobody_reads_any_more_is_dropped(self):
+        """An agent answer is read for a day. Kept for a week it was dead
+        weight that still pushed live entries out."""
+        c = BoundedCache(keep=self.KEEP)
+        _put(c, "agent_AAPL_outlook", age=25 * 3600)
+        _put(c, "instr_trans_AAPL_2026_1", age=8 * 86400)
+        _put(c, "agent_MSFT_outlook", age=23 * 3600)
+        _put(c, "x")
+        assert set(c) == {"agent_MSFT_outlook", "x"}
+
+    def test_an_ordinary_entry_never_pushes_out_a_paid_answer(self):
+        """The reviewed case: the cache full of agent answers an hour old,
+        and one cheap insert evicted one, to be paid for again."""
+        c = BoundedCache(max_entries=3, keep=self.KEEP, max_kept=50)
+        for n in range(20):
+            _put(c, f"agent_S{n}_outlook", age=3000 + n)
+        for n in range(10):
+            _put(c, f"scan_{n}")
+        assert sum(k.startswith("agent_") for k in c) == 20
+        assert sorted(k for k in c if k.startswith("scan_")) == ["scan_7", "scan_8", "scan_9"]
+
+    def test_paid_answers_do_not_take_the_ordinary_entries_places(self):
+        """A hundred agent answers left the ordinary entries 28 places of 128."""
+        c = BoundedCache(max_entries=5, keep=self.KEEP, max_kept=50)
+        for n in range(40):
+            _put(c, f"agent_S{n}_outlook", age=100)
+        for n in range(5):
+            _put(c, f"scan_{n}")
+        assert len(c) == 45 and all(f"scan_{n}" in c for n in range(5))
+
+    def test_past_their_own_limit_the_oldest_paid_answers_go(self):
+        c = BoundedCache(max_entries=5, keep=self.KEEP, max_kept=3)
+        _put(c, "scan_1", age=3000)                              # older than any of them: not the one to go
+        _put(c, "agent_A", age=300)
+        _put(c, "instr_trans_B_2026_1", age=200)
+        _put(c, "agent_C", age=100)
+        _put(c, "agent_D")
+        assert set(c) == {"scan_1", "instr_trans_B_2026_1", "agent_C", "agent_D"}
 
     def test_a_pinned_slot_is_never_dropped(self):
         """The last daily scan is read at any age (the intraday universe is
@@ -146,7 +173,7 @@ class TestWhereItIsUsed:
         from src.api import routes
         c = routes._scan_cache
         assert isinstance(c, BoundedCache) and c.max_entries == 128 and c.max_age == 3600
-        assert c.keep == ("instr_trans_", "agent_") and c.keep_age == 7 * 86400
+        assert c.keep == {"instr_trans_": 7 * 86400, "agent_": 86400} and c.max_kept == 200
         assert c.pinned == {"scan_full", "scan_20_5.0_500.0_500000", "cyclicals", "leaderboard_stats",
                             "earnings_whisper_14_0"}
         import src.main as main
@@ -167,6 +194,19 @@ class TestWhereItIsUsed:
                 if m and f"{m.group(1)}[0] <" not in " ".join(lines[i + 1:i + 3]):
                     unchecked.add(m.group(2))
         assert unchecked and unchecked <= routes._scan_cache.pinned, unchecked - routes._scan_cache.pinned
+
+    def test_each_paid_answer_is_kept_exactly_as_long_as_its_route_reads_it(self):
+        """Longer is dead weight; shorter pays for the same answer twice."""
+        import inspect
+        import re
+        from src.api import routes
+        src = inspect.getsource(routes)
+        for prefix, seconds in routes._scan_cache.keep.items():
+            at = src.index(f'cache_key = f"{prefix}')
+            window = src[at:at + 300]
+            m = re.search(r"cached\[0\] < ([0-9* ]+):", window)
+            assert m, prefix
+            assert eval(m.group(1)) == seconds, prefix
 
     def test_the_scanners_caches(self):
         from src.scanner import premarket, spike_reversal

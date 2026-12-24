@@ -431,6 +431,25 @@ class TestVolumeProfile:
         assert self.sr.ensure_volume_profile(self.syms(14), now=TODAY) is True
         assert self._asked() == sorted(self.syms(14)[10:]) and len(self.sr._profile) == 14
 
+    def test_a_restart_does_not_ask_again_for_symbols_with_no_bars(self, monkeypatch):
+        """The asked list is saved with the profile."""
+        self.no_bars = {"NEW", "NEWER"}
+        self.sr.ensure_volume_profile(["SAA", "NEW"], now=TODAY)              # the first build
+        self.sr.ensure_volume_profile(["SAA", "NEW", "NEWER"], now=TODAY)     # a later one with nothing to show
+        monkeypatch.setattr(self.sr, "_profile", {})          # what a restart loses
+        monkeypatch.setattr(self.sr, "_profile_date", "")
+        monkeypatch.setattr(self.sr, "_profile_asked", set())
+        self.calls.clear()
+        assert self.sr.ensure_volume_profile(["SAA", "NEW", "NEWER", "SAB"], now=TODAY) is True
+        assert self._asked() == ["SAB"]
+
+    def test_a_profile_saved_before_the_asked_list_was_kept_still_loads(self, monkeypatch):
+        import json
+        self.redis.store[self.sr._PROFILE_KEY] = json.dumps(
+            {"date": TODAY.date().isoformat(), "profile": {"SAA": {"09:30": 1000.0}}})
+        assert self.sr.ensure_volume_profile(["SAA"], now=TODAY) is True
+        assert self.calls == [] and self.sr._profile_asked == set()
+
     def test_a_new_day_starts_the_asked_list_again(self):
         self.no_bars = {"NEW"}
         self.sr.ensure_volume_profile(["SAA", "NEW"], now=TODAY - timedelta(days=1))

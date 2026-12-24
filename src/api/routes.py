@@ -17,7 +17,9 @@ import pandas as pd
 # AI answers cost money to make, so they are the last entries to go.
 from src.data.cache import BoundedCache
 _scan_cache: dict[str, tuple[float, list]] = BoundedCache(
-    max_entries=128, max_age=3600.0, keep=("instr_trans_", "agent_"), keep_age=7 * 24 * 3600.0,
+    max_entries=128, max_age=3600.0,
+    # as long as each reader uses them: transcript summaries a week, agent answers a day
+    keep={"instr_trans_": 7 * 24 * 3600.0, "agent_": 24 * 3600.0}, max_kept=200,
     # fixed slots read at any age (the scan loops write the first three)
     pinned=("scan_full", "scan_20_5.0_500.0_500000", "cyclicals", "leaderboard_stats", "earnings_whisper_14_0"))
 _SCAN_CACHE_TTL = 120  # seconds

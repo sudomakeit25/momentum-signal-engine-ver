@@ -111,8 +111,9 @@ _profile_failed_at = 0.0
 _profile_asked: set[str] = set()    # symbols asked for today, with or without bars to show for it
 
 
-def _load_saved_profile(today_iso: str) -> dict[str, dict[str, float]] | None:
-    """Today's profile from Redis, so a restart does not rebuild it."""
+def _load_saved_profile(today_iso: str, asked: set[str] | None = None) -> dict[str, dict[str, float]] | None:
+    """Today's profile from Redis, so a restart does not rebuild it. The
+    symbols already asked for today are added to `asked` when it is given."""
     try:
         import json
         from src.data.redis_store import _get_redis
@@ -125,8 +126,11 @@ def _load_saved_profile(today_iso: str) -> dict[str, dict[str, float]] | None:
         data = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(data, dict) or data.get("date") != today_iso:
             return None
-        return {str(s): {str(k): float(v) for k, v in slots.items()}
-                for s, slots in (data.get("profile") or {}).items()}
+        profile = {str(s): {str(k): float(v) for k, v in slots.items()}
+                   for s, slots in (data.get("profile") or {}).items()}
+        if asked is not None and isinstance(data.get("asked"), list):
+            asked.update(str(s) for s in data["asked"])
+        return profile
     except Exception as e:
         logger.warning("Saved volume profile unreadable: %s", str(e)[:160])
         return None
@@ -138,7 +142,10 @@ def _save_profile(today_iso: str, profile: dict[str, dict[str, float]]) -> None:
         from src.data.redis_store import _get_redis
         redis = _get_redis()
         if redis:
-            redis.set(_PROFILE_KEY, json.dumps({"date": today_iso, "profile": profile}))
+            # with the symbols asked for and found to have no bars, so a
+            # restart does not ask for each of them again
+            redis.set(_PROFILE_KEY, json.dumps({"date": today_iso, "profile": profile,
+                                                "asked": sorted(_profile_asked)}))
     except Exception as e:
         logger.warning("Volume profile not saved: %s", str(e)[:160])
 
@@ -185,7 +192,9 @@ def _add_missing(symbols: list[str], today, today_iso: str) -> int:
         _profile_failed_at = time.time()    # the rest wait, as after a failed build
     if built:
         _profile.update(built)
-        _save_profile(today_iso, _profile)
+    if answered:
+        _save_profile(today_iso, _profile)      # with the asked list, whether or not any had bars
+    if built:
         logger.info("Volume profile: %d symbols added (%d now, %d still to add)",
                     len(built), len(_profile), max(len(missing) - _PROFILE_ADD_PER_CALL, 0))
     return len(built)
@@ -201,9 +210,10 @@ def ensure_volume_profile(symbols: list[str], now: datetime | None = None) -> bo
     if _profile_date == today_iso and _profile:
         _add_missing(symbols, today, today_iso)
         return True
-    saved = _load_saved_profile(today_iso)
+    asked: set[str] = set()
+    saved = _load_saved_profile(today_iso, asked)
     if saved:
-        _profile, _profile_date, _profile_asked = saved, today_iso, set()
+        _profile, _profile_date, _profile_asked = saved, today_iso, asked
         logger.info("Volume profile loaded for %d symbols", len(saved))
         _add_missing(symbols, today, today_iso)
         return True

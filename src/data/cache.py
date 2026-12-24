@@ -139,28 +139,38 @@ class BoundedCache(dict):
     limit) made a new entry for every value ever sent, and nothing removed
     one: 500 requests pinned 111 MB on a 512 MB host.
 
-    * Entries older than `max_age` seconds are dropped.
-    * Past `max_entries`, the oldest are dropped first.
-    * Keys starting with one of `keep` hold results that cost money to make
-      (AI summaries). They are kept `keep_age` seconds and are the last to go
-      when the cache is full.
-    * The exact keys in `pinned` are never dropped. They are the fixed slots
-      a background loop writes and other code reads at any age (the last
-      daily scan): a slot that is not rewritten for a while (the data source
-      is down) must still be there.
+    Three kinds of entry, each with its own limit so that one kind cannot
+    push out another:
+
+    * Ordinary entries: dropped after `max_age` seconds; past `max_entries`
+      of them the oldest go.
+    * Costly entries, `keep`: {key prefix: seconds to keep}. Results that
+      cost money to make (AI answers). Each prefix is kept as long as its
+      reader uses it and no longer; past `max_kept` of them the oldest go.
+      An ordinary entry never pushes one out, and one that has outlived its
+      use does not take an ordinary entry's place.
+    * Fixed slots, `pinned`: exact keys that are never dropped. A background
+      loop writes them and other code reads them at any age (the last daily
+      scan): a slot that is not rewritten for a while (the data source is
+      down) must still be there.
     """
 
     def __init__(self, max_entries: int = 128, max_age: float = 3600.0,
-                 keep: tuple[str, ...] = (), keep_age: float = 7 * 24 * 3600.0,
+                 keep: dict[str, float] | None = None, max_kept: int = 200,
                  pinned: tuple[str, ...] = ()) -> None:
         super().__init__()
         self.max_entries, self.max_age = max_entries, max_age
-        self.keep, self.keep_age = tuple(keep), keep_age
+        self.keep, self.max_kept = dict(keep or {}), max_kept
         self.pinned = frozenset(pinned)
         self._lock = threading.Lock()
 
-    def _kept(self, key) -> bool:
-        return isinstance(key, str) and key.startswith(self.keep) if self.keep else False
+    def _keep_age(self, key) -> float | None:
+        """Seconds a costly entry is kept; None for an ordinary one."""
+        if isinstance(key, str):
+            for prefix, age in self.keep.items():
+                if key.startswith(prefix):
+                    return age
+        return None
 
     @staticmethod
     def _stored_at(value) -> float:
@@ -173,13 +183,18 @@ class BoundedCache(dict):
         with self._lock:
             now = time.time()
             for k, v in list(self.items()):
-                if k not in self.pinned and \
-                        now - self._stored_at(v) >= (self.keep_age if self._kept(k) else self.max_age):
+                if k in self.pinned:
+                    continue
+                age = self._keep_age(k)
+                if now - self._stored_at(v) >= (self.max_age if age is None else age):
                     super().pop(k, None)
-            others = [(k, v) for k, v in self.items() if k not in self.pinned]
-            if key not in self and key not in self.pinned and len(others) >= self.max_entries:
-                # the oldest go first; the costly ones only when nothing else is left
-                others.sort(key=lambda kv: (self._kept(kv[0]), self._stored_at(kv[1])))
-                for k, _ in others[:len(others) - self.max_entries + 1]:
-                    super().pop(k, None)
+            if key not in self and key not in self.pinned:
+                costly = self._keep_age(key) is not None
+                same = [(k, v) for k, v in self.items()
+                        if k not in self.pinned and (self._keep_age(k) is not None) == costly]
+                limit = self.max_kept if costly else self.max_entries
+                if len(same) >= limit:
+                    same.sort(key=lambda kv: self._stored_at(kv[1]))        # oldest first
+                    for k, _ in same[:len(same) - limit + 1]:
+                        super().pop(k, None)
             super().__setitem__(key, value)
