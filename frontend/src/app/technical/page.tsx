@@ -6,6 +6,7 @@ import { useFibonacci, useVolumeProfile, useIchimoku, usePivots, useGapFill } fr
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 
 type Tool = "fibonacci" | "volume_profile" | "ichimoku" | "pivots" | "gap_fill";
@@ -27,6 +28,9 @@ export default function TechnicalPage() {
   ];
 
   const isLoading = fib.isLoading || vp.isLoading || ich.isLoading || piv.isLoading || gf.isLoading;
+  // the open tool's request and name, for the two cases that used to show nothing at all
+  const current = { fibonacci: fib, volume_profile: vp, ichimoku: ich, pivots: piv, gap_fill: gf }[tool];
+  const toolLabel = tools.find((t) => t.key === tool)?.label ?? "";
 
   return (
     <div className="space-y-4">
@@ -44,6 +48,19 @@ export default function TechnicalPage() {
       </div>
 
       {isLoading && <Skeleton className="h-40 w-full bg-zinc-800" />}
+
+      {/* A failed request, and an answer that is an error (an unknown symbol, too little history) */}
+      {active && !isLoading && current.error && (
+        <ErrorState
+          message={`${toolLabel} for ${active} could not be loaded: ${(current.error as Error).message}`}
+          onRetry={() => current.refetch()}
+        />
+      )}
+      {tool !== "ichimoku" && active && !isLoading && current.data && !!current.data.error && (
+        <div className="rounded-lg border border-zinc-800 p-6 text-center text-sm text-zinc-400">
+          No {toolLabel.toLowerCase()} for {active}: {String(current.data.error).toLowerCase()}.
+        </div>
+      )}
 
       {/* Fibonacci */}
       {tool === "fibonacci" && fib.data && !fib.data.error && (
@@ -75,10 +92,13 @@ export default function TechnicalPage() {
           <div className="space-y-0.5">{((vp.data.profile as { price_mid: number; volume: number }[]) || []).map((p, i) => {
             const maxVol = Math.max(...((vp.data!.profile as { volume: number }[]) || []).map((x) => x.volume));
             const width = maxVol > 0 ? (p.volume / maxVol) * 100 : 0;
-            const isPoc = Math.abs(p.price_mid - Number(vp.data!.poc)) < 1;
+            // the row the server names; from an older server, the row at that price.
+            // (It was every row within $1: for a $12 stock, 9 rows of 20.)
+            const pocIndex = vp.data!.poc_index;
+            const isPoc = typeof pocIndex === "number" ? i === pocIndex : p.price_mid === Number(vp.data!.poc);
             return (
               <div key={i} className="flex items-center gap-2 text-[10px]">
-                <span className="w-14 text-right font-mono text-zinc-500">${p.price_mid.toFixed(0)}</span>
+                <span className="w-14 text-right font-mono text-zinc-500">${p.price_mid.toFixed(2)}</span>
                 <div className="flex-1 h-3 rounded-sm bg-zinc-800"><div className={cn("h-full rounded-sm", isPoc ? "bg-amber-400" : "bg-cyan-400/40")} style={{ width: `${width}%` }} /></div>
               </div>
             );
@@ -122,16 +142,26 @@ export default function TechnicalPage() {
             ))}
           </div>
           <p className="mt-2 text-xs text-zinc-500 text-center">Current: ${String(piv.data.current_price)} ({String(piv.data.position)})</p>
+          {typeof piv.data.based_on === "string" && (
+            <p className="mt-1 text-[11px] text-zinc-600 text-center">From the high, low and close of the session of {piv.data.based_on}.</p>
+          )}
         </div>
       )}
 
       {/* Gap Fill */}
-      {tool === "gap_fill" && gf.data && !gf.data.error && (
+      {tool === "gap_fill" && gf.data && !gf.data.error && Number(gf.data.total_gaps) === 0 && (
+        // (it drew "0%", "undefined%", "undefined%" and "0")
+        <div className="rounded-lg border border-zinc-800 p-6 text-center text-sm text-zinc-400">
+          {active} has had no gap of 1% or more at the open in the last 200 days, so there is no fill rate to show.
+        </div>
+      )}
+      {tool === "gap_fill" && gf.data && !gf.data.error && Number(gf.data.total_gaps) > 0 && (
         <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-center">
             <div><p className="text-2xl font-bold text-cyan-400">{String(gf.data.fill_rate)}%</p><p className="text-xs text-zinc-500">Overall Fill Rate</p></div>
-            <div><p className="text-2xl font-bold text-emerald-400">{String(gf.data.up_gap_fill_rate)}%</p><p className="text-xs text-zinc-500">Up Gap Fill</p></div>
-            <div><p className="text-2xl font-bold text-red-400">{String(gf.data.down_gap_fill_rate)}%</p><p className="text-xs text-zinc-500">Down Gap Fill</p></div>
+            {/* a rate with no gaps behind it is "none", not 0% (a server from before the counts sends none: the rate is shown) */}
+            <div><p className="text-2xl font-bold text-emerald-400">{gf.data.up_gaps === 0 ? "none" : `${String(gf.data.up_gap_fill_rate ?? 0)}%`}</p><p className="text-xs text-zinc-500">Up Gap Fill{typeof gf.data.up_gaps === "number" ? ` (${gf.data.up_gaps})` : ""}</p></div>
+            <div><p className="text-2xl font-bold text-red-400">{gf.data.down_gaps === 0 ? "none" : `${String(gf.data.down_gap_fill_rate ?? 0)}%`}</p><p className="text-xs text-zinc-500">Down Gap Fill{typeof gf.data.down_gaps === "number" ? ` (${gf.data.down_gaps})` : ""}</p></div>
             <div><p className="text-2xl font-bold text-zinc-300">{String(gf.data.total_gaps)}</p><p className="text-xs text-zinc-500">Total Gaps</p></div>
           </div>
         </div>

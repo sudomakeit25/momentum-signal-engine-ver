@@ -15,6 +15,14 @@ from src.scanner.screener import get_default_universe
 logger = logging.getLogger("mse.advanced")
 _cache = Cache()
 
+# Calendar days asked for, by how many daily bars the scan needs. A window is
+# counted in calendar days and holds about 0.69 sessions a day, fewer over a
+# holiday: 5 days held one bar on the morning after a long weekend where the
+# gap scan needs two, and 30 held 18 to 22 where the volume scan needs 20,
+# so each came back empty on many ordinary days.
+GAP_SCAN_DAYS = 10            # 2 bars
+VOLUME_SCAN_DAYS = 45         # 20 bars
+
 
 # --- 1. VIX Integration ---
 
@@ -67,7 +75,7 @@ def scan_gaps(min_gap_pct: float = 2.0) -> list[dict]:
         if "/" in sym:
             continue
         try:
-            df = alpaca_client.get_bars(sym, days=5)
+            df = alpaca_client.get_bars(sym, days=GAP_SCAN_DAYS)
             if df is None or len(df) < 2:
                 continue
 
@@ -217,7 +225,7 @@ def scan_unusual_volume(min_ratio: float = 3.0) -> list[dict]:
         if "/" in sym:
             continue
         try:
-            df = alpaca_client.get_bars(sym, days=30)
+            df = alpaca_client.get_bars(sym, days=VOLUME_SCAN_DAYS)
             if df is None or len(df) < 20:
                 continue
 
@@ -569,7 +577,9 @@ def analyze_gap_fill(symbol: str) -> dict:
                 gaps.append({"gap_pct": gap_pct, "filled": filled, "direction": "up" if gap_pct > 0 else "down"})
 
         if not gaps:
-            return {"symbol": symbol, "total_gaps": 0, "fill_rate": 0}
+            # every field the page prints (two were missing: "undefined%")
+            return {"symbol": symbol, "total_gaps": 0, "up_gaps": 0, "down_gaps": 0, "fill_rate": 0,
+                    "up_gap_fill_rate": 0, "down_gap_fill_rate": 0, "avg_gap_size": 0}
 
         filled_count = sum(1 for g in gaps if g["filled"])
         up_gaps = [g for g in gaps if g["direction"] == "up"]
@@ -578,6 +588,9 @@ def analyze_gap_fill(symbol: str) -> dict:
         return {
             "symbol": symbol,
             "total_gaps": len(gaps),
+            # how many of each, so a 0% rate can be told from "there were none"
+            "up_gaps": len(up_gaps),
+            "down_gaps": len(down_gaps),
             "fill_rate": round(filled_count / len(gaps) * 100, 1),
             "up_gap_fill_rate": round(sum(1 for g in up_gaps if g["filled"]) / len(up_gaps) * 100, 1) if up_gaps else 0,
             "down_gap_fill_rate": round(sum(1 for g in down_gaps if g["filled"]) / len(down_gaps) * 100, 1) if down_gaps else 0,
@@ -589,18 +602,38 @@ def analyze_gap_fill(symbol: str) -> dict:
 
 # --- 18. Pivot Points ---
 
-def calculate_pivots(symbol: str) -> dict:
-    """Calculate daily, weekly pivot points."""
+def _last_bar_is_unfinished(df, now=None) -> bool:
+    """Whether the newest daily bar is today's session, still under way (or
+    just closed and not yet sure to hold the official close)."""
+    if not isinstance(df.index, pd.DatetimeIndex):
+        return False                    # (a plain row number reads as 1970-01-01)
+    last = df.index[-1].date()
+    from src.scanner.recent_performance import _in_progress
+    return _in_progress(last, now)
+
+
+def calculate_pivots(symbol: str, now=None) -> dict:
+    """Daily pivot points, from the last completed session.
+
+    They were taken from the bar before the newest one, which is the last
+    completed session only while today's bar exists. Before the open and at
+    weekends the newest bar is itself the last full session, so the levels
+    came from the one before it: on a Monday morning from Thursday's range,
+    not Friday's, at the hour pivots are read.
+    """
     try:
         df = alpaca_client.get_bars(symbol, days=10)
-        if df is None or len(df) < 2:
+        if df is None or df.empty:
+            return {"symbol": symbol, "error": "Insufficient data"}
+        base = -2 if _last_bar_is_unfinished(df, now) else -1
+        if len(df) < -base:
             return {"symbol": symbol, "error": "Insufficient data"}
 
-        # Daily pivots from yesterday
-        h = float(df["high"].iloc[-2])
-        l = float(df["low"].iloc[-2])
-        c = float(df["close"].iloc[-2])
+        h = float(df["high"].iloc[base])
+        l = float(df["low"].iloc[base])
+        c = float(df["close"].iloc[base])
         current = float(df["close"].iloc[-1])
+        based_on = df.index[base].date().isoformat() if isinstance(df.index, pd.DatetimeIndex) else None
 
         pp = (h + l + c) / 3
         r1 = 2 * pp - l
@@ -613,6 +646,7 @@ def calculate_pivots(symbol: str) -> dict:
         return {
             "symbol": symbol,
             "current_price": round(current, 2),
+            "based_on": based_on,                 # the session whose high, low and close the levels come from
             "pivot": round(pp, 2),
             "r1": round(r1, 2), "r2": round(r2, 2), "r3": round(r3, 2),
             "s1": round(s1, 2), "s2": round(s2, 2), "s3": round(s3, 2),

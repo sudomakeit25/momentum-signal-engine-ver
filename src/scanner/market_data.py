@@ -234,9 +234,14 @@ def calculate_volume_profile(symbol: str, bins: int = 20) -> dict:
         profile = []
         max_vol = 0
         poc_price = 0  # Point of Control
+        poc_index = None
 
         for i in range(bins):
-            mask = (prices >= bin_edges[i]) & (prices < bin_edges[i + 1])
+            # the last row takes its top edge too: the highest close used to
+            # fall in no row, so that day's volume was nowhere (and a stock
+            # that closed at one price for the whole window had no profile)
+            top = prices <= bin_edges[i + 1] if i == bins - 1 else prices < bin_edges[i + 1]
+            mask = (prices >= bin_edges[i]) & top
             vol = float(volumes[mask].sum())
             mid = (bin_edges[i] + bin_edges[i + 1]) / 2
             profile.append({
@@ -248,6 +253,7 @@ def calculate_volume_profile(symbol: str, bins: int = 20) -> dict:
             if vol > max_vol:
                 max_vol = vol
                 poc_price = mid
+                poc_index = i
 
         # Value area (70% of volume around POC)
         total_vol = sum(p["volume"] for p in profile)
@@ -264,6 +270,8 @@ def calculate_volume_profile(symbol: str, bins: int = 20) -> dict:
             "symbol": symbol,
             "current": round(current, 2),
             "poc": round(poc_price, 2),
+            # which row it is: for a stock under a dollar several rows round to the same price
+            "poc_index": poc_index,
             "value_area_high": round(max(va_prices), 2) if va_prices else 0,
             "value_area_low": round(min(va_prices), 2) if va_prices else 0,
             "profile": profile,
