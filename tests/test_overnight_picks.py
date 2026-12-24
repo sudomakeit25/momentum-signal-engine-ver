@@ -248,6 +248,62 @@ def test_due_window(sending, when, due):
     assert op.due(when) is due
 
 
+class _Store:
+    def __init__(self):
+        self.d, self.fail = {}, False
+
+    def get(self, k):
+        if self.fail:
+            raise TimeoutError("read timed out")
+        return self.d.get(k)
+
+    def set(self, k, v):
+        self.d[k] = v
+
+
+def test_a_failed_read_of_the_sent_mark_after_a_restart_does_not_send_again(sending, monkeypatch):
+    """It read as "not sent today": tonight's picks went out a second time."""
+    from src.data import redis_store
+    store = _Store()
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    assert op.maybe_send(MON_1540) is True and len(sending["sent"]) == 1
+    monkeypatch.setattr(op, "_mem", {})                                      # what a restart loses
+    store.fail = True
+    assert op._sent_on() == op.UNKNOWN and op.due(MON_1540) is False
+    assert op.maybe_send(datetime(2026, 12, 14, 15, 45, tzinfo=ET)) is False and len(sending["sent"]) == 1
+    store.fail = False
+    assert op.due(datetime(2026, 12, 14, 15, 50, tzinfo=ET)) is False        # read again: sent today
+
+
+def test_a_failed_read_does_not_stop_a_send_this_process_knows_nothing_was_stopped(sending, monkeypatch):
+    """Not sent yet today and the store answers on the next cycle: the picks still go out."""
+    from src.data import redis_store
+    store = _Store()
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    store.fail = True
+    assert op.maybe_send(MON_1540) is False and sending["sent"] == []
+    store.fail = False
+    assert op.maybe_send(datetime(2026, 12, 14, 15, 45, tzinfo=ET)) is True and len(sending["sent"]) == 1
+
+
+def test_this_processes_own_mark_is_enough_when_the_store_fails(sending, monkeypatch):
+    from src.data import redis_store
+    store = _Store()
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    op.maybe_send(MON_1540)
+    store.fail = True
+    assert op._sent_on() == "2026-12-14" and op.due(datetime(2026, 12, 14, 15, 45, tzinfo=ET)) is False
+    assert op.due(datetime(2026, 12, 15, 15, 40, tzinfo=ET)) is True          # and the next day it is due again
+
+
+def test_a_sent_mark_that_cannot_be_decoded_counts_as_none(sending, monkeypatch):
+    from src.data import redis_store
+    store = _Store()
+    store.d[op.SENT_KEY] = "{not json"
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    assert op._sent_on() is None and op.due(MON_1540) is True
+
+
 def test_sent_once_a_day_and_logged(sending):
     sending["today_bars"] = {"S03": 50.6}
     assert op.maybe_send(MON_1540) is True

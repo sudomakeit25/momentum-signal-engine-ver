@@ -347,6 +347,59 @@ def test_load_survives_redis_trouble(monkeypatch):
     assert wm.load(force=True)["through"] == "2026-12-07"                      # an empty read keeps what we had
 
 
+def test_a_failed_read_after_a_restart_does_not_start_a_build(monkeypatch):
+    """One failed read read as "no build stored", and "none stored" may build
+    at any hour: the weekly scan (about 96 bar requests) started in market
+    hours, ahead of the first pattern scan."""
+    from src.data import redis_store
+    started = []
+    monkeypatch.setattr(wm, "refresh_in_background", lambda now=None: started.append(now) or True)
+    r = FakeRedis()
+    r.d[wm.KEY] = json.dumps(stored("2026-12-13T20:00-05:00"))                 # a build from last night is stored
+    state = {"fail": True}
+
+    def flaky():
+        if state["fail"]:
+            raise ConnectionError("redis down")
+        return r
+
+    monkeypatch.setattr(redis_store, "_get_redis", flaky)
+    assert wm.maybe_refresh(MON_1100) is False and started == []              # unknown: no build
+    assert wm._state["unread"] is True and wm.load() is None
+    state["fail"] = False
+    assert wm.maybe_refresh(MON_1100) is False and started == []              # read: a day old, nothing to do
+    assert wm._state["unread"] is False and wm.load()["through"] == "2026-12-07"
+
+
+def test_nothing_stored_still_builds_at_any_hour(monkeypatch):
+    """The control: a read that worked and found nothing."""
+    from src.data import redis_store
+    started = []
+    monkeypatch.setattr(wm, "refresh_in_background", lambda now=None: started.append(now) or True)
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: FakeRedis())
+    assert wm.maybe_refresh(MON_1100) is True and started == [MON_1100] and wm._state["unread"] is False
+
+
+def test_a_failed_read_with_a_build_in_hand_changes_nothing(monkeypatch):
+    from src.data import redis_store
+
+    def broken():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_store, "_get_redis", broken)
+    wm._state.update(stored=stored("2026-12-06T20:00-05:00"), loaded_at=0.0)
+    assert wm.load(force=True)["through"] == "2026-12-07" and wm._state["unread"] is False
+    assert wm.due(MON_0800, wm.load()) is True                                 # a week old at a quiet time: due as usual
+
+
+def test_a_stored_build_that_cannot_be_decoded_is_built_again(monkeypatch):
+    from src.data import redis_store
+    r = FakeRedis()
+    r.d[wm.KEY] = "{not json"
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: r)
+    assert wm.load() is None and wm._state["unread"] is False and wm.due(MON_1100, None) is True
+
+
 def test_due():
     assert wm.due(MON_1100, None)                                              # nothing yet: any time
     week_old = stored("2026-12-07T08:00-05:00")

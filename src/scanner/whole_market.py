@@ -304,11 +304,13 @@ def load(force: bool = False) -> dict | None:
     if not force and _state["stored"] is not None and time.time() - _state["loaded_at"] < LOAD_SECONDS:
         return _state["stored"]
     raw = None
+    read_ok = True
     try:
         from src.data.redis_store import _get_redis
         r = _get_redis()
         raw = r.get(KEY) if r is not None else None
     except Exception as e:
+        read_ok = False
         logger.warning("Whole market: could not read the stored scan: %s", str(e)[:120])
     raw = raw or _mem.get(KEY)
     try:
@@ -317,6 +319,9 @@ def load(force: bool = False) -> dict | None:
         stored = None
     if stored is not None or _state["stored"] is None:
         _state.update(stored=stored, loaded_at=time.time())
+    # Nothing in hand and the read failed: whether a build is stored is not
+    # known. That is not "none stored" (see due).
+    _state["unread"] = not read_ok and _state["stored"] is None
     return _state["stored"]
 
 
@@ -332,6 +337,11 @@ def due(now_et: datetime, stored: dict | None) -> bool:
     """A build is due with none stored (any time), or when the stored one is
     REFRESH_DAYS old and it is a quiet time; not within RETRY_AFTER of a failure."""
     if time.time() - _state["failed_at"] < RETRY_AFTER:
+        return False
+    if stored is None and _state.get("unread"):
+        # The stored build could not be read (load). Taken for "none stored",
+        # one failed read after a restart started the weekly scan at once, in
+        # market hours, ahead of the pattern scan. The next check reads again.
         return False
     age = _age_days(stored, now_et)
     if stored is None or age is None:

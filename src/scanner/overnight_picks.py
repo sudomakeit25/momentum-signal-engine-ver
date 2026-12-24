@@ -433,14 +433,28 @@ def message(t: dict, now_et: datetime) -> str:
     return "\n".join(lines)
 
 
+UNKNOWN = "unknown"     # _sent_on: the stored mark could not be read and this process holds none
+
+
 def _sent_on() -> str | None:
+    """The day the picks were last sent; None when never; UNKNOWN when the
+    stored mark could not be read and this process has no mark of its own.
+
+    A failed read used to answer None after a restart, which reads as "not
+    sent today": tonight's picks then went out a second time."""
     try:
         from src.data.redis_store import _get_redis
         r = _get_redis()
         raw = r.get(SENT_KEY) if r is not None else _mem.get(SENT_KEY)
+    except Exception as e:
+        if _mem.get("day"):
+            return _mem["day"]
+        logger.warning("Overnight picks: the sent mark could not be read: %s", str(e)[:120])
+        return UNKNOWN
+    try:
         return json.loads(raw).get("day") if raw else None
     except Exception:
-        return _mem.get("day")
+        return _mem.get("day")          # a mark that cannot be decoded: as if none were stored
 
 
 def _mark_sent(day: date) -> None:
@@ -469,7 +483,10 @@ def _window(now_et: datetime) -> tuple[datetime, datetime, datetime] | None:
 def due(now: datetime | None = None) -> bool:
     now_et = (now or datetime.now(tz=_et())).astimezone(_et())
     w = _window(now_et)
-    return w is not None and w[1] <= now_et < w[2] and _sent_on() != str(now_et.date())
+    if w is None or not (w[1] <= now_et < w[2]):
+        return False
+    sent = _sent_on()
+    return sent != UNKNOWN and sent != str(now_et.date())       # unknown: asked again at the next cycle
 
 
 def warm(now: datetime | None = None) -> bool:
