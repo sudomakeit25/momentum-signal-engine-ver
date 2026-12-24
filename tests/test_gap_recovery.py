@@ -350,15 +350,67 @@ def test_low_volume_boundary():
         assert (gr.detect_gap_recovery(pre, sess, 100.0, "X") is not None) is fires, shares
 
 
-def test_the_forming_bar_is_the_newest_across_the_fetch():
-    """Each symbol's bar at the newest timestamp of the whole fetch is dropped;
-    a quiet symbol's older last bar is complete and kept."""
-    t0 = _et("09:45").astimezone(timezone.utc)
-    spy = pd.DataFrame({"close": [1.0, 1.0]}, index=pd.DatetimeIndex([t0, t0 + timedelta(minutes=5)]))
-    quiet = pd.DataFrame({"close": [1.0]}, index=pd.DatetimeIndex([t0]))
-    out = gr._drop_forming_bar({"SPY": spy, "QUIET": quiet})
-    assert list(out["SPY"].index) == [t0]
-    assert list(out["QUIET"].index) == [t0]
+def _one_col(*times):
+    return pd.DataFrame({"close": [1.0] * len(times)},
+                        index=pd.DatetimeIndex([_et(x).astimezone(timezone.utc) for x in times]))
+
+
+def test_only_a_bar_whose_five_minutes_are_not_over_is_left_out():
+    """A live feed at 09:57: the 09:55 bar is in progress, 09:50 is complete."""
+    out = gr._drop_forming_bar({"SPY": _one_col("09:45", "09:50", "09:55"), "QUIET": _one_col("09:45")}, _et("09:57"))
+    assert [ts.astimezone(ET).strftime("%H:%M") for ts in out["SPY"].index] == ["09:45", "09:50"]
+    assert len(out["QUIET"]) == 1
+
+
+def test_on_the_delayed_feed_nothing_is_left_out():
+    """The newest bar served started 15 minutes ago and is complete. Every
+    symbol's bar at the newest timestamp of the fetch used to be dropped
+    whatever its age: each recovery was judged five minutes late."""
+    out = gr._drop_forming_bar({"SPY": _one_col("09:45", "09:50", "09:55")}, _et("10:11"))
+    assert len(out["SPY"]) == 3
+
+
+def test_a_fetch_of_one_stock_keeps_its_newest_bar():
+    """Buy now? asks for one symbol: its own newest bar was always "the
+    newest of the fetch" and was always dropped."""
+    out = gr._drop_forming_bar({"QUIET": _one_col("09:35", "09:40")}, _et("10:30"))
+    assert len(out["QUIET"]) == 2
+
+
+def test_the_boundary_and_the_odd_inputs():
+    bars = _one_col("09:50", "09:55")
+    assert len(gr._drop_forming_bar({"X": bars}, _et("09:59"))["X"]) == 1      # 09:55 ends at 10:00
+    assert len(gr._drop_forming_bar({"X": bars}, _et("10:00"))["X"]) == 2      # over: complete
+    assert len(gr._drop_forming_bar({"X": bars}, _et("09:54"))["X"]) == 0      # both still forming
+    out = gr._drop_forming_bar({"NONE": None, "EMPTY": bars.iloc[:0], "X": bars}, _et("10:00"))
+    assert "NONE" not in out and len(out["EMPTY"]) == 0 and len(out["X"]) == 2
+    assert gr._drop_forming_bar({}, _et("10:00")) == {}
+    # the time is taken in any zone
+    assert len(gr._drop_forming_bar({"X": bars}, _et("10:00").astimezone(timezone.utc))["X"]) == 2
+
+
+def test_the_real_day_on_the_delayed_feed_is_judged_one_bar_sooner(monkeypatch):
+    """CLSK 2026-12-03 as the delayed feed serves it: at 10:05 the newest bar
+    is 09:50, the one that crossed half-way. It fires then; with the old
+    drop it waited for the 09:55 bar to arrive, at 10:10."""
+    intraday = {"CLSK": _load("clsk_2026_12_03_5min.csv")}
+    state = {}
+
+    def delayed(symbols, minutes_back=0, timeframe_minutes=5):
+        cut = (state["now"] - timedelta(minutes=15)).astimezone(timezone.utc)
+        return {s: df[df.index <= cut] for s, df in intraday.items() if s in symbols}
+
+    monkeypatch.setattr(gr.client, "get_intraday_multi_bars", delayed)
+    monkeypatch.setattr(gr.client, "get_multi_bars",
+                        lambda symbols, **kw: {"CLSK": _load("clsk_2026_12_03_daily.csv")})
+    fired = None
+    t = _et("09:30")
+    while t <= _et("11:30") and fired is None:
+        state["now"] = t
+        if gr.scan_gap_recoveries(["CLSK"], now=t):
+            fired = t.strftime("%H:%M")
+        t += timedelta(minutes=5)
+    assert fired == "10:05"
 
 
 def test_a_stray_below_a_real_low_is_skipped_for_the_real_one():

@@ -31,9 +31,9 @@ reference:
      after the open was recovered in the session already.
   5. At least MIN_SESSION_BARS regular-session bars have closed, and the
      newest closed bar starts no later than LAST_BAR_START (10:55, so it is
-     judged on the first 90 minutes). The newest bar of a fetch is still
-     forming (the free feed is ~15 minutes behind, and its latest bar is
-     partial), so it is left out. In the replay, recoveries first seen by
+     judged on the first 90 minutes). A bar whose five minutes are not over
+     is left out (_drop_forming_bar); on the delayed feed the newest bar
+     served is already complete. In the replay, recoveries first seen by
      11:00 closed above the trigger 13 times in 20; those seen later, 3 in 18
      (12-04, a broad down day, gave 14 of the late ones).
   6. "Volume confirmed" means the price is at or above the session's VWAP:
@@ -227,14 +227,25 @@ def prev_closes(symbols: list[str], now: datetime | None = None) -> dict[str, fl
     return {s: known[s][0] for s in symbols if s in known and known[s][0] is not None}
 
 
-def _drop_forming_bar(bars_map: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Leave out the newest bar of the fetch: it is still forming. Every
-    symbol's latest bar that starts at the newest timestamp across the fetch
-    is the bar in progress; older last bars (quiet stocks) are complete."""
-    frontier = max((df.index.max() for df in bars_map.values() if df is not None and not df.empty), default=None)
-    if frontier is None:
-        return bars_map
-    return {s: df[df.index < frontier] for s, df in bars_map.items() if df is not None}
+def _drop_forming_bar(bars_map: dict[str, pd.DataFrame], now: datetime) -> dict[str, pd.DataFrame]:
+    """Leave out a bar that is still forming: one whose five minutes have not
+    ended by `now`.
+
+    On the delayed feed the newest bar served started at least 15 minutes
+    ago, so it is complete and nothing is left out (measured live: the 15:10
+    bar read at 15:27 was unchanged at 15:32). This used to drop every
+    symbol's bar at the newest timestamp of the fetch whatever its age: each
+    recovery was judged five minutes later than the data allowed, and a
+    fetch of one symbol (Buy now?) always lost that stock's newest bar. On a
+    live feed the bar in progress is still left out."""
+    cutoff = pd.Timestamp(now).tz_convert("UTC") - pd.Timedelta(minutes=TIMEFRAME_MINUTES)
+    out = {}
+    for s, df in bars_map.items():
+        if df is None:
+            continue
+        idx = pd.to_datetime(df.index, utc=True) if len(df) else df.index
+        out[s] = df[idx <= cutoff] if len(df) else df
+    return out
 
 
 def scan_gap_recoveries(symbols: list[str], now: datetime | None = None) -> list[IntradayPattern]:
@@ -252,7 +263,7 @@ def scan_gap_recoveries(symbols: list[str], now: datetime | None = None) -> list
     minutes_back = int((now_et - start) / timedelta(minutes=1)) + TIMEFRAME_MINUTES
     bars_map = _drop_forming_bar(client.get_intraday_multi_bars(
         list(closes), minutes_back=minutes_back, timeframe_minutes=TIMEFRAME_MINUTES,
-    ))
+    ), now_et)
     found: list[IntradayPattern] = []
     for symbol, prev_close in closes.items():
         df = bars_map.get(symbol)
