@@ -78,8 +78,10 @@ def run_backtest(
                 best = max(buy_signals, key=lambda s: s.confidence)
                 dollar_risk = capital * (risk_pct / 100)
                 risk_per_share = abs(best.entry - best.stop_loss)
-                if risk_per_share > 0:
-                    shares = int(dollar_risk / risk_per_share)
+                if risk_per_share > 0 and best.entry > 0:
+                    # No more shares than the capital buys: with a tight stop
+                    # the risk rule alone bought $106,401 of stock on $100,000.
+                    shares = min(int(dollar_risk / risk_per_share), int(capital / best.entry))
                     if shares > 0:
                         position = {
                             "entry": best.entry,
@@ -140,18 +142,33 @@ def run_backtest(
     )
 
 
+def _open_of(bar: pd.Series) -> float | None:
+    """The bar's open, when it has a usable one."""
+    try:
+        value = float(bar["open"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return value if value == value and value > 0 else None
+
+
 def _check_exit(bar: pd.Series, position: dict) -> float | None:
     """Check if exit conditions are met for the current bar.
 
-    Returns exit price if triggered, None otherwise.
+    Returns exit price if triggered, None otherwise. A bar that opens beyond
+    a level is filled at its open, which is where the order would trade: a
+    gap down through the stop sells at the open, not at the stop (a 30% gap
+    was booked as the planned loss of $2,000 where the open gave $31,093),
+    and a gap up through the target sells at the open.
     """
+    open_ = _open_of(bar)
+
     # Stop loss hit
     if bar["low"] <= position["stop_loss"]:
-        return position["stop_loss"]
+        return min(open_, position["stop_loss"]) if open_ is not None else position["stop_loss"]
 
     # Target hit
     if bar["high"] >= position["target"]:
-        return position["target"]
+        return max(open_, position["target"]) if open_ is not None else position["target"]
 
     return None
 
