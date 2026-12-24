@@ -1,7 +1,9 @@
 """AI Agent — 8 topic cards for the instrument page.
 
-Each topic has its own prompt. The system prompt is shared and cached
-so 8 button clicks on the same ticker benefit from prompt caching.
+Each topic has its own prompt and the system prompt is shared. (It is far
+shorter than the smallest prompt the API will cache, so nothing here is
+cached on the model's side: every card is a full-price call. The route keeps
+a finished answer for a day.)
 
 Requires ANTHROPIC_API_KEY. Returns a structured response with markdown
 body + token usage so the UI can render the message and the caller can
@@ -14,6 +16,40 @@ import logging
 import os
 
 logger = logging.getLogger("mse.ai_agent")
+
+# The whole app is served by one worker. The SDK's own defaults are a
+# 10-minute timeout tried three times: one stalled call could hold a request
+# thread for half an hour.
+MODEL_TIMEOUT_SECONDS = 60.0
+MODEL_RETRIES = 1
+CUT_OFF_NOTE = "[The answer was cut off at the length limit.]"
+
+
+def model_client(api_key: str):
+    """The Anthropic client every model call here uses: a bounded wait."""
+    import anthropic
+    return anthropic.Anthropic(api_key=api_key, timeout=MODEL_TIMEOUT_SECONDS, max_retries=MODEL_RETRIES)
+
+
+def answer_text(response) -> tuple[str, str | None]:
+    """(the answer's text, None), or ("", why there is no answer).
+
+    A response can end with no text at all (the tokens went on thinking), or
+    as a refusal. Either used to come back as an empty card with no "error",
+    which the routes then kept for a day (a week for a transcript)."""
+    reason = getattr(response, "stop_reason", None)
+    if reason == "refusal":
+        return "", "The model declined to answer this."
+    parts = [block.text for block in (response.content or [])
+             if getattr(block, "type", None) == "text" and getattr(block, "text", None)]
+    text = "\n\n".join(parts).strip()
+    if not text:
+        if reason == "max_tokens":
+            return "", "The model ran out of room before it wrote an answer. Try again."
+        return "", "The model returned no text. Try again."
+    if reason == "max_tokens":
+        text = f"{text}\n\n{CUT_OFF_NOTE}"
+    return text, None
 
 _SYSTEM_PROMPT = """You are an experienced equity research analyst helping
 a retail trader understand a specific US public company. You will answer
@@ -144,13 +180,12 @@ def run_agent(symbol: str, topic: str, company_name: str | None = None) -> dict:
     )
 
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        client = model_client(api_key)
         response = client.messages.create(
             model="claude-opus-4-7",
             max_tokens=16000,
             thinking={"type": "adaptive"},
             output_config={"effort": "medium"},
-            cache_control={"type": "ephemeral"},  # caches the stable system prompt
             system=_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -158,11 +193,11 @@ def run_agent(symbol: str, topic: str, company_name: str | None = None) -> dict:
         logger.warning("AI agent call failed for %s/%s: %s", symbol, topic, e)
         return {"error": f"API call failed: {e}"}
 
-    body_parts: list[str] = []
-    for block in response.content:
-        if getattr(block, "type", None) == "text":
-            body_parts.append(block.text)
-    markdown = "\n\n".join(body_parts).strip()
+    markdown, problem = answer_text(response)
+    if problem:
+        logger.warning("AI agent gave no answer for %s/%s: stop_reason=%s", symbol, topic,
+                       getattr(response, "stop_reason", None))
+        return {"error": problem}
 
     usage = response.usage
     return {

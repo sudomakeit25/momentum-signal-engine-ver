@@ -161,13 +161,24 @@ function Check({ c, symbol }: { c: MapCheck; symbol: string }) {
       {b && (
         <p className="text-zinc-400">
           Over the last {b.sessions} sessions ({fullDate(b.from)} to {fullDate(b.to)}), {symbol} closed 10% or
-          more up or down {b.happened} {b.happened === 1 ? "time" : "times"}. The next-session odds from the
-          previous close were{" "}
-          <span className={verdictTone(b.verdict)}>{b.verdict}</span>
-          {b.open_verdict && (
-            <>; odds from the open were <span className={verdictTone(b.open_verdict)}>{b.open_verdict}</span></>
+          more up or down {b.happened} {b.happened === 1 ? "time" : "times"}.{" "}
+          {b.verdict ? (
+            <>
+              The next-session odds from the previous close were{" "}
+              <span className={verdictTone(b.verdict)}>{b.verdict}</span>
+              {b.open_verdict && (
+                <>; odds from the open were <span className={verdictTone(b.open_verdict)}>{b.open_verdict}</span></>
+              )}
+              .
+            </>
+          ) : b.open_verdict ? (
+            <>
+              The odds from the open were <span className={verdictTone(b.open_verdict)}>{b.open_verdict}</span>.
+            </>
+          ) : (
+            // a stock that never closed 10% has no verdict: the sentence used to end "were ."
+            <>It has no such closes to judge the 10% odds by.</>
           )}
-          .
         </p>
       )}
       {c.bins && c.bins.length > 0 && (

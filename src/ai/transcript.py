@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 
+from src.ai.agent import answer_text, model_client
 from src.data import fmp_client
 
 logger = logging.getLogger("mse.transcript")
@@ -66,13 +67,15 @@ def summarize_transcript(symbol: str, quarter: int, year: int) -> dict:
     )
 
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        # No cache_control: this prompt is sent once (the route keeps the
+        # summary for a week), so writing the transcript to the model's
+        # prompt cache only added the cache-write premium to its input cost.
+        client = model_client(api_key)
         response = client.messages.create(
             model="claude-opus-4-7",
             max_tokens=16000,
             thinking={"type": "adaptive"},
             output_config={"effort": "medium"},
-            cache_control={"type": "ephemeral"},
             system=_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user_prompt}],
         )
@@ -80,10 +83,11 @@ def summarize_transcript(symbol: str, quarter: int, year: int) -> dict:
         logger.warning("transcript summary failed for %s Q%s %s: %s", symbol, quarter, year, e)
         return {"error": f"API call failed: {e}"}
 
-    body_parts: list[str] = []
-    for block in response.content:
-        if getattr(block, "type", None) == "text":
-            body_parts.append(block.text)
+    markdown, problem = answer_text(response)
+    if problem:
+        logger.warning("transcript summary gave no answer for %s Q%s %s: stop_reason=%s", symbol, quarter, year,
+                       getattr(response, "stop_reason", None))
+        return {"error": problem}
 
     usage = response.usage
     return {
@@ -91,7 +95,7 @@ def summarize_transcript(symbol: str, quarter: int, year: int) -> dict:
         "quarter": quarter,
         "year": year,
         "call_date": raw.get("date", "")[:10],
-        "markdown": "\n\n".join(body_parts).strip(),
+        "markdown": markdown,
         "transcript_truncated": truncated,
         "usage": {
             "input_tokens": usage.input_tokens,
