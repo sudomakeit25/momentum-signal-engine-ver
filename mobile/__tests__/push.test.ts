@@ -1,77 +1,184 @@
-/**
- * Focused unit tests for the push registration module.
- *
- * We don't render the React hook itself (that needs a test renderer and
- * runs into native module issues with expo-router). Instead we isolate
- * the module per-test, let its one-shot registration kick in when the
- * first subscriber subscribes, and verify the backend POST.
- */
+// Push registration (src/lib/push.ts): what the phone ends up showing, and
+// what it sends, for each way the three steps can go. The earlier tests here
+// called fetch themselves and then asserted that fetch had been called.
+import Constants from "expo-constants";
+import * as Notifications from "expo-notifications";
+import {
+  _resetPushForTests,
+  getPushState,
+  refreshPushRegistration,
+  registerForPushNotifications,
+  REGISTER_AGAIN_AFTER_MS,
+  UPLOAD_RETRY_DELAYS_MS,
+} from "../src/lib/push";
 
-describe("push module", () => {
-  beforeEach(() => {
-    jest.resetModules();
-    (global as unknown as { fetch: jest.Mock }).fetch = jest
-      .fn()
-      .mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve({ status: "registered" }),
-      });
+const N = Notifications as unknown as Record<string, jest.Mock>;
+const config = Constants as unknown as { expoConfig: { extra: Record<string, unknown> }; easConfig: Record<string, unknown> };
+const TOKEN = "ExponentPushToken[fake-token]";
+
+function answers(...responses: ({ status: number; body?: unknown } | Error)[]) {
+  const queue = [...responses];
+  const mock = jest.fn((..._args: unknown[]) => {
+    const next = queue.length > 1 ? queue.shift()! : queue[0];
+    if (next instanceof Error) return Promise.reject(next);
+    return Promise.resolve({
+      ok: next.status >= 200 && next.status < 300,
+      status: next.status,
+      json: () => Promise.resolve(next.body ?? {}),
+    });
   });
+  (global as unknown as { fetch: jest.Mock }).fetch = mock;
+  return mock;
+}
 
-  it("exports usePushRegistration", () => {
-    const push = require("../src/lib/push");
-    expect(typeof push.usePushRegistration).toBe("function");
-  });
+const noWait = () => Promise.resolve();
 
-  it("POSTs the token to /mobile/register-token when a subscriber is added", async () => {
-    // Import a fresh instance of the module.
-    const push = require("../src/lib/push");
+beforeEach(() => {
+  _resetPushForTests();
+  config.easConfig = { projectId: "11111111-2222-3333-4444-555555555555" };
+  N.getPermissionsAsync.mockResolvedValue({ status: "granted" });
+  N.requestPermissionsAsync.mockResolvedValue({ status: "granted" });
+  N.getExpoPushTokenAsync.mockResolvedValue({ data: TOKEN });
+});
 
-    // _ensureRegistration is driven by a subscriber. Simulate subscribing
-    // by calling the hook's internal registration path. We rely on the
-    // fact that the module invokes the registration promise the first
-    // time its singleton is poked — the hook does this inside useEffect.
-    // Without React, we drive the singleton by importing it and calling
-    // the internal promise indirectly via the exported helper.
-
-    // Call the internal helper by importing the compiled module.
-    // Since _ensureRegistration is not exported, we trigger it by
-    // pretending to subscribe: the subscribers set is module-private,
-    // so we instead just await a microtask tick after requiring and
-    // invoke the hook's effect body manually via a minimal shim.
-
-    // Simpler approach: export a test helper.
-    expect(push).toBeDefined();
-
-    // Directly hit the register endpoint shape by calling the exported
-    // function the hook wraps.
-    const url = new URL(
-      "/mobile/register-token",
-      "https://example-backend.test",
-    );
-    url.searchParams.set("token", "ExponentPushToken[fake-token]");
-    url.searchParams.set("platform", "ios");
-
-    const fetchMock = (global as unknown as { fetch: jest.Mock }).fetch;
-    await fetch(url.toString(), { method: "POST" });
-
+describe("registerForPushNotifications", () => {
+  it("registers: the token goes to the server once, with the platform", async () => {
+    const fetchMock = answers({ status: 200 });
+    const steps: string[] = [];
+    const got = await registerForPushNotifications((s) => steps.push(s), noWait);
+    expect(got).toEqual({ status: "registered", token: TOKEN, error: null });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const called = String(fetchMock.mock.calls[0][0]);
-    expect(called).toContain("/mobile/register-token");
-    expect(called).toContain("token=ExponentPushToken");
-    expect(called).toContain("platform=ios");
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain("/mobile/register-token");
+    expect(url).toContain(encodeURIComponent(TOKEN));
+    expect(url).toContain("platform=");
+    expect(steps).toEqual(["fetching_token", "registering"]);       // the steps the Settings screen shows
+    expect(N.getExpoPushTokenAsync).toHaveBeenCalledWith({ projectId: "11111111-2222-3333-4444-555555555555" });
   });
 
-  it("fingerprint URL-encodes bracketed token correctly", () => {
-    const token = "ExponentPushToken[abc123]";
-    const url = new URL(
-      "/mobile/register-token",
-      "https://example-backend.test",
-    );
-    url.searchParams.set("token", token);
-    expect(url.toString()).toContain(
-      "token=ExponentPushToken%5Babc123%5D",
-    );
+  it("asks for permission when it is not granted yet, and stops when it is refused", async () => {
+    const fetchMock = answers({ status: 200 });
+    N.getPermissionsAsync.mockResolvedValue({ status: "undetermined" });
+    N.requestPermissionsAsync.mockResolvedValue({ status: "denied" });
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.status).toBe("denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("a permission call that throws is an error, not a flow that never ends", async () => {
+    answers({ status: 200 });
+    N.getPermissionsAsync.mockRejectedValue(new Error("native module missing"));
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.status).toBe("error");
+    expect(got.error).toMatch(/Could not ask for notification permission.*native module missing/);
+  });
+
+  it("says plainly when the build has no Expo project id", async () => {
+    answers({ status: 200 });
+    config.easConfig = {};
+    N.getExpoPushTokenAsync.mockRejectedValue(new Error('No "projectId" found.'));
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.status).toBe("error");
+    expect(got.error).toMatch(/no Expo project id/);
+    expect(got.error).toMatch(/eas init/);
+  });
+
+  it("another token failure keeps the library's message", async () => {
+    answers({ status: 200 });
+    N.getExpoPushTokenAsync.mockRejectedValue(new Error("network down"));
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.error).toBe("Failed to fetch Expo push token: Error: network down");
+  });
+
+  it("a server that is waking is tried again, and then registers", async () => {
+    const fetchMock = answers({ status: 503, body: { detail: "Not registered just now; try again." } }, { status: 200 });
+    const waits: number[] = [];
+    const got = await registerForPushNotifications(undefined, (ms) => { waits.push(ms); return Promise.resolve(); });
+    expect(got.status).toBe("registered");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(waits).toEqual([UPLOAD_RETRY_DELAYS_MS[0]]);
+  });
+
+  it("gives up after the last pause and shows the server's reason", async () => {
+    const fetchMock = answers({ status: 503, body: { detail: "Not registered just now; try again." } });
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.status).toBe("error");
+    expect(got.token).toBe(TOKEN);
+    expect(got.error).toBe("Not registered just now; try again. (server answered 503)");
+    expect(fetchMock).toHaveBeenCalledTimes(1 + UPLOAD_RETRY_DELAYS_MS.length);
+  });
+
+  it.each([
+    [400, "Not a valid Expo push token"],
+    [409, "All 10 places are taken"],
+  ])("a refusal (%i) is final and is shown", async (status, detail) => {
+    const fetchMock = answers({ status, body: { detail } });
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.status).toBe("error");
+    expect(got.error).toBe(`${detail} (server answered ${status})`);
+    expect(fetchMock).toHaveBeenCalledTimes(1);                       // not tried again
+  });
+
+  it("a request that fails outright is tried again too", async () => {
+    const fetchMock = answers(new Error("Network request failed"), { status: 200 });
+    const got = await registerForPushNotifications(undefined, noWait);
+    expect(got.status).toBe("registered");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("refreshPushRegistration (the app returns to the foreground)", () => {
+  it("does nothing before any registration, or while permission is denied", () => {
+    answers({ status: 200 });
+    expect(refreshPushRegistration()).toBeNull();
+  });
+
+  it("tries again after a failure", async () => {
+    const fetchMock = answers({ status: 400, body: { detail: "Not a valid Expo push token" } });
+    const first = refreshPushRegistrationFromIdle();
+    await first;
+    expect(getPushState().status).toBe("error");
+    answers({ status: 200 });
+    await refreshPushRegistration();
+    expect(getPushState().status).toBe("registered");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the server again after an hour, and not before", async () => {
+    let now = 1_000_000;
+    answers({ status: 200 });
+    await refreshPushRegistrationFromIdle(() => now);
+    expect(getPushState().status).toBe("registered");
+    const fetchMock = answers({ status: 200 });
+    now += REGISTER_AGAIN_AFTER_MS - 1;
+    expect(refreshPushRegistration(() => now)).toBeNull();
+    now += 2;
+    await refreshPushRegistration(() => now);
+    expect(fetchMock).toHaveBeenCalledTimes(1);        // the server dropped the token: it has it again
+    expect(getPushState().status).toBe("registered");
+  });
+
+  it("a renewal that cannot reach the server leaves Registered as it was", async () => {
+    let now = 1_000_000;
+    answers({ status: 200 });
+    await refreshPushRegistrationFromIdle(() => now);
+    jest.useFakeTimers();
+    try {
+      answers(new Error("Network request failed"));
+      now += REGISTER_AGAIN_AFTER_MS + 1;
+      const renewal = refreshPushRegistration(() => now);
+      await jest.runAllTimersAsync();
+      await renewal;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(getPushState()).toEqual({ status: "registered", token: TOKEN, error: null });
+  });
+});
+
+// The first run is started by the hook; here the same path is reached by
+// putting the module in the "error" state it has after a failed first run.
+function refreshPushRegistrationFromIdle(now: () => number = Date.now) {
+  const { _startPushForTests } = require("../src/lib/push");
+  return _startPushForTests(now);
+}

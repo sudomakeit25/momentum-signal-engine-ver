@@ -20,8 +20,26 @@ export const REQUEST_TIMEOUT_MS = 60_000;
 /** A symbol as one path segment ("BTC/USD" must not become two). */
 const seg = (s: string) => encodeURIComponent(s);
 
+/** fetch with the time limit. `what` names the request in the error text. */
+export async function timedFetch(url: string, method: "GET" | "POST" = "GET", what: string = url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  // (under node, in tests, a pending timer keeps the process alive; on the phone this is a no-op)
+  (timer as unknown as { unref?: () => void }).unref?.();
+  try {
+    return await fetch(url, { method, signal: controller.signal });
+  } catch (e) {
+    if (controller.signal.aborted) {
+      throw new Error(`The server did not answer in ${REQUEST_TIMEOUT_MS / 1000} seconds: ${what}`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The reason the server gave for a refusal (FastAPI's `detail`), if any. */
-async function reasonOf(resp: { json: () => Promise<unknown> }): Promise<string> {
+export async function reasonOf(resp: { json: () => Promise<unknown> }): Promise<string> {
   try {
     const body = (await resp.json()) as { detail?: unknown } | null;
     const d = body?.detail;
@@ -44,21 +62,7 @@ async function request<T>(
       if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     }
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  // (under node, in tests, a pending timer keeps the process alive; on the phone this is a no-op)
-  (timer as unknown as { unref?: () => void }).unref?.();
-  let resp: Awaited<ReturnType<typeof fetch>>;
-  try {
-    resp = await fetch(url.toString(), { method, signal: controller.signal });
-  } catch (e) {
-    if (controller.signal.aborted) {
-      throw new Error(`The server did not answer in ${REQUEST_TIMEOUT_MS / 1000} seconds: ${path}`);
-    }
-    throw e;
-  } finally {
-    clearTimeout(timer);
-  }
+  const resp = await timedFetch(url.toString(), method, path);
   if (!resp.ok) {
     // The server says why it refused ("The watchlist is full", "Trade not
     // found."); only the status used to be shown.

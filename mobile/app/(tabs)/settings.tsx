@@ -2,7 +2,7 @@ import { Linking, ScrollView, StyleSheet, Text, View, Pressable, Alert } from "r
 import { Link } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Constants from "expo-constants";
-import { API_BASE } from "../../src/lib/api";
+import { API_BASE, timedFetch } from "../../src/lib/api";
 import { COMMUNITY_FEED_ENABLED } from "../../src/lib/flags";
 import { usePushRegistration } from "../../src/lib/push";
 import { colors, radius, spacing } from "../../src/lib/theme";
@@ -22,9 +22,10 @@ export default function SettingsScreen() {
   async function sendTest() {
     try {
       const url = new URL("/mobile/test-push", API_BASE);
-      const resp = await fetch(url.toString(), { method: "POST" });
+      const resp = await timedFetch(url.toString(), "POST", "/mobile/test-push");
       const json = await resp.json();
-      Alert.alert("Test push", JSON.stringify(json, null, 2));
+      // the server's sentence when it has one (why a second test was held back), the answer as it is otherwise
+      Alert.alert("Test push", typeof json?.message === "string" ? json.message : JSON.stringify(json, null, 2));
     } catch (e) {
       Alert.alert("Test push failed", String(e));
     }
@@ -121,8 +122,9 @@ export default function SettingsScreen() {
           <Text style={styles.btnText}>Send test push</Text>
         </Pressable>
         <Text style={styles.muted}>
-          Uses Expo push (no Apple/Google keys needed). Works only on a
-          physical device — the simulator is rejected by Apple.
+          Delivered through Expo to Apple&apos;s and Google&apos;s push services, with
+          this app&apos;s own credentials (set up in the Expo project). Works
+          only on a physical device.
         </Text>
       </View>
       </ScrollView>

@@ -8,13 +8,23 @@
 //
 // State is surfaced as { status, token, error } so the Settings
 // screen can display progress.
+//
+// Registration used to be tried once per app process. A server that was
+// asleep (503, or no answer) left "Error" until the app was killed and
+// reopened; a thrown permission call left "Requesting permission..." for
+// good; the server's reason for a refusal was never shown; and a token the
+// server had dropped (Expo said the device was unregistered) was never sent
+// again, while the phone went on showing "Registered". Now: a failed upload
+// is tried again after a pause, registration runs again when the app comes
+// back to the foreground after a failure, and a registered phone tells the
+// server again once an hour on return.
 
 import { useEffect, useState } from "react";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
-import { API_BASE } from "./api";
+import { API_BASE, reasonOf, timedFetch } from "./api";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -42,7 +52,40 @@ export type PushState = {
   error: string | null;
 };
 
-async function registerForPushNotifications(): Promise<PushState> {
+/** Pauses before the upload is tried again (the free host takes about 45 seconds to wake). */
+export const UPLOAD_RETRY_DELAYS_MS = [5_000, 20_000];
+/** A registered phone tells the server again this often, when the app returns to the foreground. */
+export const REGISTER_AGAIN_AFTER_MS = 60 * 60 * 1000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+type Upload = { ok: true } | { ok: false; error: string; again: boolean };
+
+/** One upload of the token. `again` says whether trying again can help. */
+async function uploadToken(token: string): Promise<Upload> {
+  try {
+    const url = new URL("/mobile/register-token", API_BASE);
+    url.searchParams.set("token", token);
+    url.searchParams.set("platform", Platform.OS);
+    const resp = await timedFetch(url.toString(), "POST", "/mobile/register-token");
+    if (resp.ok) return { ok: true };
+    // The server says why: "Not a valid Expo push token" (400), "All 10
+    // places are taken" (409), "Not registered just now; try again." (503).
+    const why = await reasonOf(resp);
+    return {
+      ok: false,
+      error: why ? `${why} (server answered ${resp.status})` : `Backend returned ${resp.status}`,
+      again: resp.status >= 500,
+    };
+  } catch (e) {
+    return { ok: false, error: `Backend request failed: ${String(e)}`, again: true };
+  }
+}
+
+export async function registerForPushNotifications(
+  report: (status: Status) => void = () => {},
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<PushState> {
   if (!Device.isDevice) {
     return {
       status: "unsupported",
@@ -63,11 +106,17 @@ async function registerForPushNotifications(): Promise<PushState> {
     }
   }
 
-  const existing = await Notifications.getPermissionsAsync();
-  let status = existing.status;
-  if (status !== "granted") {
-    const req = await Notifications.requestPermissionsAsync();
-    status = req.status;
+  let status: string;
+  try {
+    const existing = await Notifications.getPermissionsAsync();
+    status = existing.status;
+    if (status !== "granted") {
+      const req = await Notifications.requestPermissionsAsync();
+      status = req.status;
+    }
+  } catch (e) {
+    // (a throw here used to reject the whole flow: "Requesting permission..." for good)
+    return { status: "error", token: null, error: `Could not ask for notification permission: ${String(e)}` };
   }
   if (status !== "granted") {
     return {
@@ -82,6 +131,7 @@ async function registerForPushNotifications(): Promise<PushState> {
     Constants.easConfig?.projectId ||
     undefined;
 
+  report("fetching_token");
   let tokenData;
   try {
     tokenData = await Notifications.getExpoPushTokenAsync(
@@ -91,39 +141,34 @@ async function registerForPushNotifications(): Promise<PushState> {
     return {
       status: "error",
       token: null,
-      error: `Failed to fetch Expo push token: ${String(e)}`,
+      error: projectId
+        ? `Failed to fetch Expo push token: ${String(e)}`
+        : // the commonest cause, said plainly: without it no build of this app can get a token
+          "This build has no Expo project id (extra.eas.projectId in app.json), so it cannot get a push token. " +
+          `Run "eas init", add the push credentials, and rebuild. (${String(e)})`,
     };
   }
   const token = tokenData.data;
 
-  // Register with our backend.
-  try {
-    const url = new URL("/mobile/register-token", API_BASE);
-    url.searchParams.set("token", token);
-    url.searchParams.set("platform", Platform.OS);
-    const resp = await fetch(url.toString(), { method: "POST" });
-    if (!resp.ok) {
-      return {
-        status: "error",
-        token,
-        error: `Backend returned ${resp.status}`,
-      };
-    }
-  } catch (e) {
-    return {
-      status: "error",
-      token,
-      error: `Backend request failed: ${String(e)}`,
-    };
+  // Register with our backend, trying again after a pause when the server
+  // was asleep or failed; a refusal (400, 409) is final.
+  report("registering");
+  let last: Upload = await uploadToken(token);
+  for (const delay of UPLOAD_RETRY_DELAYS_MS) {
+    if (last.ok || !last.again) break;
+    await wait(delay);
+    last = await uploadToken(token);
   }
+  if (!last.ok) return { status: "error", token, error: last.error };
 
   return { status: "registered", token, error: null };
 }
 
-// Module-level state — run the registration flow exactly once per process
-// and let every hook subscriber observe the final result.
+// Module-level state: one registration flow at a time, and every hook
+// subscriber observes its progress and result.
 let _cached: PushState = { status: "idle", token: null, error: null };
-let _promise: Promise<PushState> | null = null;
+let _running: Promise<PushState> | null = null;
+let _registeredAt = 0;
 const _subscribers = new Set<(s: PushState) => void>();
 
 function _publish(s: PushState) {
@@ -131,14 +176,48 @@ function _publish(s: PushState) {
   for (const fn of _subscribers) fn(s);
 }
 
-function _ensureRegistration(): Promise<PushState> {
-  if (_promise) return _promise;
-  _publish({ ..._cached, status: "requesting_permission" });
-  _promise = registerForPushNotifications().then((result) => {
-    _publish(result);
-    return result;
-  });
-  return _promise;
+function _run(quiet: boolean, now: () => number): Promise<PushState> {
+  if (_running) return _running;
+  const before = _cached;
+  if (!quiet) _publish({ ..._cached, status: "requesting_permission", error: null });
+  const report = quiet ? () => {} : (status: Status) => _publish({ ..._cached, status });
+  _running = registerForPushNotifications(report)
+    .catch((e): PushState => ({ status: "error", token: null, error: String(e) }))
+    .then((result) => {
+      _running = null;
+      if (result.status === "registered") _registeredAt = now();
+      // A quiet renewal that could not reach the server leaves "Registered" as it was.
+      _publish(quiet && result.status === "error" && before.status === "registered" ? before : result);
+      return result;
+    });
+  return _running;
+}
+
+/** Called when the app returns to the foreground: try again after a
+ *  failure, and tell the server again when the last time was long ago (it
+ *  drops a token Expo reports as unregistered, and keeps only 10 phones). */
+export function refreshPushRegistration(now: () => number = Date.now): Promise<PushState> | null {
+  if (_running) return _running;
+  if (_cached.status === "error") return _run(false, now);
+  if (_cached.status === "registered" && now() - _registeredAt >= REGISTER_AGAIN_AFTER_MS) return _run(true, now);
+  return null;
+}
+
+/** For tests: forget everything. */
+export function _resetPushForTests() {
+  _cached = { status: "idle", token: null, error: null };
+  _running = null;
+  _registeredAt = 0;
+  _subscribers.clear();
+}
+
+/** For tests: the first run, as the hook starts it. */
+export function _startPushForTests(now: () => number = Date.now): Promise<PushState> {
+  return _run(false, now);
+}
+
+export function getPushState(): PushState {
+  return _cached;
 }
 
 export function usePushRegistration(): PushState {
@@ -146,9 +225,13 @@ export function usePushRegistration(): PushState {
 
   useEffect(() => {
     _subscribers.add(setState);
-    _ensureRegistration();
+    if (_cached.status === "idle") _run(false, Date.now);
+    const sub = AppState.addEventListener("change", (appState) => {
+      if (appState === "active") refreshPushRegistration();
+    });
     return () => {
       _subscribers.delete(setState);
+      sub.remove();
     };
   }, []);
 

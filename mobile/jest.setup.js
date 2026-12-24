@@ -15,7 +15,8 @@ jest.mock("expo-constants", () => ({
       extra: { apiBase: "https://example-backend.test" },
       version: "0.1.0",
     },
-    easConfig: {},
+    // a build has its Expo project id here (or under expoConfig.extra.eas); without one no token can be had
+    easConfig: { projectId: "00000000-0000-0000-0000-000000000000" },
   },
 }));
 
