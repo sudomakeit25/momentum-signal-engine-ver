@@ -26,14 +26,16 @@ function whenLabel(t: number): string {
 }
 
 export function IntradayReversalsWidget() {
-  // dataUpdatedAt is when this list was fetched (every minute): "now" without reading the clock while rendering
-  const { data, isLoading, dataUpdatedAt } = useIntradayPatterns();
+  // "Now" without reading the clock while rendering: the time of the last
+  // fetch, which runs every minute. A failed fetch counts too, or a batch
+  // kept through an outage would read live for as long as the tab stayed open.
+  const { data, isLoading, dataUpdatedAt, errorUpdatedAt } = useIntradayPatterns();
   const patterns = data?.patterns ?? [];
 
   if (isLoading) return null;
   if (!patterns.length) return null;
   const newest = newestDetection(patterns);
-  const live = isLive(newest, dataUpdatedAt);
+  const live = isLive(newest, Math.max(dataUpdatedAt, errorUpdatedAt));
 
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-900/50">

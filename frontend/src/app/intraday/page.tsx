@@ -94,6 +94,12 @@ export default function IntradayMoversPage() {
 
       <AutoTraderPanel />
 
+      {error && data && (
+        <div role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-300">
+          The last refresh failed ({error.message}). What is shown below may be out of date.
+        </div>
+      )}
+
       {isLoading ? (
         <div className="space-y-2">
           {Array.from({ length: 8 }).map((_, i) => (

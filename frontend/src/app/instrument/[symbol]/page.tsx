@@ -133,7 +133,7 @@ function fmtMoney(n: number) {
   if (!n) return "--";
   // by size, whatever the sign: a negative (CapEx, a loss, net insider selling) printed as "$-10959000000.00"
   const a = Math.abs(n);
-  const sign = n < 0 ? "-" : "";
+  const sign = n < 0 && a >= 0.005 ? "-" : "";      // not "-$0.00"
   if (a >= 1e12) return `${sign}$${(a / 1e12).toFixed(2)}T`;
   if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(2)}B`;
   if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1)}M`;

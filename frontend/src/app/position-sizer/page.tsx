@@ -51,6 +51,8 @@ export default function PositionSizerPage() {
     : 0;
   const span = riskPerShare + rewardPerShare;
   const riskWidth = span > 0 ? (riskPerShare / span) * 100 : 50;
+  const noRisk = !!data && riskPerShare === 0;
+  const wrongSide = !!data && !noRisk && rewardPerShare === 0;
   const pctOfEntry = (v: number) =>
     data && data.entry_price > 0 ? ((v / data.entry_price) * 100).toFixed(1) : "0.0";
 
@@ -152,6 +154,16 @@ export default function PositionSizerPage() {
         <div className="space-y-4">
           {data && (
             <>
+              {noRisk && (
+                <div role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-300">
+                  The stop is at the entry price, so there is no risk per share to size a position from.
+                </div>
+              )}
+              {wrongSide && (
+                <div role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-300">
+                  The target is on the wrong side of the entry for a {short ? "short" : "long"}: there is no reward to draw.
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <Card className="border-zinc-800 bg-zinc-900/50">
                   <CardContent className="p-4">
