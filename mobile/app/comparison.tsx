@@ -38,6 +38,7 @@ export default function ComparisonScreen() {
   });
 
   const loading = queries.some((q) => q.isLoading);
+  const failed = queries.find((q) => q.isError && !q.data);
   const barsA = queries[0].data?.bars ?? [];
   const barsB = queries[1].data?.bars ?? [];
 
@@ -114,6 +115,16 @@ export default function ComparisonScreen() {
         {loading ? (
           <View style={{ alignItems: "center", padding: spacing.xl }}>
             <ActivityIndicator color={colors.primary} />
+          </View>
+        ) : failed ? (
+          // a failed request used to read "No chart data."
+          <View style={styles.card}>
+            <Text style={[styles.muted, { color: colors.amber }]}>
+              The prices could not be loaded: {(failed.error as Error)?.message}
+            </Text>
+            <Pressable onPress={() => queries.forEach((q) => q.refetch())} accessibilityRole="button">
+              <Text style={{ color: colors.primary, fontWeight: "600", marginTop: spacing.sm }}>Try again</Text>
+            </Pressable>
           </View>
         ) : (
           <CompareChart

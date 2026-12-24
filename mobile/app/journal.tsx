@@ -47,6 +47,16 @@ export default function JournalScreen() {
 
         {trades.isLoading ? (
           <ActivityIndicator color={colors.primary} />
+        ) : trades.isError && !trades.data ? (
+          // a failed load used to read "No trades yet."
+          <View>
+            <Text style={[styles.muted, { color: colors.amber }]}>
+              The journal could not be loaded: {(trades.error as Error)?.message}
+            </Text>
+            <Pressable onPress={() => { trades.refetch(); stats.refetch(); }} accessibilityRole="button">
+              <Text style={{ color: colors.primary, fontWeight: "600", marginTop: spacing.sm }}>Try again</Text>
+            </Pressable>
+          </View>
         ) : !trades.data || trades.data.length === 0 ? (
           <Text style={styles.muted}>
             No trades yet. Add one manually or import from Alpaca via the web

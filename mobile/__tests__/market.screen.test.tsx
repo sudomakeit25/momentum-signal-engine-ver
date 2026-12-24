@@ -230,6 +230,19 @@ describe("MarketScreen", () => {
     expect(getByText(/^V-reversal · BUY · move -6\.0% · \+3\.9% off low · stop \$45\.05 · target \$50\.30$/)).toBeTruthy();
   });
 
+  it("says how many cards could not be loaded when the server is down", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn(() =>
+      Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }));
+    const { findByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/^9 of 9 cards could not be loaded\. Pull down to try again\.$/, {}, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it("says nothing of the kind when everything loaded", async () => {
+    const { findByText, queryByText } = renderWithProviders(<MarketScreen />);
+    expect(await findByText(/UP OVERNIGHT · LAST 100 NIGHTS/)).toBeTruthy();
+    expect(queryByText(/cards could not be loaded/)).toBeNull();
+  });
+
   it("says a batch from the last session is not live, and when it was seen", async () => {
     // The stored batch has no expiry: on a Saturday the card listed Friday's patterns with nothing to say so.
     const { findByText } = renderWithProviders(<MarketScreen />);

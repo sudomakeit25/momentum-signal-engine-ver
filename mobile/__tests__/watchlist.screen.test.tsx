@@ -41,7 +41,8 @@ describe("WatchlistScreen", () => {
     const removes = getAllByText("✕");
     expect(removes.length).toBe(3);
     fireEvent.press(removes[1]);
-    await waitFor(() => expect(queryByText("NVDA")).toBeNull());
+    // (the row leaves about 350 ms after the tap; the default 1 s wait failed on a busy machine)
+    await waitFor(() => expect(queryByText("NVDA")).toBeNull(), { timeout: 5000 });
     // It names the stock to remove; the server takes it off its stored list.
     // (It used to send its whole copy of the list back.)
     const fetchMock = (global as unknown as { fetch: jest.Mock }).fetch;

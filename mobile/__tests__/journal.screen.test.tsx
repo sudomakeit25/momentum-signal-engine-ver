@@ -50,6 +50,17 @@ describe("JournalScreen", () => {
     expect(queryByText("0.0%")).toBeNull();
   });
 
+  it("says when the journal could not be loaded, and loads it on Try again", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn(() =>
+      Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({ detail: "The journal could not be read just now." }) }));
+    const ui = renderWithProviders(<JournalScreen />);
+    expect(await ui.findByText(/The journal could not be loaded: The journal could not be read just now\./)).toBeTruthy();
+    expect(ui.queryByText(/No trades yet/)).toBeNull();
+    install();
+    fireEvent.press(ui.getByText("Try again"));
+    expect(await ui.findByText("Close Trade")).toBeTruthy();
+  });
+
   async function openCloseDialog(ui: ReturnType<typeof renderWithProviders>, typed: string) {
     fireEvent.press(await ui.findByText("Close Trade"));
     fireEvent.changeText(await ui.findByPlaceholderText("0.00"), typed);

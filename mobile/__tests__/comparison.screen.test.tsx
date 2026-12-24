@@ -30,6 +30,14 @@ describe("ComparisonScreen", () => {
     expect(getByText(/\+20\.0+%/)).toBeTruthy();         // QQQ from the 6th: 20 to 24
   });
 
+  it("says when the prices could not be loaded (it read \"No chart data.\")", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn(() =>
+      Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }));
+    const { findByText, queryByText } = renderWithProviders(<ComparisonScreen />);
+    expect(await findByText(/The prices could not be loaded: API error 500/)).toBeTruthy();
+    expect(queryByText("No chart data.")).toBeNull();
+  });
+
   it("says there is nothing to draw when the two share no day", async () => {
     (global as unknown as { fetch: jest.Mock }).fetch = jest.fn((url: string) =>
       Promise.resolve({

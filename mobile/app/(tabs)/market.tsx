@@ -133,6 +133,19 @@ export default function MarketScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {(() => {
+          // A card whose request failed draws nothing, so with the server
+          // down this tab was a few lines and no word of why.
+          const all = [breadth, regime, sectors, signals, darkPool, optionsFlow, intraday, cyclicals, squeeze];
+          const failed = all.filter((q) => q.isError && q.data === undefined).length;
+          return failed > 0 ? (
+            <View style={[styles.card, { borderColor: colors.amber, borderWidth: 1 }]}>
+              <Text style={{ color: colors.amber, fontSize: 12 }}>
+                {failed} of {all.length} cards could not be loaded. Pull down to try again.
+              </Text>
+            </View>
+          ) : null;
+        })()}
         <IntradayCard
           data={intraday.data?.patterns ?? []}
           loading={intraday.isLoading}

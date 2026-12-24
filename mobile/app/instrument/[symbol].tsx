@@ -1321,6 +1321,8 @@ function NewsSection({ symbol }: { symbol: string }) {
     queryFn: () => api.news(symbol),
   });
   if (q.isLoading) return <Loading />;
+  // a failed request used to read "No news mentioning NVDA."
+  if (q.isError && !q.data) return <ErrorCard message={`News could not be loaded: ${(q.error as Error)?.message}`} />;
   const items = q.data?.articles ?? [];
   if (items.length === 0) {
     return <ErrorCard message={`No news mentioning ${symbol}.`} />;
@@ -1891,6 +1893,8 @@ function InsiderSection({ symbol }: { symbol: string }) {
     queryFn: () => api.insiderTrades(symbol),
   });
   if (q.isLoading) return <Loading />;
+  // a failed request used to read "No insider trades reported for this symbol."
+  if (q.isError && !q.data) return <ErrorCard message={`Insider trades could not be loaded: ${(q.error as Error)?.message}`} />;
   const trades = q.data?.trades ?? [];
   if (trades.length === 0) {
     return (
