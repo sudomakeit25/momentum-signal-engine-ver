@@ -116,7 +116,8 @@ describe("WatchlistScreen: pulls and removals", () => {
     expect(ui.getByText("NVDA")).toBeTruthy();
     fail = false;
     await act(async () => { await control(ui).props.onRefresh(); });
-    await waitFor(() => expect(ui.queryByText(/Not refreshed/)).toBeNull());
+    // (the pull's result reaches the screen after the act above has ended: the default 1 s failed on a busy machine)
+    await waitFor(() => expect(ui.queryByText(/Not refreshed/)).toBeNull(), { timeout: 5000 });
     expect(ui.getByText("NVDA")).toBeTruthy();
   });
 
@@ -199,5 +200,65 @@ describe("WatchlistScreen: pulls and removals", () => {
     await act(async () => { await pause(150); });
     expect(ui.getByText("NVDA")).toBeTruthy();
     expect(ui.getAllByText("✕")).toHaveLength(3);
+  });
+
+  it("two removals in flight: each stays gone until its own answer, through a pull and the other's answer", async () => {
+    let state = ["AAPL", "NVDA", "RKLB", "AMD"];
+    const waiting: Record<string, () => void> = {};
+    setFetch((url, init) => {
+      if (init?.method === "POST") {
+        const symbol = new URL(String(url)).searchParams.get("remove") as string;
+        return new Promise((res) => {
+          waiting[symbol] = () => {
+            state = state.filter((s) => s !== symbol);
+            res(ok({ status: "saved", symbols: state }));
+          };
+        });
+      }
+      return Promise.resolve(ok([...state]));
+    });
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText("AMD");
+    fireEvent.press(ui.getAllByText("✕")[1]);                               // NVDA
+    await waitFor(() => expect(ui.queryByText("NVDA")).toBeNull(), { timeout: 5000 });
+    fireEvent.press(ui.getAllByText("✕")[1]);                               // RKLB, now the second row
+    await waitFor(() => expect(ui.queryByText("RKLB")).toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(Object.keys(waiting).sort()).toEqual(["NVDA", "RKLB"]), { timeout: 5000 });
+    // neither is answered: the server still has all four, and a pull reads them
+    await act(async () => { await control(ui).props.onRefresh(); await pause(40); });
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.queryByText("RKLB")).toBeNull();
+    // NVDA's removal is answered; RKLB's is not, and the server's list still has it
+    await act(async () => { waiting.NVDA(); await pause(100); });
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.queryByText("RKLB")).toBeNull();
+    await act(async () => { waiting.RKLB(); await pause(100); });
+    expect(ui.queryByText("RKLB")).toBeNull();
+    expect(ui.getByText("AAPL")).toBeTruthy();
+    expect(ui.getByText("AMD")).toBeTruthy();
+    expect(ui.getAllByText("✕")).toHaveLength(2);
+  });
+
+  it("removing the last symbol shows the empty state, and a pull before the answer leaves it empty", async () => {
+    let state = ["NVDA"];
+    let releasePost: () => void = () => {};
+    setFetch((_url, init) => {
+      if (init?.method === "POST") {
+        return new Promise((res) => {
+          releasePost = () => { state = []; res(ok({ status: "saved", symbols: state })); };
+        });
+      }
+      return Promise.resolve(ok([...state]));
+    });
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText("NVDA");
+    fireEvent.press(ui.getAllByText("✕")[0]);
+    await ui.findByText(/No symbols watched yet/, {}, { timeout: 5000 });
+    await act(async () => { await control(ui).props.onRefresh(); await pause(40); });   // the server still has NVDA
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.getByText(/No symbols watched yet/)).toBeTruthy();
+    await act(async () => { releasePost(); await pause(100); });
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.getByText(/No symbols watched yet/)).toBeTruthy();
   });
 });
