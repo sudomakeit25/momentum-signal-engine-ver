@@ -668,8 +668,12 @@ def sector_performance():
     # otherwise be shown with its last move as if it happened today: one such
     # member, up 40% on its last day, turned a sector that was down 1% green
     # and was named its leader.
+    # The newest session is the newest among the members, which come from one
+    # request. Not SPY's: it is fetched and cached on its own, so in the
+    # morning it can be a session ahead of the members' cached bars, and
+    # every member would be left out until those are fetched again.
     spy_ok = spy_df is not None and not spy_df.empty
-    days = [d for d in [_bar_day(spy_df) if spy_ok else None, *(_bar_day(bars_map.get(s)) for s in every)] if d]
+    days = [d for d in (_bar_day(bars_map.get(s)) for s in every) if d]
     latest = max(days) if days else None
 
     sectors = []

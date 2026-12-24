@@ -168,14 +168,25 @@ class TestStaleMembers:
         tech = by_sector(client.get("/sectors").json())["Tech"]
         assert tech["count"] == 1 and tech["avg_change_pct"] == 2.0
 
-    def test_the_newest_session_is_taken_from_spy_as_well(self, api):
-        """Early in the day only SPY may have today's bar: yesterday's moves are not shown as today's."""
+    def test_spy_being_a_session_ahead_does_not_empty_the_page(self, api):
+        """SPY is fetched and cached on its own. In the morning it can have
+        today's bar while the members' cached bars still end yesterday: the
+        members' own newest session is what counts."""
         client, world = api
         world["spy"] = bars(0.1, 0.0005, end="2026-12-23")
-        world["bars"] = {"AAA": bars(2.0, end="2026-12-22"), "EEE": bars(1.0, end="2026-12-22")}
-        assert client.get("/sectors").json() == []
+        world["bars"] = {"AAA": bars(2.0, end="2026-12-22"), "BBB": bars(4.0, end="2026-12-22"),
+                         "CCC": bars(40.0, end="2026-11-10")}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0
 
-    def test_without_spy_the_newest_session_is_the_newest_among_the_members(self, api):
+    def test_spy_being_a_session_behind_changes_nothing(self, api):
+        client, world = api
+        world["spy"] = bars(0.1, 0.0005, end="2026-12-22")
+        world["bars"] = {"AAA": bars(2.0), "BBB": bars(4.0), "CCC": bars(40.0, end="2026-12-22")}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0
+
+    def test_without_spy_it_works_the_same(self, api):
         client, world = api
         world["spy"] = pd.DataFrame()
         world["bars"] = {"AAA": bars(2.0), "BBB": bars(40.0, end="2026-11-10")}
