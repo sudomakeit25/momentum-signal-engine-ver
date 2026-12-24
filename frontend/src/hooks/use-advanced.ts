@@ -5,13 +5,16 @@ import { apiFetch } from "@/lib/api";
 
 // Signal scanners
 export function useVix() { return useQuery({ queryKey: ["vix"], queryFn: () => apiFetch<Record<string, unknown>>("/signals/vix"), refetchInterval: 5 * 60_000 }); }
-export function useGaps(minGap = 2) { return useQuery({ queryKey: ["gaps", minGap], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/gaps", { min_gap: minGap }) }); }
-export function useUnusualVolume(minRatio = 3) { return useQuery({ queryKey: ["unusual-vol", minRatio], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/unusual-volume", { min_ratio: minRatio }) }); }
-export function useShortSqueeze() { return useQuery({ queryKey: ["short-squeeze"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/short-squeeze") }); }
-export function useBollingerSqueeze() { return useQuery({ queryKey: ["bb-squeeze"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/bollinger-squeeze") }); }
-export function useMacdDivergence() { return useQuery({ queryKey: ["macd-div"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/macd-divergence") }); }
-export function useEmaCrosses() { return useQuery({ queryKey: ["ema-crosses"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/ema-crosses") }); }
-export function useAtrRanking() { return useQuery({ queryKey: ["atr-ranking"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/atr-ranking") }); }
+// Each of these is a scan of the whole universe (about 150 single-symbol requests on a cold cache).
+// `enabled` lets a page ask only for the tab that is open: the Advanced Signals page used to start all
+// seven on arrival, to show one.
+export function useGaps(minGap = 2, enabled = true) { return useQuery({ queryKey: ["gaps", minGap], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/gaps", { min_gap: minGap }), enabled }); }
+export function useUnusualVolume(minRatio = 3, enabled = true) { return useQuery({ queryKey: ["unusual-vol", minRatio], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/unusual-volume", { min_ratio: minRatio }), enabled }); }
+export function useShortSqueeze(enabled = true) { return useQuery({ queryKey: ["short-squeeze"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/short-squeeze"), enabled }); }
+export function useBollingerSqueeze(enabled = true) { return useQuery({ queryKey: ["bb-squeeze"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/bollinger-squeeze"), enabled }); }
+export function useMacdDivergence(enabled = true) { return useQuery({ queryKey: ["macd-div"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/macd-divergence"), enabled }); }
+export function useEmaCrosses(enabled = true) { return useQuery({ queryKey: ["ema-crosses"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/ema-crosses"), enabled }); }
+export function useAtrRanking(enabled = true) { return useQuery({ queryKey: ["atr-ranking"], queryFn: () => apiFetch<Record<string, unknown>[]>("/signals/atr-ranking"), enabled }); }
 
 // Per-symbol analysis
 export function useFibonacci(symbol: string) { return useQuery({ queryKey: ["fib", symbol], queryFn: () => apiFetch<Record<string, unknown>>(`/analysis/fibonacci/${symbol}`), enabled: !!symbol }); }

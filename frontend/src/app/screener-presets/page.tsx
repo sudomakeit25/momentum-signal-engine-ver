@@ -13,7 +13,7 @@ type Match = {
   symbol: string;
   price: number;
   change_pct: number;
-  score: number;
+  score: number | null;   // null: the momentum scan did not score this stock
   relative_strength: number;
   note: string;
 };
@@ -101,7 +101,7 @@ export default function ScreenerPresetsPage() {
                     {m.change_pct >= 0 ? "+" : ""}
                     {m.change_pct.toFixed(1)}%
                   </td>
-                  <td className="px-3 py-2 text-right font-mono text-amber-400">{m.score.toFixed(0)}</td>
+                  <td className="px-3 py-2 text-right font-mono text-amber-400">{m.score == null ? "-" : m.score.toFixed(0)}</td>
                   <td className="px-3 py-2 text-right font-mono text-zinc-400">{m.relative_strength.toFixed(2)}</td>
                   <td className="px-3 py-2 text-xs text-zinc-500">{m.note}</td>
                 </tr>

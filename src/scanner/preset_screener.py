@@ -108,6 +108,25 @@ def _passes(
     return False, f"unknown strategy {strategy}"
 
 
+def _from_bars(df, spy) -> tuple[float, float]:
+    """(relative strength against SPY, the day's change in percent) worked
+    out from the bars, for a stock the momentum scan did not keep."""
+    if df is None or len(df) < 2:
+        return 0.0, 0.0
+    close = df["close"]
+    prev = float(close.iloc[-2])
+    change = (float(close.iloc[-1]) / prev - 1) * 100 if prev else 0.0
+    rs = 0.0
+    try:
+        if spy is not None and len(close) >= 63 and len(spy) >= 63:
+            from src.signals.indicators import relative_strength_vs_spy
+            value = relative_strength_vs_spy(close, spy["close"], 63).iloc[-1]
+            rs = float(value) if pd.notna(value) else 0.0
+    except Exception:
+        rs = 0.0
+    return rs, change
+
+
 def run_preset(
     strategy: str,
     symbols: list[str] | None = None,
@@ -138,6 +157,12 @@ def run_preset(
         logger.warning("preset screener: the year of bars could not be fetched: %s", str(e)[:120])
         year_bars = {}
 
+    try:
+        from src.data import client
+        spy_bars = client.get_bars("SPY", days=200)         # the scan's own SPY frame, from the cache
+    except Exception:
+        spy_bars = None
+
     matches: list[dict] = []
 
     def _check(sym: str) -> dict | None:
@@ -145,9 +170,17 @@ def run_preset(
         if df is None or len(df) < len(bars_map.get(sym, ())):
             df = bars_map.get(sym)
         base = result_by_sym.get(sym)
+        # The scan drops every stock scoring under 20, and the oversold and
+        # mean-reversion presets select exactly those. Their change, strength
+        # and score all defaulted to 0: a stock down 3% on the day was listed
+        # "Change +0.0%, Score 0, RS 0.00", and "Oversold bounce" tested its
+        # day's fall against that 0. Change and strength come from the bars;
+        # a stock the scan did not score has no score.
         score = base.score if base else 0.0
-        rs = base.relative_strength if base else 0.0
-        change_pct = base.change_pct if base else 0.0
+        if base:
+            rs, change_pct = base.relative_strength, base.change_pct
+        else:
+            rs, change_pct = _from_bars(df, spy_bars)
         try:
             ok, note = _passes(strategy, df, score, rs, change_pct)
         except Exception as e:
@@ -160,7 +193,7 @@ def run_preset(
             "symbol": sym,
             "price": round(last_close, 2),
             "change_pct": round(change_pct, 2),
-            "score": round(score, 1),
+            "score": round(score, 1) if base else None,
             "relative_strength": round(rs, 3),
             "note": note,
         }
@@ -170,7 +203,7 @@ def run_preset(
             if match:
                 matches.append(match)
 
-    matches.sort(key=lambda m: m["score"], reverse=True)
+    matches.sort(key=lambda m: m["score"] or 0.0, reverse=True)
 
     info = STRATEGIES[strategy]
     return {

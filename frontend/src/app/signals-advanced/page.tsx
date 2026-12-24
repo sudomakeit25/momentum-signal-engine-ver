@@ -5,6 +5,7 @@ import { Zap } from "lucide-react";
 import Link from "next/link";
 import { useVix, useGaps, useUnusualVolume, useShortSqueeze, useBollingerSqueeze, useMacdDivergence, useEmaCrosses, useAtrRanking } from "@/hooks/use-advanced";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -34,13 +35,18 @@ function DataTable({ data, columns }: { data: Record<string, unknown>[]; columns
 export default function SignalsAdvancedPage() {
   const [tab, setTab] = useState<Tab>("gaps");
   const vix = useVix();
-  const gaps = useGaps();
-  const volume = useUnusualVolume();
-  const squeeze = useShortSqueeze();
-  const bollinger = useBollingerSqueeze();
-  const macd = useMacdDivergence();
-  const crosses = useEmaCrosses();
-  const atr = useAtrRanking();
+  // Only the open tab's scan is asked for. All seven used to start on
+  // arrival: about 600 single-symbol requests at once, past the data
+  // source's limit of 200 a minute, to show one tab.
+  const gaps = useGaps(2, tab === "gaps");
+  const volume = useUnusualVolume(3, tab === "volume");
+  const squeeze = useShortSqueeze(tab === "squeeze");
+  const bollinger = useBollingerSqueeze(tab === "bollinger");
+  const macd = useMacdDivergence(tab === "macd");
+  const crosses = useEmaCrosses(tab === "crosses");
+  const atr = useAtrRanking(tab === "atr");
+
+  const active = { vix, gaps, volume, squeeze, bollinger, macd, crosses, atr }[tab];
 
   const tabs: { key: Tab; label: string }[] = [
     { key: "vix", label: "VIX" }, { key: "gaps", label: "Gaps" }, { key: "volume", label: "Volume" },
@@ -62,14 +68,22 @@ export default function SignalsAdvancedPage() {
           vix.data.level === "low" ? "border-emerald-800/30 bg-emerald-900/10 text-emerald-400" :
           "border-zinc-800 bg-zinc-900/50 text-zinc-400"
         )}>
-          <span>{String(vix.data.description)}</span>
-          <span className="font-mono text-xs">Confidence adj: {String(vix.data.confidence_adjustment)}x</span>
+          {/* when the VIX proxy cannot be read the answer has neither field: it read "undefined" and "undefinedx" */}
+          <span>{typeof vix.data.description === "string" && vix.data.description ? vix.data.description : "The volatility reading is not available just now."}</span>
+          {typeof vix.data.confidence_adjustment === "number" && (
+            <span className="font-mono text-xs">Confidence adj: {vix.data.confidence_adjustment}x</span>
+          )}
         </div>
       )}
 
       <div className="flex flex-wrap gap-1">{tabs.map((t) => (
         <Button key={t.key} size="sm" variant={tab === t.key ? "default" : "outline"} className="text-xs h-7" onClick={() => setTab(t.key)}>{t.label}</Button>
       ))}</div>
+
+      {/* a failed scan used to draw an empty table, as if nothing had been found */}
+      {active.error && (
+        <ErrorState message={`This scan could not be loaded: ${active.error.message}`} onRetry={() => active.refetch()} />
+      )}
 
       {tab === "gaps" && (gaps.isLoading ? <Skeleton className="h-40 bg-zinc-800" /> :
         <DataTable data={(gaps.data || []) as Record<string, unknown>[]} columns={[
@@ -97,7 +111,10 @@ export default function SignalsAdvancedPage() {
       {tab === "squeeze" && (squeeze.isLoading ? <Skeleton className="h-40 bg-zinc-800" /> :
         <DataTable data={(squeeze.data || []) as Record<string, unknown>[]} columns={[
           { key: "symbol", label: "Symbol" },
-          { key: "avg_short_pct", label: "Short %", align: "right", color: () => "text-red-400" },
+          // (the server never sent "avg_short_pct": the column was "-" on every row, and days to
+          //  cover, the figure the list is built on, was not shown)
+          { key: "days_to_cover", label: "Days to cover", align: "right", color: () => "text-red-400" },
+          { key: "recent_short_vol_pct", label: "Short vol %", align: "right" },
           { key: "price_change_5d", label: "5d Change", align: "right", color: (v) => Number(v) >= 0 ? "text-emerald-400" : "text-red-400" },
           { key: "squeeze_score", label: "Score", align: "right", color: () => "text-amber-400" },
           { key: "price", label: "Price", align: "right" },

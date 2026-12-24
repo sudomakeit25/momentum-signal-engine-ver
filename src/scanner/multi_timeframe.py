@@ -122,12 +122,22 @@ def analyze_multi_timeframe(symbol: str) -> dict:
     bullish_count = sum(1 for t in trends if t in ("bullish", "turning_bullish"))
     bearish_count = sum(1 for t in trends if t in ("bearish", "turning_bearish"))
 
-    if bullish_count >= 2:
+    # Timeframes with no data: an unknown symbol gave three "Insufficient
+    # data" cards under "MIXED: Mixed signals across timeframes. Be selective
+    # and use tight stops."
+    missing = [r.get("label", key) for key, r in results.items() if r.get("trend") in ("unknown", "error")]
+    agree = 0
+    if len(missing) == len(trends):
+        alignment = "unknown"
+        alignment_strength = 0
+    elif bullish_count >= 2:
         alignment = "bullish"
         alignment_strength = bullish_count / len(trends)
+        agree = bullish_count
     elif bearish_count >= 2:
         alignment = "bearish"
         alignment_strength = bearish_count / len(trends)
+        agree = bearish_count
     else:
         alignment = "mixed"
         alignment_strength = 0
@@ -137,7 +147,7 @@ def analyze_multi_timeframe(symbol: str) -> dict:
         "timeframes": results,
         "alignment": alignment,
         "alignment_strength": round(alignment_strength, 2),
-        "recommendation": _recommend(alignment, results),
+        "recommendation": _recommend(alignment, results, agree=agree, missing=missing),
     }
 
 
@@ -161,10 +171,22 @@ def _summarize(trend: str, rsi: float, signals: list) -> str:
     return f"{trend_text}{rsi_text}{sig_text}"
 
 
-def _recommend(alignment: str, results: dict) -> str:
+def _recommend(alignment: str, results: dict, agree: int | None = None, missing: list[str] | None = None) -> str:
+    """The sentence under the alignment. "All timeframes aligned" used to be
+    said when two of three agreed, with the third bearish."""
+    total = len(results)
+    agree = total if agree is None else agree
+    missing = missing or []
+    if alignment == "unknown":
+        return "No price data for this symbol on any timeframe, so there is nothing to compare."
+    no_data = f" No data for: {', '.join(missing)}." if missing else ""
     if alignment == "bullish":
-        return "All timeframes aligned bullish. High-confidence long setups favored."
+        if agree == total:
+            return "All timeframes aligned bullish. High-confidence long setups favored."
+        return f"{agree} of {total} timeframes bullish, the rest not. Lean long, with less confidence than when all agree.{no_data}"
     elif alignment == "bearish":
-        return "All timeframes aligned bearish. Avoid longs or consider short setups."
+        if agree == total:
+            return "All timeframes aligned bearish. Avoid longs or consider short setups."
+        return f"{agree} of {total} timeframes bearish, the rest not. Be careful with longs.{no_data}"
     else:
-        return "Mixed signals across timeframes. Be selective and use tight stops."
+        return f"Mixed signals across timeframes. Be selective and use tight stops.{no_data}"
