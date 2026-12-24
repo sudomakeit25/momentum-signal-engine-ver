@@ -104,9 +104,13 @@ MARKET_HORIZONS = ("eod", "d1", "d5", "night")      # where a daily beta fits
 # Grading from the first trade after the alert (bar_priced, real_entry):
 PATTERN_KINDS = ("v_reversal", "v_reversal_wide", "inverted_v", "breakout", "breakdown", "gap_recovery")
 LIVE_PRICES_FROM = "2026-12-14"     # pattern alerts before this had no live price (a3b3186)
-# movers and spike setups: priced from the bars and timed at the bar's start
+# movers and spike setups: priced from the bars and timed at the bar's start.
+# The two daily-bar kinds (exhaustion_top, capitulation_low) are priced from
+# the day's bar so far, which is as delayed: graded from the first trade after
+# they were logged, not from the bar's stamp (midnight).
 BAR_TIMED_KINDS = ("range_breakout", "vwap_reclaim", "vwap_rejection", "higher_low",
-                   "failed_breakout", "failed_breakdown", "volume_ignition")
+                   "failed_breakout", "failed_breakdown", "volume_ignition",
+                   "exhaustion_top", "capitulation_low")
 # a 5-minute bar is readable about 15 minutes after it closes: 20 minutes after it starts
 ALERT_LAG = timedelta(minutes=20)
 REGRADE_DAYS = 40           # older records are left as they were

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import date, datetime, time as dtime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -290,6 +290,29 @@ def detect_exhaustion(
     return None
 
 
+def timed(event: dict, bar_day: date, seen: datetime, open_now: bool) -> dict | None:
+    """A daily-bar event (detect_exhaustion) with the time it belongs to.
+
+    The detector stamps it with its daily bar, which is midnight. The
+    scorecard took that for when the alert went out and measured "15 minutes"
+    and "an hour" after from the day's first bars, hours before the event was
+    seen.
+
+    * Market open: the event is the day so far, seen now (`seen`). The
+      scorecard grades it from the first trade after that. If the last daily
+      bar is an earlier session's (today's is not in yet) it is not today's
+      event: None.
+    * Market closed: it is the last session's, timed at that session's close.
+    """
+    if open_now:
+        if bar_day != seen.astimezone(ET).date():
+            return None
+        return {**event, "time": seen.astimezone(ET).isoformat(timespec="seconds")}
+    from src.data import sessions
+    close = sessions.close_of(bar_day) or dtime(16, 0)
+    return {**event, "time": datetime.combine(bar_day, close, tzinfo=ET).isoformat(timespec="seconds")}
+
+
 def stretched(symbol: str, daily: pd.DataFrame, threshold_pct: float = 30.0) -> dict | None:
     """More than `threshold_pct` from its close 5 sessions ago. Context only."""
     if daily is None or len(daily) < 7:
@@ -387,7 +410,8 @@ def scan_spikes_reversals(
         notes.append("Market is closed: intraday signals (volume ignition, failed breaks) "
                      "resume at the open.")
 
-    today = (now or datetime.now(tz=ET)).astimezone(ET).date()
+    seen_at = (now or datetime.now(tz=ET)).astimezone(ET)
+    today = seen_at.date()
     for sym in universe:
         d = daily.get(sym)
         if d is None or len(d) < 27:
@@ -397,9 +421,11 @@ def scan_spikes_reversals(
             chg = day_change(d)
             if chg:
                 changes[sym] = chg
-            for hit in (detect_exhaustion(sym, d),):
-                if hit:
-                    events.append(hit)
+            hit = detect_exhaustion(sym, d)
+            if hit:
+                hit = timed(hit, pd.Timestamp(d.index[-1]).date(), seen_at, open_now)
+            if hit:
+                events.append(hit)
             s = stretched(sym, d)
             if s:
                 stretched_rows.append(s)
