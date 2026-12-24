@@ -118,6 +118,14 @@ class TestComment:
         assert over.status_code == 400 and "too long" in over.json()["detail"].lower() and store.sets == 0
         assert client.post("/community/post/p1/comment", json={"content": "x" * community.MAX_COMMENT_CHARS}).status_code == 200
 
+    @pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+    def test_an_empty_comment_is_a_400_and_nothing_is_stored(self, api, blank):
+        client, store = api
+        r = client.post("/community/post/p1/comment", json={"content": blank})
+        assert r.status_code == 400 and r.json()["detail"] == "The comment is empty."
+        assert store.sets == 0
+        assert community.add_comment("p1", "u1", "sam", blank)["code"] == community.EMPTY
+
     def test_the_limit_is_300_characters(self, api):
         client, _ = api
         assert community.MAX_COMMENT_CHARS == 300
@@ -167,6 +175,29 @@ class TestShare:
         monkeypatch.setattr(community, "_get_redis", lambda: None)
         assert client.post("/share/signal", params=SHARE).status_code == 503
 
+    def test_a_share_that_was_stored_is_answered_even_when_the_recent_list_could_not_be_updated(self, api):
+        """It answered 503 with the signal stored and its link working; trying again made a second share."""
+        client, store = api
+        real_set = store.set
+
+        def set_but_not_the_list(key, value, **kw):
+            if key == community._SHARED_SIGNALS_KEY:
+                raise ConnectionError("redis down: write")
+            return real_set(key, value, **kw)
+
+        store.set = set_but_not_the_list
+        r = client.post("/share/signal", params=SHARE)
+        assert r.status_code == 200
+        share_id = r.json()["share_id"]
+        assert client.get(f"/share/{share_id}").json()["signal"]["symbol"] == "NVDA"
+        assert sum(1 for k in store.data if k.startswith("mse:share:")) == 1
+
+    def test_an_unreadable_recent_list_does_not_fail_the_share_and_is_not_written_over(self, api):
+        client, store = api
+        store.data[community._SHARED_SIGNALS_KEY] = "{not json"
+        assert client.post("/share/signal", params=SHARE).status_code == 200
+        assert store.data[community._SHARED_SIGNALS_KEY] == "{not json"
+
 
 class TestReadingAShare:
     def shared(self, client):
@@ -208,6 +239,13 @@ class TestReadingAShare:
         client, store = api
         store.data["mse:share:bad"] = stored
         assert client.get("/share/bad").status_code == 503
+
+    @pytest.mark.parametrize("views, shown", [("5", 1), (None, 1), ([], 1), (True, 1), (4, 5), (4.0, 5)])
+    def test_a_view_count_that_is_not_a_number_counts_from_nothing(self, api, views, shown):
+        client, store = api
+        store.data["mse:share:odd"] = json.dumps({"id": "odd", "signal": {"symbol": "NVDA"}, "views": views})
+        r = client.get("/share/odd")
+        assert r.status_code == 200 and r.json()["views"] == shown
 
     def test_the_list_route_is_not_taken_for_an_id(self, api):
         client, _ = api

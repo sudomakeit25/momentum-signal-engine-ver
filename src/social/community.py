@@ -20,6 +20,7 @@ _COMMUNITY_FEED_KEY = "mse:community_feed"
 # text can say anything).
 NOT_FOUND = "not_found"
 TOO_LONG = "too_long"
+EMPTY = "empty"
 UNAVAILABLE = "unavailable"
 
 
@@ -51,19 +52,24 @@ def share_signal(signal_data: dict, user_id: str = "", user_name: str = "") -> d
     try:
         # Store individual shared signal
         redis.set(f"mse:share:{share_id}", json.dumps(shared))
+    except Exception as e:
+        logger.warning("Failed to share signal: %s", e)
+        return {"error": str(e), "code": UNAVAILABLE}
 
-        # Add to shared signals list
+    # Add to shared signals list. The signal is stored and its link works: a
+    # list that could not be updated is not a failed share. (It answered an
+    # error, and a caller that tried again made a second share.)
+    try:
         existing = redis.get(_SHARED_SIGNALS_KEY)
         signals = json.loads(existing) if existing else []
         signals.append({"id": share_id, "symbol": signal_data.get("symbol", ""), "created_at": shared["created_at"]})
         if len(signals) > 500:
             signals = signals[-500:]
         redis.set(_SHARED_SIGNALS_KEY, json.dumps(signals))
-
-        return {"share_id": share_id, "url": f"/shared/{share_id}"}
     except Exception as e:
-        logger.warning("Failed to share signal: %s", e)
-        return {"error": str(e), "code": UNAVAILABLE}
+        logger.warning("Shared signal %s stored, but the list of recent shares was not updated: %s", share_id, e)
+
+    return {"share_id": share_id, "url": f"/shared/{share_id}"}
 
 
 def get_shared_signal(share_id: str) -> dict | None:
@@ -90,7 +96,10 @@ def get_shared_signal(share_id: str) -> dict | None:
 
     # Increment view count. The signal was read: a count that could not be
     # written is not a reason to refuse it.
-    shared["views"] = (shared.get("views") or 0) + 1
+    views = shared.get("views")
+    if isinstance(views, bool) or not isinstance(views, (int, float)):
+        views = 0                       # (a count that is not a number answered 500)
+    shared["views"] = int(views) + 1
     try:
         redis.set(f"mse:share:{share_id}", json.dumps(shared))
     except Exception as e:
@@ -128,6 +137,8 @@ def create_post(
     trade_data: dict | None = None,
 ) -> dict:
     """Create a community feed post."""
+    if not content.strip():
+        return {"error": "The post is empty", "code": EMPTY}
     if len(content) > MAX_POST_CHARS:
         return {"error": f"Post too long (max {MAX_POST_CHARS} characters)"}
 
@@ -186,6 +197,8 @@ def get_feed(limit: int = 50, symbol: str = "") -> list[dict]:
 
 def add_comment(post_id: str, user_id: str, user_name: str, content: str) -> dict:
     """Add a comment to a post."""
+    if not content.strip():
+        return {"error": "The comment is empty", "code": EMPTY}
     if len(content) > MAX_COMMENT_CHARS:
         return {"error": f"Comment too long (max {MAX_COMMENT_CHARS} characters)", "code": TOO_LONG}
 

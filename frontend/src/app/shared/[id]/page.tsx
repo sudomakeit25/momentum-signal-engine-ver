@@ -17,6 +17,9 @@ export default function SharedSignalPage() {
     queryKey: ["shared-signal", shareId],
     queryFn: () => apiFetch<Record<string, unknown>>(`/share/${shareId}`),
     enabled: !!shareId,
+    // a link that is not there (404) will not appear on a second try: say so at
+    // once instead of after two retries; anything else is tried again as usual
+    retry: (failures, e) => !/API error: 404/.test((e as Error).message) && failures < 2,
   });
 
   const signal = data?.signal as Record<string, unknown> | undefined;

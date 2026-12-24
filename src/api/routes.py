@@ -2548,7 +2548,7 @@ def _community_answer(result, what: str):
     code = result.get("code")
     if code == _community.NOT_FOUND:
         raise HTTPException(status_code=404, detail="Post not found.")
-    if code == _community.TOO_LONG:
+    if code in (_community.TOO_LONG, _community.EMPTY):
         raise HTTPException(status_code=400, detail=str(result["error"]))
     raise HTTPException(status_code=503, detail=f"{what} could not be saved just now. Try again.")
 
@@ -2613,6 +2613,8 @@ def community_post(req: PostRequest, user: dict = Depends(get_current_user)):
     # judged by its length here, not by the wording of an error text further down
     if len(req.content) > MAX_POST_CHARS:
         raise HTTPException(status_code=400, detail=f"Post too long (max {MAX_POST_CHARS} characters)")
+    if not req.content.strip():          # (the page blocks an empty post; the route stored one)
+        raise HTTPException(status_code=400, detail="The post is empty.")
     result = create_post(
         user_id=user["user_id"],
         user_name=user.get("email", "").split("@")[0],
@@ -2651,6 +2653,8 @@ def community_comment(
     from fastapi import HTTPException
     if len(req.content) > MAX_COMMENT_CHARS:
         raise HTTPException(status_code=400, detail=f"Comment too long (max {MAX_COMMENT_CHARS} characters)")
+    if not req.content.strip():
+        raise HTTPException(status_code=400, detail="The comment is empty.")
     return _community_answer(add_comment(
         post_id=post_id,
         user_id=user["user_id"],

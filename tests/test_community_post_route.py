@@ -72,6 +72,16 @@ def test_a_post_that_is_too_long_is_a_400_and_nothing_is_stored(api):
     assert client.post("/community/post", json={"content": "x" * 500}).status_code == 200
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+def test_an_empty_post_is_a_400_and_nothing_is_stored(api, blank):
+    """The page blocks an empty post; the route stored one."""
+    client, store = api
+    r = client.post("/community/post", json={"content": blank})
+    assert r.status_code == 400 and r.json()["detail"] == "The post is empty."
+    assert store.data == {}
+    assert community.create_post("u1", "sam", blank)["code"] == community.EMPTY
+
+
 def test_a_store_error_that_mentions_length_is_still_a_503(api, monkeypatch):
     """The status used to be chosen by the words in the error text."""
     client, _ = api
