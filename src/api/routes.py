@@ -357,15 +357,25 @@ def scan(
     max_price: float = Query(default=10_000.0, ge=0, allow_inf_nan=False),
     min_volume: int = Query(default=500_000, ge=0),
 ):
-    """Run momentum scanner on the default universe."""
+    """Run momentum scanner on the default universe.
+
+    Requests that differ only in `top` share one scan of the 100 best, cut to
+    each caller's number. Each `top` used to be its own scan: the ticker bar
+    (100), the heatmap and watchlist (76) and the performance page (50) each
+    ran the whole universe every two minutes for the same ranking. The
+    Scanner page's own request (_LEGACY_SCAN_KEY, the slot the daily loop
+    also writes) is left exactly as it was."""
     cache_key = f"scan_{top}_{min_price}_{max_price}_{min_volume}"
+    shared = cache_key != _LEGACY_SCAN_KEY
+    if shared:
+        cache_key = f"scan_all_{min_price}_{max_price}_{min_volume}"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
-        return cached[1]
+        return cached[1][:top] if shared else cached[1]
 
     symbols = get_default_universe()
     results, bars_map = scan_universe(
-        symbols, top_n=top, min_price=min_price, max_price=max_price,
+        symbols, top_n=_SCAN_SHARED_TOP if shared else top, min_price=min_price, max_price=max_price,
         min_volume=min_volume, return_bars=True,
     )
 
@@ -385,7 +395,11 @@ def scan(
         executor.map(_enrich, results)
 
     _scan_cache[cache_key] = (time.time(), results)
-    return results
+    return results[:top] if shared else results
+
+
+_LEGACY_SCAN_KEY = "scan_20_5.0_500.0_500000"   # the Scanner page's request; the daily loop writes this slot too
+_SCAN_SHARED_TOP = 100                          # the most a caller may ask for
 
 
 @router.get("/company/{symbol}")
@@ -428,7 +442,12 @@ def scan_symbol(symbol: str):
 def get_signals(
     top: int = Query(default=20, ge=1, le=100),
 ):
-    """Get current buy/sell signals across the default universe."""
+    """Get current buy/sell signals across the default universe. Worked out
+    once every two minutes for every caller: a page polls this each minute,
+    and each call used to score the whole universe again."""
+    cached = _scan_cache.get("signals_all")
+    if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
+        return cached[1][:top]
     symbols = get_default_universe()
     all_signals: list[Signal] = []
 
@@ -444,6 +463,8 @@ def get_signals(
 
     # Sort by confidence descending
     all_signals.sort(key=lambda s: s.confidence, reverse=True)
+    if bars_map:                        # not an empty answer from a failed fetch
+        _scan_cache["signals_all"] = (time.time(), all_signals)
     return all_signals[:top]
 
 
@@ -780,7 +801,12 @@ def sector_performance():
 
 @router.get("/breadth")
 def market_breadth():
-    """Market breadth: bullish vs bearish stock count."""
+    """Market breadth: bullish vs bearish stock count. Kept two minutes: the
+    web polls it every 30 seconds from the Scanner, and each call used to
+    work out the indicators of the whole universe again."""
+    cached = _scan_cache.get("breadth")
+    if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
+        return cached[1]
     symbols = get_default_universe()
     bars_map = client.get_multi_bars(symbols, days=200)
 
@@ -813,7 +839,7 @@ def market_breadth():
         except Exception:
             continue
 
-    return {
+    answer = {
         "total": total,
         "bullish": bullish,
         "bearish": bearish,
@@ -822,6 +848,9 @@ def market_breadth():
         "bullish_pct": round(bullish / total * 100, 1) if total > 0 else 0,
         "above_ema21_pct": round(above_ema21 / total * 100, 1) if total > 0 else 0,
     }
+    if total:                           # not an empty answer from a failed fetch
+        _scan_cache["breadth"] = (time.time(), answer)
+    return answer
 
 
 @router.get("/backtest", response_model=BacktestResult)

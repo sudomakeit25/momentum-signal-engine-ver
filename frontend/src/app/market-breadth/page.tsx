@@ -26,7 +26,7 @@ function BarMeter({ label, pct, color }: { label: string; pct: number; color: st
 }
 
 export default function MarketBreadthPage() {
-  const { data: breadth, isLoading } = useQuery({ queryKey: ["breadth"], queryFn: () => apiFetch<Record<string, unknown>>("/market/breadth"), refetchInterval: 5 * 60_000 });
+  const { data: breadth, isLoading } = useQuery({ queryKey: ["market-breadth"], queryFn: () => apiFetch<Record<string, unknown>>("/market/breadth"), refetchInterval: 5 * 60_000 });
   const { data: econ } = useQuery({ queryKey: ["econ-cal"], queryFn: () => apiFetch<Record<string, unknown>[]>("/market/economic-calendar") });
   const { data: fg } = useQuery({ queryKey: ["crypto-fg"], queryFn: () => apiFetch<Record<string, unknown>>("/market/crypto-fear-greed") });
 
