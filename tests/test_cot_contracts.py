@@ -92,6 +92,10 @@ class TestTheTable:
         assert len(set(codes)) == len(codes)
         assert len(set(labels)) == len(labels)          # two crude buttons used to differ only by one having no venue
 
+    def test_each_crude_button_names_its_exchange(self):
+        labels = {c["key"]: c["label"] for c in cot.list_contracts()}
+        assert labels["wti"] == "WTI Crude (ICE)" and labels["wti_nymex"] == "WTI Crude (NYMEX)"
+
     def test_a_code_is_six_capitals_or_digits(self):
         for key, entry in cot.CONTRACTS.items():
             assert re.fullmatch(r"[0-9A-Z]{6}", entry["code"]), key
@@ -117,6 +121,13 @@ class TestTheRequest:
         cot.get_cot("gold", years=years)
         weeks = (years * 365 + 30) // 7 + 1             # one report a week over the look-back
         assert cftc["calls"][0]["$limit"] >= weeks
+
+    def test_the_look_back_starts_the_years_asked_plus_thirty_days_ago(self, cftc):
+        from datetime import datetime, timedelta, timezone
+        cftc["answer"] = Answer([row("2026-12-15", 100, 40)])
+        cot.get_cot("gold", years=3)
+        expected = (datetime.now(timezone.utc) - timedelta(days=3 * 365 + 30)).strftime("%Y-%m-%dT00:00:00")
+        assert f"report_date_as_yyyy_mm_dd >= '{expected}'" in cftc["calls"][0]["$where"]
 
     def test_an_unknown_key_asks_nothing(self, cftc):
         out = cot.get_cot("lumber")

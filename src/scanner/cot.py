@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -78,7 +78,7 @@ def get_cot(contract_key: str, years: int = 3) -> dict:
         return _cache[cache_key][1]
 
     code = CONTRACTS[contract_key]["code"]
-    start = (datetime.utcnow() - timedelta(days=years * 365 + 30)).strftime("%Y-%m-%dT00:00:00")
+    start = (datetime.now(timezone.utc) - timedelta(days=years * 365 + 30)).strftime("%Y-%m-%dT00:00:00")
     params = {
         "$where": f"cftc_contract_market_code = '{code}' and report_date_as_yyyy_mm_dd >= '{start}'",
         "$order": "report_date_as_yyyy_mm_dd DESC",
