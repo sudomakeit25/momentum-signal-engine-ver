@@ -452,26 +452,55 @@ def get_signals(
 # swallow /signals/vix, /signals/short-squeeze and the other fixed routes.
 
 
+CHART_WARMUP_DAYS = 300     # calendar days fetched before the window shown, so slow averages have values in it
+SCAN_DAYS = 200             # the daily scan's window: the chart's signals are worked out on the same bars
+ANALYSIS_MIN_BARS = 60      # trendlines, patterns and levels need this many bars
+
+
+def _since(df: pd.DataFrame, days: int) -> pd.DataFrame:
+    """The bars of the last `days` calendar days: what a fetch of `days` returns."""
+    idx = pd.to_datetime(df.index)
+    idx = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+    return df[idx >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
+
+
 @router.get("/chart/{symbol}", response_model=ChartData)
 def chart_data(
     symbol: str,
     days: int = Query(default=200, ge=30, le=1000),
 ):
-    """Get OHLCV + indicators for charting."""
+    """Get OHLCV + indicators for charting: the bars of the last `days`
+    calendar days.
+
+    The indicators used to be worked out on those bars alone. 200 calendar
+    days are about 140 bars, so the EMA200 never had a value at the default
+    view, and at 30 and 60 days the EMA50, the BUY/SELL signals and the
+    analysis panel were gone as well. Now:
+    * more history is fetched (CHART_WARMUP_DAYS) and the averages, RSI, MACD
+      and ATR are worked out on all of it, then cut to the window shown;
+    * the signals are worked out on the daily scan's own window (SCAN_DAYS),
+      so they say what an alert would say whatever window is shown;
+    * a window too short for the analysis gets the scan window's, without
+      the lines that start before the first bar shown.
+    VWAP stays anchored at the first bar shown, as before."""
     symbol = symbol.upper()
-    df = client.get_bars(symbol, days=days)
-    if df is None or len(df) < 10:
+    full = client.get_bars(symbol, days=max(days, SCAN_DAYS) + CHART_WARMUP_DAYS)
+    if full is None or len(full) < 10:
         return ChartData(symbol=symbol, bars=[], signals=[], technical_analysis=None)
-    df = add_all_indicators(df)
+    raw = full
+    shown = _since(raw, days)
+    if len(shown) < 10:
+        return ChartData(symbol=symbol, bars=[], signals=[], technical_analysis=None)
+    df = add_all_indicators(raw).loc[shown.index].copy()
     vwap_series = vwap(df)
     df["vwap_val"] = vwap_series
 
     # Compute relative strength vs SPY
     try:
-        spy_df = client.get_bars("SPY", days=days)
-        if len(df) >= 20 and len(spy_df) >= 20:
-            rs = relative_strength_vs_spy(df["close"], spy_df["close"], 20)
-            df["rs_vs_spy"] = rs
+        spy_df = client.get_bars("SPY", days=max(days, SCAN_DAYS) + CHART_WARMUP_DAYS)
+        if len(raw) >= 20 and len(spy_df) >= 20:
+            rs = relative_strength_vs_spy(raw["close"], spy_df["close"], 20)
+            df["rs_vs_spy"] = rs.reindex(df.index)
     except Exception:
         pass
 
@@ -499,12 +528,18 @@ def chart_data(
             rs_vs_spy=_safe_round(row.get("rs_vs_spy"), 3),
         ))
 
-    signals = generate_signals(df, symbol)
+    # On the scan's window, from the plain bars: generate_signals then works
+    # out its own indicators on exactly what the daily scan gives it.
+    scan = _since(raw, SCAN_DAYS)
+    signals = generate_signals(scan, symbol)
 
-    # Technical analysis
+    # Technical analysis: on the window shown when it is long enough,
+    # otherwise on the scan's window, keeping what can be drawn in view.
     technical_analysis = None
-    if len(df) >= 60:
+    if len(df) >= ANALYSIS_MIN_BARS:
         technical_analysis = _compute_technical_analysis(df)
+    elif len(scan) >= ANALYSIS_MIN_BARS:
+        technical_analysis = _compute_technical_analysis(scan, visible_from=df.index[0])
 
     return ChartData(symbol=symbol, bars=bars, signals=signals, technical_analysis=technical_analysis)
 
@@ -515,8 +550,23 @@ def _safe_round(val, decimals=2):
     return round(float(val), decimals)
 
 
-def _compute_technical_analysis(df: pd.DataFrame) -> TechnicalAnalysis:
-    """Run all technical analysis: S/R, trendlines, patterns, projections."""
+def _in_view(when, visible_from) -> bool:
+    """Whether a time is on or after the first bar shown (anything is, with no limit)."""
+    if visible_from is None:
+        return True
+    try:
+        a, b = pd.Timestamp(when), pd.Timestamp(visible_from)
+        a = a.tz_localize("UTC") if a.tzinfo is None else a.tz_convert("UTC")
+        b = b.tz_localize("UTC") if b.tzinfo is None else b.tz_convert("UTC")
+        return a >= b
+    except Exception:
+        return False
+
+
+def _compute_technical_analysis(df: pd.DataFrame, visible_from=None) -> TechnicalAnalysis:
+    """Run all technical analysis: S/R, trendlines, patterns, projections.
+    With `visible_from` (the first bar the chart shows), trendlines and
+    patterns that start before it are left out: they cannot be drawn there."""
     from src.signals.support_resistance import detect_support_resistance
     from src.signals.trendlines import analyze_trendlines
     from src.signals.chart_patterns import detect_all_patterns
@@ -533,6 +583,8 @@ def _compute_technical_analysis(df: pd.DataFrame) -> TechnicalAnalysis:
     for t in tl_analysis.get("uptrends", []) + tl_analysis.get("downtrends", []):
         ts_start = t["start_time"]
         ts_end = t["end_time"]
+        if not _in_view(ts_start, visible_from):
+            continue
         if hasattr(ts_start, "to_pydatetime"):
             ts_start = ts_start.to_pydatetime()
         if hasattr(ts_end, "to_pydatetime"):
@@ -549,6 +601,9 @@ def _compute_technical_analysis(df: pd.DataFrame) -> TechnicalAnalysis:
 
     # Chart patterns
     raw_patterns = detect_all_patterns(df)
+    if visible_from is not None:
+        raw_patterns = [p for p in raw_patterns
+                        if all(_in_view(pt.get("time"), visible_from) for pt in p.get("boundary_points") or [])]
     patterns = [ChartPattern(**p) for p in raw_patterns]
 
     # Price projections
