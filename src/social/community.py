@@ -15,6 +15,17 @@ logger = logging.getLogger("mse.community")
 _SHARED_SIGNALS_KEY = "mse:shared_signals"
 _COMMUNITY_FEED_KEY = "mse:community_feed"
 
+# Why something was not done, beside the "error" text. The routes choose the
+# HTTP status by this, never by the words of an error (the store's own error
+# text can say anything).
+NOT_FOUND = "not_found"
+TOO_LONG = "too_long"
+UNAVAILABLE = "unavailable"
+
+
+class StoreUnavailable(Exception):
+    """The store could not be read, as distinct from holding nothing."""
+
 
 # --- Share Signals ---
 
@@ -35,7 +46,7 @@ def share_signal(signal_data: dict, user_id: str = "", user_name: str = "") -> d
 
     redis = _get_redis()
     if not redis:
-        return {"error": "Redis not available"}
+        return {"error": "Redis not available", "code": UNAVAILABLE}
 
     try:
         # Store individual shared signal
@@ -52,29 +63,39 @@ def share_signal(signal_data: dict, user_id: str = "", user_name: str = "") -> d
         return {"share_id": share_id, "url": f"/shared/{share_id}"}
     except Exception as e:
         logger.warning("Failed to share signal: %s", e)
-        return {"error": str(e)}
+        return {"error": str(e), "code": UNAVAILABLE}
 
 
 def get_shared_signal(share_id: str) -> dict | None:
-    """Get a shared signal by ID."""
+    """Get a shared signal by ID: None when there is none by that id.
+
+    Raises StoreUnavailable when the store cannot be read. (That used to
+    answer None as well, so during an outage every shared link read "Signal
+    not found or has been removed".)
+    """
     redis = _get_redis()
     if not redis:
-        return None
+        raise StoreUnavailable("no store")
 
     try:
         data = redis.get(f"mse:share:{share_id}")
         if not data:
             return None
         shared = json.loads(data) if isinstance(data, str) else data
-
-        # Increment view count
-        shared["views"] = shared.get("views", 0) + 1
-        redis.set(f"mse:share:{share_id}", json.dumps(shared))
-
-        return shared
     except Exception as e:
         logger.warning("Failed to get shared signal: %s", e)
-        return None
+        raise StoreUnavailable(str(e)) from e
+    if not isinstance(shared, dict):
+        raise StoreUnavailable("the stored signal is not readable")
+
+    # Increment view count. The signal was read: a count that could not be
+    # written is not a reason to refuse it.
+    shared["views"] = (shared.get("views") or 0) + 1
+    try:
+        redis.set(f"mse:share:{share_id}", json.dumps(shared))
+    except Exception as e:
+        logger.warning("Failed to count a view of a shared signal: %s", e)
+    return shared
 
 
 def get_recent_shares(limit: int = 20) -> list[dict]:
@@ -96,6 +117,7 @@ def get_recent_shares(limit: int = 20) -> list[dict]:
 # --- Community Feed ---
 
 MAX_POST_CHARS = 500        # the one place the limit is written; the route checks it too
+MAX_COMMENT_CHARS = 300
 
 
 def create_post(
@@ -164,12 +186,12 @@ def get_feed(limit: int = 50, symbol: str = "") -> list[dict]:
 
 def add_comment(post_id: str, user_id: str, user_name: str, content: str) -> dict:
     """Add a comment to a post."""
-    if len(content) > 300:
-        return {"error": "Comment too long (max 300 characters)"}
+    if len(content) > MAX_COMMENT_CHARS:
+        return {"error": f"Comment too long (max {MAX_COMMENT_CHARS} characters)", "code": TOO_LONG}
 
     redis = _get_redis()
     if not redis:
-        return {"error": "Redis not available"}
+        return {"error": "Redis not available", "code": UNAVAILABLE}
 
     try:
         existing = redis.get(_COMMUNITY_FEED_KEY)
@@ -184,19 +206,22 @@ def add_comment(post_id: str, user_id: str, user_name: str, content: str) -> dic
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }
                 post.setdefault("comments", []).append(comment)
-                break
+                redis.set(_COMMUNITY_FEED_KEY, json.dumps(feed))
+                return {"status": "ok"}
 
-        redis.set(_COMMUNITY_FEED_KEY, json.dumps(feed))
-        return {"status": "ok"}
+        # (a comment on a post that is not there used to answer "ok" after
+        # writing the whole feed back unchanged)
+        return {"error": "Post not found", "code": NOT_FOUND}
     except Exception as e:
-        return {"error": str(e)}
+        logger.warning("Failed to add a comment: %s", e)
+        return {"error": str(e), "code": UNAVAILABLE}
 
 
 def like_post(post_id: str) -> dict:
     """Like a post."""
     redis = _get_redis()
     if not redis:
-        return {"error": "Redis not available"}
+        return {"error": "Redis not available", "code": UNAVAILABLE}
 
     try:
         existing = redis.get(_COMMUNITY_FEED_KEY)
@@ -208,6 +233,7 @@ def like_post(post_id: str) -> dict:
                 redis.set(_COMMUNITY_FEED_KEY, json.dumps(feed))
                 return {"likes": post["likes"]}
 
-        return {"error": "Post not found"}
+        return {"error": "Post not found", "code": NOT_FOUND}
     except Exception as e:
-        return {"error": str(e)}
+        logger.warning("Failed to like a post: %s", e)
+        return {"error": str(e), "code": UNAVAILABLE}

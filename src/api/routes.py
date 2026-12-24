@@ -2525,11 +2525,32 @@ def multi_timeframe(symbol: str):
 
 # --- Share Signals + Community Feed Endpoints ---
 
+from src.social import community as _community
 from src.social.community import (
-    MAX_POST_CHARS,
+    MAX_COMMENT_CHARS, MAX_POST_CHARS,
     share_signal, get_shared_signal, get_recent_shares,
     create_post, get_feed, add_comment, like_post,
 )
+
+
+def _community_answer(result, what: str):
+    """Pass a community function's answer on, or refuse with the right status.
+
+    A like, a comment or a share that was not stored used to answer 200
+    {"error": ...}: a caller that looks at the status took it as done. The
+    status comes from the function's "code", never from the words of an
+    error text; anything unrecognised is a 503 with a text of our own, so
+    the store's error text is not sent out.
+    """
+    if not (isinstance(result, dict) and result.get("error")):
+        return result
+    from fastapi import HTTPException
+    code = result.get("code")
+    if code == _community.NOT_FOUND:
+        raise HTTPException(status_code=404, detail="Post not found.")
+    if code == _community.TOO_LONG:
+        raise HTTPException(status_code=400, detail=str(result["error"]))
+    raise HTTPException(status_code=503, detail=f"{what} could not be saved just now. Try again.")
 
 
 @router.post("/share/signal")
@@ -2555,15 +2576,21 @@ def share_signal_endpoint(
     }
     user_id = user["user_id"] if user else ""
     user_name = user.get("email", "").split("@")[0] if user else ""
-    return share_signal(signal_data, user_id, user_name)
+    return _community_answer(share_signal(signal_data, user_id, user_name), "The shared signal")
 
 
 @router.get("/share/{share_id}")
 def get_share(share_id: str):
     """Get a shared signal by ID."""
-    result = get_shared_signal(share_id)
+    from fastapi import HTTPException
+    try:
+        result = get_shared_signal(share_id)
+    except _community.StoreUnavailable:
+        # (an outage used to read "Signal not found or has been removed")
+        raise HTTPException(status_code=503, detail="The shared signal could not be read just now. Try again.")
     if not result:
-        return {"error": "Signal not found"}
+        # 404, which the page reads as "not found or removed"; it was 200 {"error": ...}
+        raise HTTPException(status_code=404, detail="Signal not found.")
     return result
 
 
@@ -2621,18 +2648,21 @@ def community_comment(
     user: dict = Depends(get_current_user),
 ):
     """Add a comment to a post."""
-    return add_comment(
+    from fastapi import HTTPException
+    if len(req.content) > MAX_COMMENT_CHARS:
+        raise HTTPException(status_code=400, detail=f"Comment too long (max {MAX_COMMENT_CHARS} characters)")
+    return _community_answer(add_comment(
         post_id=post_id,
         user_id=user["user_id"],
         user_name=user.get("email", "").split("@")[0],
         content=req.content,
-    )
+    ), "The comment")
 
 
 @router.post("/community/post/{post_id}/like")
 def community_like(post_id: str):
     """Like a post."""
-    return like_post(post_id)
+    return _community_answer(like_post(post_id), "The like")
 
 
 # --- Options Strategy Builder Endpoints ---

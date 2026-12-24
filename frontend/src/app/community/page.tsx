@@ -55,7 +55,8 @@ export default function CommunityPage() {
 
   async function handleLike(postId: string) {
     try {
-      // the like route answers 200 with {"error": ...} when it was not saved
+      // a like that was not saved is refused (404, 503) and lands in the catch;
+      // a server from before that answered 200 with {"error": ...}
       const res = await apiPost<{ error?: string }>(`/community/post/${postId}/like`);
       setFailed(res?.error ? `The like was not saved: ${res.error}` : "");
     } catch (e) {
