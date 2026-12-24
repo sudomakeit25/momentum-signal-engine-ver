@@ -46,11 +46,31 @@ CASES = [
 ]
 
 
+def later(monkeypatch, seconds):
+    """Move the routes' clock forward."""
+    real = routes.time.time
+    monkeypatch.setattr(routes.time, "time", lambda: real() + seconds)
+
+
 @pytest.mark.parametrize("path, func, failed, good", CASES)
-def test_a_failed_answer_is_asked_for_again(api, monkeypatch, path, func, failed, good):
+def test_a_failed_answer_is_asked_for_again_a_minute_later(api, monkeypatch, path, func, failed, good):
     calls = answers(monkeypatch, func, [failed, good])
     assert api.get(path).json() == failed
-    assert api.get(path).json() == good and calls["n"] == 2          # the failure was not kept
+    later(monkeypatch, 60)
+    assert api.get(path).json() == good and calls["n"] == 2          # the failure was not kept for minutes
+
+
+@pytest.mark.parametrize("path, func, failed, good", CASES)
+def test_a_failed_answer_is_held_for_a_moment(api, monkeypatch, path, func, failed, good):
+    """A page polling every minute, or repeated views of an unknown ticker,
+    must not hammer a source that is down: the failure is served for 45 s."""
+    calls = answers(monkeypatch, func, [failed, good])
+    assert api.get(path).json() == failed
+    assert api.get(path).json() == failed and calls["n"] == 1
+    later(monkeypatch, routes._FAILED_HOLD_SECONDS - 5)
+    assert api.get(path).json() == failed and calls["n"] == 1
+    later(monkeypatch, routes._FAILED_HOLD_SECONDS + 5)
+    assert api.get(path).json() == good and calls["n"] == 2
 
 
 @pytest.mark.parametrize("path, func, failed, good", CASES)
@@ -70,6 +90,8 @@ def test_news_with_no_articles_is_not_kept(api, monkeypatch):
     monkeypatch.setattr(routes, "fetch_news", fetch_news)
     monkeypatch.setattr(routes, "get_market_sentiment", lambda articles: {"label": "NEUTRAL", "count": len(articles)})
     assert api.get("/news/feed").json()["articles"] == []
+    assert api.get("/news/feed").json()["articles"] == [] and calls["n"] == 1      # held for a moment
+    later(monkeypatch, 60)
     assert len(api.get("/news/feed").json()["articles"]) == 1 and calls["n"] == 2
     api.get("/news/feed")
     assert calls["n"] == 2                                              # the one with articles is kept

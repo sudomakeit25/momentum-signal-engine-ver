@@ -424,10 +424,19 @@ def _has_data(result) -> bool:
     return True
 
 
-def _keep(cache_key: str, result, ok: bool | None = None):
-    """Store `result` under `cache_key` when it has data (or when `ok` says so); return it either way."""
-    if _has_data(result) if ok is None else ok:
-        _scan_cache[cache_key] = (time.time(), result)
+_FAILED_HOLD_SECONDS = 45   # how long a failed answer is served before the source is asked again
+
+
+def _keep(cache_key: str, result, ttl: float, ok: bool | None = None):
+    """Store `result` under `cache_key` and return it. An answer with data
+    (or one `ok` vouches for) is kept the route's full `ttl`. A failed or
+    empty one is held only _FAILED_HOLD_SECONDS, by stamping it as already
+    old: long enough that a page polling every minute, or repeated views of
+    an unknown ticker, cannot hammer a source that is down, and short enough
+    that trying again a minute later works."""
+    good = _has_data(result) if ok is None else ok
+    stamp = time.time() if good else time.time() - max(0.0, ttl - _FAILED_HOLD_SECONDS)
+    _scan_cache[cache_key] = (stamp, result)
     return result
 
 
@@ -2204,7 +2213,7 @@ def news_feed():
     articles = fetch_news(symbols)
     market = get_market_sentiment(articles)
     result = {"market_sentiment": market, "articles": articles[:50]}
-    return _keep(cache_key, result, ok=bool(articles))      # no articles is a failed fetch, not "neutral 0 0 0"
+    return _keep(cache_key, result, 300, ok=bool(articles))     # no articles is a failed fetch, not "neutral 0 0 0"
 
 
 @router.get("/news/{symbol}")
@@ -2265,7 +2274,7 @@ def correlation_scan(
     if cached and time.time() - cached[0] < 300:
         return cached[1]
 
-    return _keep(cache_key, scan_pairs(days=days))
+    return _keep(cache_key, scan_pairs(days=days), 300)
 
 
 @router.get("/correlation/{sym_a}/{sym_b}")
@@ -2296,7 +2305,7 @@ def market_regime():
 
     result = detect_regime()
     # "unknown" is what it answers when SPY could not be read: all zeros, shown as "UNKNOWN, SPY: $0"
-    return _keep(cache_key, result, ok=_has_data(result) and result.get("regime") != "unknown")
+    return _keep(cache_key, result, 300, ok=_has_data(result) and result.get("regime") != "unknown")
 
 
 # --- Paper Trading Endpoints ---
@@ -2556,9 +2565,16 @@ class PostRequest(PydanticBaseModel):
     trade_data: dict | None = None
 
 
+_POST_MAX_CHARS = 500
+
+
 @router.post("/community/post")
 def community_post(req: PostRequest, user: dict = Depends(get_current_user)):
     """Create a community feed post."""
+    from fastapi import HTTPException
+    # judged by its length here, not by the wording of an error text further down
+    if len(req.content) > _POST_MAX_CHARS:
+        raise HTTPException(status_code=400, detail=f"Post too long (max {_POST_MAX_CHARS} characters)")
     result = create_post(
         user_id=user["user_id"],
         user_name=user.get("email", "").split("@")[0],
@@ -2570,9 +2586,6 @@ def community_post(req: PostRequest, user: dict = Depends(get_current_user)):
     # looks at the status only, so it cleared the text as if it had posted:
     # the post was gone and the feed did not have it.
     if isinstance(result, dict) and result.get("error"):
-        from fastapi import HTTPException
-        if "too long" in str(result["error"]).lower():
-            raise HTTPException(status_code=400, detail=str(result["error"]))
         raise HTTPException(status_code=503, detail="The post could not be saved just now. Try again.")
     return result
 
@@ -2794,7 +2807,7 @@ def market_breadth():
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_MED:
         return cached[1]
-    return _keep(cache_key, compute_market_breadth())
+    return _keep(cache_key, compute_market_breadth(), _CACHE_TTL_MED)
 
 
 @router.get("/market/economic-calendar")
@@ -3085,7 +3098,7 @@ def global_markets():
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_MED:
         return cached[1]
-    return _keep(cache_key, get_global_markets())
+    return _keep(cache_key, get_global_markets(), _CACHE_TTL_MED)
 
 
 @router.get("/analytics/usage")
@@ -3554,7 +3567,7 @@ def analyzer(symbol: str):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
         return cached[1]
-    return _keep(cache_key, analyze_symbol(symbol))
+    return _keep(cache_key, analyze_symbol(symbol), _SCAN_CACHE_TTL)
 
 
 @router.get("/trends/{symbol}")
@@ -3564,7 +3577,7 @@ def multi_year_trends(symbol: str):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_LONG:
         return cached[1]
-    return _keep(cache_key, analyze_long_term(symbol))
+    return _keep(cache_key, analyze_long_term(symbol), _CACHE_TTL_LONG)
 
 
 # --- Portfolio paste parser (shared by /watchlist import and /holdings page) ---
@@ -3857,7 +3870,7 @@ def sector_map(days: int = Query(default=365, ge=90, le=1825)):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_LONG:
         return cached[1]
-    return _keep(cache_key, get_sector_map(days=days))
+    return _keep(cache_key, get_sector_map(days=days), _CACHE_TTL_LONG)
 
 
 # --- AI Agent ---

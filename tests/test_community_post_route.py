@@ -64,8 +64,17 @@ def test_no_store_at_all_is_a_503(api, monkeypatch):
     assert client.post("/community/post", json={"content": "hello"}).status_code == 503
 
 
-def test_a_refusal_by_the_post_function_is_a_400_with_its_reason(api, monkeypatch):
-    client, _ = api
-    monkeypatch.setattr(routes, "create_post", lambda **kw: {"error": "Post too long (max 500 characters)"})
-    r = client.post("/community/post", json={"content": "x"})
+def test_a_post_that_is_too_long_is_a_400_and_nothing_is_stored(api):
+    client, store = api
+    r = client.post("/community/post", json={"content": "x" * 501})
     assert r.status_code == 400 and "too long" in r.json()["detail"].lower()
+    assert store.data == {}
+    assert client.post("/community/post", json={"content": "x" * 500}).status_code == 200
+
+
+def test_a_store_error_that_mentions_length_is_still_a_503(api, monkeypatch):
+    """The status used to be chosen by the words in the error text."""
+    client, _ = api
+    monkeypatch.setattr(routes, "create_post", lambda **kw: {"error": "ERR value too long for this plan"})
+    r = client.post("/community/post", json={"content": "hello"})
+    assert r.status_code == 503 and "too long" not in r.json()["detail"].lower()
