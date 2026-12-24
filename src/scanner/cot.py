@@ -20,31 +20,43 @@ import requests
 logger = logging.getLogger("mse.cot")
 
 
-# Curated contracts. The `market_and_exchange_names` field from CFTC is
-# verbose, so we use startswith match on a stable short code.
+# Curated contracts, each asked for by its CFTC contract market code.
+#
+# They used to be matched by name, and the CFTC renames markets: most of this
+# list was renamed on 2022-02-08 ("NATURAL GAS" to "NAT GAS NYME", "COPPER-GRADE
+# #1" to "COPPER- #1", "DOW JONES INDUSTRIAL AVG- x $5" to "DJIA x $5", ...).
+# A name that no longer matched read as "no data for that contract" (copper,
+# the Nasdaq, the Dow and NYMEX crude did), a look-back past a rename silently
+# stopped at it, and the Dow button named an S&P MidCap 400 market. The code
+# stays the same through a rename. Codes and names checked against the CFTC's
+# data on 2026-12-24; the name beside each is the one it carried that day.
 CONTRACTS: dict[str, dict] = {
-    "gold": {"label": "Gold", "match": "GOLD - COMMODITY EXCHANGE INC."},
-    "silver": {"label": "Silver", "match": "SILVER - COMMODITY EXCHANGE INC."},
-    "wti": {"label": "WTI Crude Oil", "match": "CRUDE OIL, LIGHT SWEET-WTI - ICE FUTURES EUROPE"},
-    "wti_nymex": {"label": "WTI Crude (NYMEX)", "match": "CRUDE OIL, LIGHT SWEET - NEW YORK MERCANTILE EXCHANGE"},
-    "natgas": {"label": "Natural Gas", "match": "NAT GAS NYME - NEW YORK MERCANTILE EXCHANGE"},
-    "copper": {"label": "Copper", "match": "COPPER - COMMODITY EXCHANGE INC."},
-    "corn": {"label": "Corn", "match": "CORN - CHICAGO BOARD OF TRADE"},
-    "wheat": {"label": "Wheat", "match": "WHEAT-SRW - CHICAGO BOARD OF TRADE"},
-    "soybeans": {"label": "Soybeans", "match": "SOYBEANS - CHICAGO BOARD OF TRADE"},
-    "sp500": {"label": "S&P 500 E-mini", "match": "E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE"},
-    "nasdaq": {"label": "Nasdaq-100 E-mini", "match": "NASDAQ-100 E-MINI - CHICAGO MERCANTILE EXCHANGE"},
-    "dow": {"label": "Dow E-mini", "match": "E-MINI S&P MIDCAP 400 - CHICAGO MERCANTILE EXCHANGE"},
-    "vix": {"label": "VIX Futures", "match": "VIX FUTURES - CBOE FUTURES EXCHANGE"},
-    "eurusd": {"label": "EUR/USD", "match": "EURO FX - CHICAGO MERCANTILE EXCHANGE"},
-    "gbpusd": {"label": "GBP/USD", "match": "BRITISH POUND - CHICAGO MERCANTILE EXCHANGE"},
-    "jpy": {"label": "Japanese Yen", "match": "JAPANESE YEN - CHICAGO MERCANTILE EXCHANGE"},
-    "audusd": {"label": "AUD/USD", "match": "AUSTRALIAN DOLLAR - CHICAGO MERCANTILE EXCHANGE"},
-    "cadusd": {"label": "CAD/USD", "match": "CANADIAN DOLLAR - CHICAGO MERCANTILE EXCHANGE"},
-    "bitcoin": {"label": "Bitcoin Futures", "match": "BITCOIN - CHICAGO MERCANTILE EXCHANGE"},
-    "ten_year": {"label": "10-Year T-Note", "match": "UST 10Y NOTE - CHICAGO BOARD OF TRADE"},
-    "two_year": {"label": "2-Year T-Note", "match": "UST 2Y NOTE - CHICAGO BOARD OF TRADE"},
+    "gold": {"label": "Gold", "code": "088691"},                    # GOLD - COMMODITY EXCHANGE INC.
+    "silver": {"label": "Silver", "code": "084691"},                # SILVER - COMMODITY EXCHANGE INC.
+    "wti": {"label": "WTI Crude (ICE)", "code": "067411"},          # CRUDE OIL, LIGHT SWEET-WTI - ICE FUTURES EUROPE
+    "wti_nymex": {"label": "WTI Crude (NYMEX)", "code": "067651"},  # WTI-PHYSICAL - NEW YORK MERCANTILE EXCHANGE
+    "natgas": {"label": "Natural Gas", "code": "023651"},           # NAT GAS NYME - NEW YORK MERCANTILE EXCHANGE
+    "copper": {"label": "Copper", "code": "085692"},                # COPPER- #1 - COMMODITY EXCHANGE INC.
+    "corn": {"label": "Corn", "code": "002602"},                    # CORN - CHICAGO BOARD OF TRADE
+    "wheat": {"label": "Wheat", "code": "001602"},                  # WHEAT-SRW - CHICAGO BOARD OF TRADE
+    "soybeans": {"label": "Soybeans", "code": "005602"},            # SOYBEANS - CHICAGO BOARD OF TRADE
+    "sp500": {"label": "S&P 500 E-mini", "code": "13874A"},         # E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE
+    "nasdaq": {"label": "Nasdaq-100 E-mini", "code": "209742"},     # NASDAQ MINI - CHICAGO MERCANTILE EXCHANGE
+    "dow": {"label": "Dow E-mini", "code": "124603"},               # DJIA x $5 - CHICAGO BOARD OF TRADE
+    "vix": {"label": "VIX Futures", "code": "1170E1"},              # VIX FUTURES - CBOE FUTURES EXCHANGE
+    "eurusd": {"label": "EUR/USD", "code": "099741"},               # EURO FX - CHICAGO MERCANTILE EXCHANGE
+    "gbpusd": {"label": "GBP/USD", "code": "096742"},               # BRITISH POUND - CHICAGO MERCANTILE EXCHANGE
+    "jpy": {"label": "Japanese Yen", "code": "097741"},             # JAPANESE YEN - CHICAGO MERCANTILE EXCHANGE
+    "audusd": {"label": "AUD/USD", "code": "232741"},               # AUSTRALIAN DOLLAR - CHICAGO MERCANTILE EXCHANGE
+    "cadusd": {"label": "CAD/USD", "code": "090741"},               # CANADIAN DOLLAR - CHICAGO MERCANTILE EXCHANGE
+    "bitcoin": {"label": "Bitcoin Futures", "code": "133741"},      # BITCOIN - CHICAGO MERCANTILE EXCHANGE
+    "ten_year": {"label": "10-Year T-Note", "code": "043602"},      # UST 10Y NOTE - CHICAGO BOARD OF TRADE
+    "two_year": {"label": "2-Year T-Note", "code": "042601"},       # UST 2Y NOTE - CHICAGO BOARD OF TRADE
 }
+
+# One report a week; the look-back also reaches 30 days further.
+_REPORTS_PER_YEAR = 53
+_EXTRA_REPORTS = 10
 
 _CFTC_URL = "https://publicreporting.cftc.gov/resource/6dca-aqww.json"
 _cache: dict[str, tuple[float, dict]] = {}
@@ -65,12 +77,13 @@ def get_cot(contract_key: str, years: int = 3) -> dict:
     if cache_key in _cache and now - _cache[cache_key][0] < _TTL:
         return _cache[cache_key][1]
 
-    match = CONTRACTS[contract_key]["match"]
+    code = CONTRACTS[contract_key]["code"]
     start = (datetime.utcnow() - timedelta(days=years * 365 + 30)).strftime("%Y-%m-%dT00:00:00")
     params = {
-        "$where": f"market_and_exchange_names like '{match}%' and report_date_as_yyyy_mm_dd >= '{start}'",
+        "$where": f"cftc_contract_market_code = '{code}' and report_date_as_yyyy_mm_dd >= '{start}'",
         "$order": "report_date_as_yyyy_mm_dd DESC",
-        "$limit": 300,
+        # (a fixed 300 cut any look-back longer than about 5.7 years to its newest 300 weeks)
+        "$limit": years * _REPORTS_PER_YEAR + _EXTRA_REPORTS,
     }
 
     try:
