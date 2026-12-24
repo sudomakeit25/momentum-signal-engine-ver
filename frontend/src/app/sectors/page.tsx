@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { TrendingUp } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 
 interface SectorData {
@@ -24,7 +25,7 @@ function useSectors() {
 }
 
 export default function SectorsPage() {
-  const { data, isLoading } = useSectors();
+  const { data, isLoading, error, refetch } = useSectors();
 
   return (
     <div className="space-y-4">
@@ -115,6 +116,8 @@ export default function SectorsPage() {
             ))}
           </div>
         </>
+      ) : error ? (
+        <ErrorState message={`The sectors could not be loaded: ${error.message}`} onRetry={() => refetch()} />
       ) : (
         <div className="rounded-lg border border-zinc-800 p-12 text-center text-zinc-500">
           No sector data available.

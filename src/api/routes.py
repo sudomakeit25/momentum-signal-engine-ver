@@ -2559,13 +2559,22 @@ class PostRequest(PydanticBaseModel):
 @router.post("/community/post")
 def community_post(req: PostRequest, user: dict = Depends(get_current_user)):
     """Create a community feed post."""
-    return create_post(
+    result = create_post(
         user_id=user["user_id"],
         user_name=user.get("email", "").split("@")[0],
         content=req.content,
         symbol=req.symbol,
         trade_data=req.trade_data,
     )
+    # A post that was not stored used to answer 200 {"error": ...}. The page
+    # looks at the status only, so it cleared the text as if it had posted:
+    # the post was gone and the feed did not have it.
+    if isinstance(result, dict) and result.get("error"):
+        from fastapi import HTTPException
+        if "too long" in str(result["error"]).lower():
+            raise HTTPException(status_code=400, detail=str(result["error"]))
+        raise HTTPException(status_code=503, detail="The post could not be saved just now. Try again.")
+    return result
 
 
 @router.get("/community/feed")

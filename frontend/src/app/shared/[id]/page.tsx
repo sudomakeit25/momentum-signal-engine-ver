@@ -6,13 +6,14 @@ import { Share2, Activity } from "lucide-react";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 
 export default function SharedSignalPage() {
   const params = useParams();
   const shareId = params.id as string;
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["shared-signal", shareId],
     queryFn: () => apiFetch<Record<string, unknown>>(`/share/${shareId}`),
     enabled: !!shareId,
@@ -64,6 +65,9 @@ export default function SharedSignalPage() {
             <Link href={`/chart/${signal.symbol}`} className="text-sm text-cyan-400 hover:underline">View Full Chart</Link>
           </div>
         </div>
+      ) : error && !/API error: 404/.test(error.message) ? (
+        // a failed request used to read "Signal not found or has been removed."
+        <ErrorState message={`The shared signal could not be loaded: ${error.message}`} onRetry={() => refetch()} />
       ) : (
         <div className="rounded-lg border border-zinc-800 p-12 text-center text-zinc-500">Signal not found or has been removed.</div>
       )}

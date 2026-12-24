@@ -4,6 +4,7 @@ import { BarChart2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 
 function Stat({ label, value, color, sub }: { label: string; value: string | number; color?: string; sub?: string }) {
@@ -26,7 +27,7 @@ function BarMeter({ label, pct, color }: { label: string; pct: number; color: st
 }
 
 export default function MarketBreadthPage() {
-  const { data: breadth, isLoading } = useQuery({ queryKey: ["market-breadth"], queryFn: () => apiFetch<Record<string, unknown>>("/market/breadth"), refetchInterval: 5 * 60_000 });
+  const { data: breadth, isLoading, error, refetch } = useQuery({ queryKey: ["market-breadth"], queryFn: () => apiFetch<Record<string, unknown>>("/market/breadth"), refetchInterval: 5 * 60_000 });
   const { data: econ } = useQuery({ queryKey: ["econ-cal"], queryFn: () => apiFetch<Record<string, unknown>[]>("/market/economic-calendar") });
   const { data: fg } = useQuery({ queryKey: ["crypto-fg"], queryFn: () => apiFetch<Record<string, unknown>>("/market/crypto-fear-greed") });
 
@@ -60,6 +61,12 @@ export default function MarketBreadthPage() {
             <BarMeter label="Above 200 SMA" pct={Number(breadth.above_200sma_pct)} color={Number(breadth.above_200sma_pct) > 50 ? "text-emerald-400" : "text-red-400"} />
           </div>
         </>
+      ) : error || breadth?.error ? (
+        // a failed request and the server's own "No data" both read "No breadth data available."
+        <ErrorState
+          message={`Market breadth could not be loaded: ${error ? error.message : String(breadth?.error)}`}
+          onRetry={() => refetch()}
+        />
       ) : <div className="rounded-lg border border-zinc-800 p-8 text-center text-zinc-500">No breadth data available.</div>}
 
       {/* Crypto Fear & Greed */}

@@ -6,6 +6,7 @@ import { LayoutGrid } from "lucide-react";
 import { useScan } from "@/hooks/use-scan";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 import type { ScanResult } from "@/types/api";
 
@@ -50,7 +51,7 @@ function getTileLabel(result: ScanResult, colorBy: ColorBy): string {
 
 export default function HeatmapPage() {
   const [colorBy, setColorBy] = useState<ColorBy>("change");
-  const { data, isLoading } = useScan({ top: 76 });
+  const { data, isLoading, error, refetch } = useScan({ top: 76 });
 
   return (
     <div className="space-y-4">
@@ -98,6 +99,9 @@ export default function HeatmapPage() {
             </Link>
           ))}
         </div>
+      ) : error ? (
+        // a failed scan used to read "No data available."
+        <ErrorState message={`The heatmap could not be loaded: ${error.message}`} onRetry={() => refetch()} />
       ) : (
         <div className="rounded-lg border border-zinc-800 p-12 text-center text-zinc-500">
           No data available.

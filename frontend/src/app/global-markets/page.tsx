@@ -4,10 +4,11 @@ import { Globe } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 
 export default function GlobalMarketsPage() {
-  const { data, isLoading } = useQuery({ queryKey: ["global"], queryFn: () => apiFetch<{ markets: Record<string, unknown>[] }>("/market/global"), refetchInterval: 60_000 });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ["global"], queryFn: () => apiFetch<{ markets: Record<string, unknown>[] }>("/market/global"), refetchInterval: 60_000 });
   const { data: yc } = useQuery({ queryKey: ["yield-curve"], queryFn: () => apiFetch<Record<string, unknown>>("/market/yield-curve") });
 
   const markets = data?.markets || [];
@@ -19,7 +20,12 @@ export default function GlobalMarketsPage() {
         <h1 className="text-lg font-bold">Global Markets</h1>
       </div>
 
-      {isLoading ? <div className="grid grid-cols-3 gap-2">{Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-20 bg-zinc-800" />)}</div> : (
+      {isLoading ? <div className="grid grid-cols-3 gap-2">{Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-20 bg-zinc-800" />)}</div> : error ? (
+        // a failed request used to leave the page blank under its title
+        <ErrorState message={`Global markets could not be loaded: ${error.message}`} onRetry={() => refetch()} />
+      ) : markets.length === 0 ? (
+        <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-500">No market data came back just now.</div>
+      ) : (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
           {markets.map((m, i) => (
             <div key={i} className={cn("rounded-lg border p-3", Number(m.change_1d) >= 0 ? "border-emerald-800/20 bg-emerald-900/5" : "border-red-800/20 bg-red-900/5")}>

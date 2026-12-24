@@ -4,7 +4,8 @@ import { useState } from "react";
 import { MessageSquare, Heart, Send } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCommunityFeed } from "@/hooks/use-trading";
-import { apiPost } from "@/lib/api";
+import { apiError, apiPost } from "@/lib/api";
+import { ErrorState } from "@/components/ui/error-state";
 import { useAuth, getAuthToken, forgetAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,9 +15,10 @@ import Link from "next/link";
 export default function CommunityPage() {
   const { isAuthenticated } = useAuth();
   const queryClient = useQueryClient();
-  const { data: feed, isLoading } = useCommunityFeed(50);
+  const { data: feed, isLoading, error, refetch } = useCommunityFeed(50);
   const [content, setContent] = useState("");
   const [symbol, setSymbol] = useState("");
+  const [failed, setFailed] = useState("");      // why a post or a like did not go through
 
   async function handlePost() {
     if (!content.trim()) return;
@@ -28,14 +30,23 @@ export default function CommunityPage() {
       body: JSON.stringify({ content: content.trim(), symbol: symbol.toUpperCase() }),
     });
     if (res.status === 401) forgetAuth();      // the saved sign-in is no longer accepted: show the sign-in prompt
-    if (!res.ok) return;                       // not posted: keep what was typed (it used to be cleared)
+    if (!res.ok) {                             // not posted: keep what was typed, and say why
+      setFailed(`Not posted: ${(await apiError(res)).message}`);
+      return;
+    }
+    setFailed("");
     setContent("");
     setSymbol("");
     queryClient.invalidateQueries({ queryKey: ["community-feed"] });
   }
 
   async function handleLike(postId: string) {
-    await apiPost(`/community/post/${postId}/like`);
+    try {
+      await apiPost(`/community/post/${postId}/like`);
+      setFailed("");
+    } catch (e) {
+      setFailed(`The like was not saved: ${(e as Error).message}`);     // it was an unhandled rejection
+    }
     queryClient.invalidateQueries({ queryKey: ["community-feed"] });
   }
 
@@ -63,6 +74,8 @@ export default function CommunityPage() {
           <Link href="/login" className="text-cyan-400 hover:underline">Sign in</Link> to post in the community.
         </div>
       )}
+
+      {failed && <p role="alert" className="text-xs text-red-400">{failed}</p>}
 
       {/* Feed */}
       {isLoading ? <div className="space-y-3">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-24 bg-zinc-800" />)}</div>
@@ -97,6 +110,9 @@ export default function CommunityPage() {
             </div>
           ))}
         </div>
+      ) : error ? (
+        // a failed load used to read "No posts yet. Be the first to share!"
+        <ErrorState message={`The feed could not be loaded: ${error.message}`} onRetry={() => refetch()} />
       ) : <div className="rounded-lg border border-zinc-800 p-12 text-center text-zinc-500">No posts yet. Be the first to share!</div>}
     </div>
   );

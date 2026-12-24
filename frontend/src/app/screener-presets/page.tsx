@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Rocket } from "lucide-react";
 import { usePresetStrategies, usePresetScan } from "@/hooks/use-trading";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 
 type Strategy = { key: string; label: string; description: string };
@@ -20,7 +21,7 @@ type Match = {
 export default function ScreenerPresetsPage() {
   const [strategy, setStrategy] = useState("");
   const { data: strategies } = usePresetStrategies();
-  const { data: result, isLoading } = usePresetScan(strategy, 25);
+  const { data: result, isLoading, error, refetch } = usePresetScan(strategy, 25);
 
   const list = (strategies as Strategy[] | undefined) ?? [];
   const matches = (result?.matches as Match[] | undefined) ?? [];
@@ -108,6 +109,9 @@ export default function ScreenerPresetsPage() {
             </tbody>
           </table>
         </div>
+      ) : strategy && error ? (
+        // a failed scan used to read "No symbols match this strategy right now."
+        <ErrorState message={`The preset could not be run: ${error.message}`} onRetry={() => refetch()} />
       ) : strategy && !isLoading ? (
         <div className="rounded-lg border border-zinc-800 p-8 text-center text-zinc-500">
           No symbols match this strategy right now.
