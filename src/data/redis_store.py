@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 
 logger = logging.getLogger("mse.redis_store")
 
@@ -182,7 +182,10 @@ def log_alert(alert: dict) -> bool:
     if not redis:
         return False
     try:
-        alert["timestamp"] = datetime.now().isoformat()
+        # With its zone. It was written without one (the server's clock,
+        # UTC), and a browser reads a time without a zone as its own local
+        # time: an alert sent at 09:35 in New York showed as "02:35 PM".
+        alert["timestamp"] = datetime.now(timezone.utc).isoformat()
         existing = redis.get(_ALERT_HISTORY_KEY)
         history = json.loads(existing) if existing else []
         history.append(alert)
@@ -196,8 +199,21 @@ def log_alert(alert: dict) -> bool:
         return False
 
 
+def _with_zone(stamp):
+    """A stored alert time with its zone. Entries written before the zone was
+    kept have none: they are the server's clock, which is UTC."""
+    if not isinstance(stamp, str) or not stamp:
+        return stamp
+    try:
+        when = datetime.fromisoformat(stamp)
+    except ValueError:
+        return stamp
+    return stamp if when.tzinfo is not None else when.replace(tzinfo=timezone.utc).isoformat()
+
+
 def get_alert_history(limit: int = 100) -> list[dict]:
-    """Get alert history, most recent first."""
+    """Get alert history, most recent first. Every time carries its zone
+    (_with_zone), so the web and the phone show the right hour."""
     redis = _get_redis()
     if not redis:
         return []
@@ -206,7 +222,11 @@ def get_alert_history(limit: int = 100) -> list[dict]:
         if data:
             history = json.loads(data) if isinstance(data, str) else data
             history.reverse()
-            return history[:limit]
+            history = history[:limit]
+            for alert in history:
+                if isinstance(alert, dict) and "timestamp" in alert:
+                    alert["timestamp"] = _with_zone(alert["timestamp"])
+            return history
         return []
     except Exception as e:
         logger.warning("Failed to load alert history: %s", e)
