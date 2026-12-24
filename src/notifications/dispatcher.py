@@ -428,41 +428,15 @@ def dispatch_intraday_patterns(patterns: list) -> dict:
         if fp in recent:
             logger.info("Intraday SMS suppressed (duplicate body sent %s)", recent[fp])
         else:
+            # Through the shared sender, like the watch and map texts: it
+            # uses Brevo (HTTPS) when BREVO_API_KEY is set. This path had its
+            # own copy of the SMTP code, which the host's blocked email ports
+            # stop, so pattern texts could not go out there at all.
             try:
-                if config.sms_method == "email_gateway" and config.sms_carrier:
-                    # Reuse the email-gateway send by feeding it a
-                    # pre-formatted body. send_email_sms expects signal
-                    # objects, so we call its primitives directly here.
-                    digits = "".join(c for c in config.sms_to if c.isdigit())
-                    if len(digits) == 11 and digits.startswith("1"):
-                        digits = digits[1:]
-                    if len(digits) == 10:
-                        gateway = CARRIER_GATEWAYS.get(config.sms_carrier)
-                        from config.settings import settings as _settings
-                        if gateway and _settings.smtp_email and _settings.smtp_password:
-                            msg = MIMEText(body)
-                            msg["From"] = _settings.smtp_email
-                            msg["To"] = f"{digits}@{gateway}"
-                            msg["Subject"] = ""
-                            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=_SMTP_TIMEOUT) as server:
-                                server.login(_settings.smtp_email, _settings.smtp_password)
-                                server.send_message(msg)
-                            _record_sms_fingerprint(fp)
-                            results["sms"] = True
-                            logger.info("Intraday email SMS sent (%d chars)", len(body))
-                elif config.sms_method == "twilio":
-                    from config.settings import settings as _settings
-                    if _settings.twilio_account_sid and _settings.twilio_auth_token and _settings.twilio_from_number:
-                        from twilio.rest import Client
-                        client = Client(_settings.twilio_account_sid, _settings.twilio_auth_token)
-                        client.messages.create(
-                            body=body,
-                            from_=_settings.twilio_from_number,
-                            to=config.sms_to,
-                        )
-                        _record_sms_fingerprint(fp)
-                        results["sms"] = True
-                        logger.info("Intraday Twilio SMS sent (%d chars)", len(body))
+                if _send_text_sms(config, body):
+                    _record_sms_fingerprint(fp)
+                    results["sms"] = True
+                    logger.info("Intraday SMS sent (%d chars)", len(body))
             except Exception as e:
                 logger.warning("Intraday SMS dispatch failed: %s", e)
 
@@ -994,8 +968,11 @@ def send_email_sms(to_phone: str, carrier: str, signals: list) -> bool:
         return False
 
     from config.settings import settings
-    if not settings.smtp_email or not settings.smtp_password:
-        logger.warning("Email SMS skipped: SMTP_EMAIL / SMTP_PASSWORD not configured")
+    # Brevo (HTTPS) when BREVO_API_KEY is set, as _send_text_sms does: the
+    # host blocks outbound email ports, so SMTP alone sent nothing there.
+    by_https = bool(settings.brevo_api_key)
+    if not by_https and not (settings.smtp_email and settings.smtp_password):
+        logger.warning("Email SMS skipped: neither BREVO_API_KEY nor SMTP_EMAIL / SMTP_PASSWORD is configured")
         return False
 
     # Strip non-digit chars from phone number
@@ -1019,14 +996,18 @@ def send_email_sms(to_phone: str, carrier: str, signals: list) -> bool:
         return False
 
     try:
-        msg = MIMEText(body)
-        msg["From"] = settings.smtp_email
-        msg["To"] = to_addr
-        msg["Subject"] = ""
+        if by_https:
+            if not _send_email_https(to_addr, body):
+                return False
+        else:
+            msg = MIMEText(body)
+            msg["From"] = settings.smtp_email
+            msg["To"] = to_addr
+            msg["Subject"] = ""
 
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=_SMTP_TIMEOUT) as server:
-            server.login(settings.smtp_email, settings.smtp_password)
-            server.send_message(msg)
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=_SMTP_TIMEOUT) as server:
+                server.login(settings.smtp_email, settings.smtp_password)
+                server.send_message(msg)
 
         _record_sms_fingerprint(fp)
         logger.info("Email SMS sent to %s via %s (%d chars)", _redact_phone(to_addr), carrier, len(body))
