@@ -440,8 +440,10 @@ class TestServing:
             t.join()
         assert calls == [("CLSK",)]
 
-    @pytest.mark.parametrize("hh,mm,live", [(16, 14, True), (16, 16, False)])
-    def test_the_session_counts_as_live_until_16_15(self, feed, hh, mm, live):
+    @pytest.mark.parametrize("hh,mm,live", [(16, 14, True), (16, 16, True), (16, 30, True), (16, 31, False)])
+    def test_the_session_counts_as_live_until_its_close_is_final(self, feed, hh, mm, live):
+        """Until 16:31: at 16:16 a frame fetched at 16:05 (the 15:50 price as
+        "the close") can still be the one in the cache."""
         bars, _ = feed
         out = pm.probability_map("CLSK", now=self._at(bars, hh, mm))
         assert out["in_progress"] is live and (out["today"] is not None) is live

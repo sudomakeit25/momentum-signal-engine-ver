@@ -37,15 +37,21 @@ class Cache:
         hashed = hashlib.md5(key.encode()).hexdigest()
         return self._dir / f"{hashed}.pkl"
 
-    def get(self, key: str):
+    def get(self, key: str, max_age: float | None = None):
+        """The stored value, or None. `max_age` (seconds) is for a caller that
+        needs a newer value than the usual keep time: an older one is not
+        given to that caller, and stays for the others."""
         path = self._path(key)
         if not path.exists():
             return None
         try:
             with open(path, "rb") as f:
                 ts, data = pickle.load(f)
-            if time.time() - ts > self._ttl:
+            age = time.time() - ts
+            if age > self._ttl:
                 path.unlink(missing_ok=True)
+                return None
+            if max_age is not None and age > max_age:
                 return None
             return data
         except Exception:

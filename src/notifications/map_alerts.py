@@ -35,7 +35,7 @@ import logging
 import math
 import threading
 import time
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -166,9 +166,28 @@ def _trading_day(day: date) -> bool:
     return alert_rules.trading_day(day)
 
 
+def _fresh_enough(until: date, now: datetime | None = None) -> float:
+    """How old (seconds) a fetched frame may be and still hold `until`'s
+    official close: it has to have been fetched after the feed, 15 minutes
+    late, had the close."""
+    from src.data import sessions
+    from src.scanner.recent_performance import FEED_DELAY_MINUTES
+    now = (now or datetime.now(ET)).astimezone(ET)
+    try:
+        close = sessions.close_of(until)
+    except Exception:
+        close = None
+    had_close_at = datetime.combine(until, close or dtime(16, 0), tzinfo=ET) + timedelta(minutes=FEED_DELAY_MINUTES + 1)
+    return max(0.0, (now - had_close_at).total_seconds())
+
+
 def _daily(sym: str, until: date):
+    """Daily bars up to `until`, from a frame new enough to hold its official
+    close. The digest (from 16:25) used to take whatever frame a page view
+    had stored: one fetched at 16:10 has the 15:55 price as the close, and
+    the digest's close, odds and Scorecard record came from that."""
     from src.data import client
-    d = pm.clean_bars(client.get_multi_bars([sym], days=pm.HISTORY_DAYS).get(sym))
+    d = pm.clean_bars(client.get_multi_bars([sym], days=pm.HISTORY_DAYS, max_age=_fresh_enough(until)).get(sym))
     return d[[x <= until for x in d.index]] if not d.empty else d
 
 

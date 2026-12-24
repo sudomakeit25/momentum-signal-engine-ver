@@ -45,6 +45,7 @@ logging.getLogger("curl_cffi").setLevel(logging.CRITICAL)
 logging.getLogger("peewee").setLevel(logging.CRITICAL)
 
 _REFRESH_INTERVAL = 600  # 10 min — dynamic universe is ~2k stocks, gives scan time to finish
+_BARS_MAX_AGE = _REFRESH_INTERVAL - 60   # the daily scan takes no bars older than its own cycle
 
 # Intraday-pattern scan runs on its own faster cadence and only during
 # regular US market hours. Universe is capped — see _intraday_universe().
@@ -457,9 +458,13 @@ def _refresh_loop():
             # time (src/heavy.py) so peaks do not stack past the host's memory.
             # top_n covers all symbols so every qualifying signal can dispatch;
             # max_price lifted so high-priced names like AVGO aren't excluded.
+            # The bars are kept 15 minutes and this loop comes round every
+            # ten, so every second "refresh" read the previous cycle's bars
+            # and worked out the same answer again: a new daily signal could
+            # be seen 22 minutes late. Each cycle now fetches its own.
             with heavy.heavy("daily scan"):
-                client.get_bars("SPY", days=200)
-                bars_map = client.get_multi_bars(symbols, days=200)
+                client.get_bars("SPY", days=200, max_age=_BARS_MAX_AGE)
+                bars_map = client.get_multi_bars(symbols, days=200, max_age=_BARS_MAX_AGE)
                 results, bars_map = scan_universe(
                     symbols, top_n=len(symbols), min_price=5.0, max_price=10_000.0,
                     min_volume=500_000, return_bars=True,

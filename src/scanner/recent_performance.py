@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -182,11 +182,33 @@ def parse_peers(raw: str, symbol: str) -> list[str]:
     return out[:MAX_PEERS]
 
 
+FEED_DELAY_MINUTES = 15     # the free feed's bars end 15 minutes before the request
+
+
+def close_is_final_at(day: date) -> datetime:
+    """When a daily bar read through the client's cache is sure to hold
+    `day`'s official close: the session's close, plus the feed's delay, plus
+    the time a fetched frame is kept, plus a minute."""
+    from config.settings import settings
+    from src.data import sessions
+    try:
+        close = sessions.close_of(day)
+    except Exception:
+        close = None
+    wait = FEED_DELAY_MINUTES + settings.cache_ttl_minutes + 1
+    return datetime.combine(day, close or dtime(16, 0), tzinfo=ET) + timedelta(minutes=wait)
+
+
 def _in_progress(last: date, now: datetime | None = None) -> bool:
-    """True while the newest bar is today's and the session has not closed,
-    so the last row is still changing."""
+    """True while the newest bar is today's and its close may not be the
+    official one yet, so the last row is still changing.
+
+    This used to end at 16:15 on every day. A frame fetched at 16:05 holds
+    the 15:50 price as "today's close" and is kept 15 minutes, so at 16:16
+    the map took 61.27 for a close that was 63.16; and on a half-day (13:00
+    close) the session counted as under way until 16:15."""
     now = (now or datetime.now(ET)).astimezone(ET)
-    return last == now.date() and now.time() < dtime(16, 15)
+    return last == now.date() and now < close_is_final_at(last)
 
 
 def _news_window(prev_day: date, day: date) -> tuple[datetime, datetime]:

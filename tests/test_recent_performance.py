@@ -226,13 +226,43 @@ class TestInProgress:
         now = datetime(2026, 11, 11, 11, 0, tzinfo=self.ET)
         assert rp._in_progress(date(2026, 11, 11), now) is True
 
-    def test_today_after_the_close_is_final(self):
-        now = datetime(2026, 11, 11, 16, 15, tzinfo=self.ET)
-        assert rp._in_progress(date(2026, 11, 11), now) is False
+    @pytest.mark.parametrize("hh, mm, live", [(15, 59, True), (16, 15, True), (16, 30, True), (16, 31, False), (20, 0, False)])
+    def test_today_is_final_once_a_cached_frame_must_hold_the_close(self, hh, mm, live):
+        """Close 16:00, the feed 15 minutes late, a frame kept 15 minutes: 16:31.
+        It used to be 16:15, when a frame fetched at 16:05 (the 15:50 price) was still in use."""
+        now = datetime(2026, 11, 11, hh, mm, tzinfo=self.ET)
+        assert rp._in_progress(date(2026, 11, 11), now) is live
+
+    @pytest.mark.parametrize("hh, mm, live", [(12, 59, True), (13, 30, True), (13, 31, False), (15, 0, False)])
+    def test_a_half_day_is_final_half_an_hour_after_its_own_close(self, calendar, hh, mm, live):
+        """It used to count as under way until 16:15."""
+        from datetime import time as t
+        calendar({date(2026, 12, 24): t(13, 0)})
+        now = datetime(2026, 12, 24, hh, mm, tzinfo=self.ET)
+        assert rp._in_progress(date(2026, 12, 24), now) is live
+
+    def test_the_wait_follows_the_cache_keep_time(self, monkeypatch):
+        from config.settings import settings
+        monkeypatch.setattr(settings, "cache_ttl_minutes", 5)
+        assert rp.close_is_final_at(date(2026, 11, 11)) == datetime(2026, 11, 11, 16, 21, tzinfo=self.ET)
+
+    def test_an_unreadable_calendar_means_a_regular_close(self, monkeypatch):
+        from src.data import sessions
+
+        def broken(day):
+            raise ConnectionError("calendar down")
+
+        monkeypatch.setattr(sessions, "close_of", broken)
+        assert rp.close_is_final_at(date(2026, 11, 11)) == datetime(2026, 11, 11, 16, 31, tzinfo=self.ET)
 
     def test_an_earlier_bar_is_final(self):
         now = datetime(2026, 11, 11, 11, 0, tzinfo=self.ET)
         assert rp._in_progress(date(2026, 11, 10), now) is False
+
+    def test_only_todays_bar_can_be_in_progress(self):
+        """A bar dated after today (odd data) is not "today's, still changing"."""
+        now = datetime(2026, 11, 11, 11, 0, tzinfo=self.ET)
+        assert rp._in_progress(date(2026, 11, 12), now) is False
 
     def test_now_in_another_zone_is_converted(self):
         now = datetime(2026, 11, 11, 16, 0, tzinfo=timezone.utc)   # 11:00 New York

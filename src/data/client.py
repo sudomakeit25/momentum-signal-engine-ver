@@ -193,10 +193,14 @@ def get_bars(
     symbol: str,
     timeframe: TimeFrame = TimeFrame.Day,
     days: int = 200,
+    max_age: float | None = None,
 ) -> pd.DataFrame:
-    """Fetch historical bars for a symbol, returns a DataFrame."""
+    """Fetch historical bars for a symbol, returns a DataFrame.
+
+    `max_age` (seconds): bars fetched longer ago than this are fetched again
+    instead of being read from the 15-minute cache."""
     cache_key = f"bars_{symbol}_{timeframe}_{days}"
-    cached = _cache.get(cache_key)
+    cached = _cache.get(cache_key) if max_age is None else _cache.get(cache_key, max_age=max_age)
     if cached is not None:
         return cached
 
@@ -241,10 +245,11 @@ def get_multi_bars(
     symbols: list[str],
     timeframe: TimeFrame = TimeFrame.Day,
     days: int = 200,
+    max_age: float | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Fetch bars for multiple symbols at once."""
+    """Fetch bars for multiple symbols at once. `max_age`: as in get_bars."""
     cache_key = f"multi_bars_{'_'.join(sorted(symbols))}_{timeframe}_{days}"
-    cached = _cache.get(cache_key)
+    cached = _cache.get(cache_key) if max_age is None else _cache.get(cache_key, max_age=max_age)
     if cached is not None:
         return cached
 
