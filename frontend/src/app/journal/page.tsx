@@ -219,7 +219,11 @@ export default function JournalPage() {
           <StatCard label="Total P&L" value={`$${stats.total_pnl.toLocaleString()}`} color={stats.total_pnl >= 0 ? "text-emerald-400" : "text-red-400"} />
           <StatCard label="Avg R" value={`${stats.avg_r_multiple}R`} color={stats.avg_r_multiple >= 1 ? "text-emerald-400" : "text-zinc-300"} />
           <StatCard label="Expectancy" value={`$${stats.expectancy}`} color={stats.expectancy >= 0 ? "text-emerald-400" : "text-red-400"} />
-          <StatCard label="Profit Factor" value={stats.profit_factor.toFixed(1)} />
+          {/* gross profit over gross loss; the server sends 0 when nothing was lost, which read "0.0" for a perfect record */}
+          <StatCard
+            label="Profit Factor"
+            value={stats.profit_factor > 0 ? stats.profit_factor.toFixed(1) : stats.total_pnl > 0 ? "No losses" : "0.0"}
+          />
           <StatCard label="Trades" value={stats.closed_trades} />
           <StatCard label="Open" value={stats.open_trades} />
         </div>

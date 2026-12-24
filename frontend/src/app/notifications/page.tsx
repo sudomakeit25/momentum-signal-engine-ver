@@ -252,7 +252,11 @@ export default function NotificationsPage() {
         say("Test SMS sent!", true);
       } else {
         setSmsTestStatus("error");
-        say("SMS failed. Check the SMS settings on the server.", false);
+        // The server says why ("SMS consent not given. Please opt in first.",
+        // "No carrier selected. Choose your carrier and save."): the usual
+        // cause is a box ticked here but not saved yet.
+        const why = typeof data?.message === "string" && data.message.trim() ? data.message.trim() : "";
+        say(why ? `SMS failed: ${why}` : "SMS failed. Check the SMS settings on the server.", false);
       }
     } catch {
       setSmsTestStatus("error");
