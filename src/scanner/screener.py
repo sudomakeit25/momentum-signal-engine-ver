@@ -13,10 +13,9 @@ from src.scanner.momentum import (
     compute_momentum_score,
     detect_breakout,
     is_ema_aligned,
-    is_near_52w_high,
-    is_volume_surging,
 )
 from src.signals.indicators import relative_strength_vs_spy, volume_sma
+from src.signals.patterns import is_earnings_gap_up, is_flat_base
 
 
 def scan_universe(
@@ -83,9 +82,14 @@ def scan_universe(
                 setups.append(SetupType.EMA_CROSSOVER)
             if detect_breakout(df):
                 setups.append(SetupType.BREAKOUT)
-            if is_near_52w_high(df, 0.05):
+            # The same detectors the chart and the alerts use. These two
+            # labels used to mean "within 5% of the highest high fetched"
+            # (any stock near a high was a "flat base") and "any day on twice
+            # the usual volume" (a stock down 8% on heavy volume that opened
+            # at yesterday's close wore the Gap Up badge).
+            if is_flat_base(df):
                 setups.append(SetupType.FLAT_BASE)
-            if is_volume_surging(df):
+            if is_earnings_gap_up(df):
                 setups.append(SetupType.GAP_UP)
 
             return ScanResult(
@@ -125,7 +129,7 @@ def get_default_universe() -> list[str]:
         "AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA", "AMD",
         "NFLX", "CRM", "ADBE", "ORCL", "AVGO", "QCOM", "INTC", "MU",
         # Fintech / payments
-        "SHOP", "SQ", "PYPL", "COIN", "MARA", "RIOT", "SOFI", "PLTR",
+        "SHOP", "XYZ", "PYPL", "COIN", "MARA", "RIOT", "SOFI", "PLTR",   # XYZ: Block, formerly SQ
         # Cloud / cybersecurity
         "SNOW", "DDOG", "NET", "CRWD", "ZS", "PANW", "ABNB", "UBER",
         # Consumer / gaming
@@ -135,10 +139,10 @@ def get_default_universe() -> list[str]:
         "TMO", "ABT", "DHR", "ISRG", "MDT", "GILD", "VRTX", "REGN",
         # Energy
         "XOM", "CVX", "COP", "SLB", "OXY", "DVN", "MPC", "PSX",
-        "EOG", "HES", "VLO", "HAL",
+        "EOG", "VLO", "HAL",          # HES was bought by Chevron and delisted
         # Financials
         "JPM", "BAC", "GS", "MS", "WFC", "C", "SCHW", "BLK",
-        "AXP", "COF", "ICE", "CME", "SPGI", "MMC",
+        "AXP", "COF", "ICE", "CME", "SPGI", "MRSH",   # MRSH: Marsh, formerly MMC
         # Industrials / defense
         "CAT", "DE", "HON", "GE", "RTX", "LMT", "BA", "NOC",
         "UNP", "UPS", "FDX", "WM", "EMR", "ITW",
