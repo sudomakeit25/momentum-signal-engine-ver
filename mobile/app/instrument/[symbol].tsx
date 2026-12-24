@@ -4,6 +4,7 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
   Linking,
   Modal,
@@ -157,8 +158,11 @@ export function WatchlistStar({ symbol }: { symbol: string }) {
       );
       return { prev: prevSafe };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(["watchlist"], ctx.prev);
+      // The server says why ("The watchlist is full", a name it does not take).
+      // The star used to turn on, then off again, without a word.
+      Alert.alert("Watchlist not changed", (err as Error)?.message ?? String(err));
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["watchlist"] });

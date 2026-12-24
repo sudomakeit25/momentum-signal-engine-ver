@@ -14,7 +14,9 @@ export type InsiderLike = {
 
 export function insiderKind(t: InsiderLike): InsiderKind {
   const type = (t.transaction_type ?? "").trim();
-  const code = type.includes("-") ? type.split("-")[0].trim().toUpperCase() : "";
+  // a code is one letter before the dash; "Open-market purchase" has none
+  const head = type.includes("-") ? type.split("-")[0].trim().toUpperCase() : "";
+  const code = /^[A-Z]$/.test(head) ? head : "";
   if (code === "P") return "buy";
   if (code === "S") return "sell";
   if (code) return "other";                         // a coded row that is neither: award, exercise, gift, tax

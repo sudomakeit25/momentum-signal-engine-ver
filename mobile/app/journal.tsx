@@ -147,7 +147,7 @@ function TradeRow({ trade }: { trade: JournalTrade }) {
       qc.invalidateQueries({ queryKey: ["journal-stats"] });
       setCloseOpen(false);
     },
-    onError: (e) => Alert.alert("Close failed", String(e)),
+    onError: (e) => Alert.alert("Close failed", (e as Error)?.message ?? String(e)),
   });
 
   const isOpen = trade.status === "open";
@@ -302,7 +302,7 @@ function AddTradeSheet({
       setSetup("");
       onClose();
     },
-    onError: (e) => Alert.alert("Add failed", String(e)),
+    onError: (e) => Alert.alert("Add failed", (e as Error)?.message ?? String(e)),
   });
 
   const canSubmit = symbol && shares && entry;

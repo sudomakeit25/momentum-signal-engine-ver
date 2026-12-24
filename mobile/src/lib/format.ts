@@ -16,8 +16,13 @@ export function nyStamp(iso: string | null | undefined): string {
   if (!iso) return "";
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return "";
-  const text = new Date(t).toLocaleString("en-US", {
-    timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-  });
-  return `${text} ET`;
+  try {
+    const text = new Date(t).toLocaleString("en-US", {
+      timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+    return `${text.replace(/\u202f/g, " ")} ET`;        // (newer ICU data puts a narrow space before AM and PM)
+  } catch {
+    // an engine without that zone raises RangeError: UTC, said as such, not a crashed screen
+    return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  }
 }

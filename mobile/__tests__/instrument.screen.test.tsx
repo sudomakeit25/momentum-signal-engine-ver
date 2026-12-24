@@ -129,6 +129,24 @@ const GAP_STATS = {
 let buyCheckReply: unknown = BUY_CHECK_BUY;
 let analyzerReply: unknown = ANALYZER;
 
+// Rows as the data source sends them: a coded type and the letter A or D.
+const today = new Date().toISOString().slice(0, 10);
+const insiderRow = (transaction_type: string, acquired_disposed: string, value: number, shares: number | null = 1000) => ({
+  filing_date: today, transaction_date: today, reporter_name: "Jane Doe", reporter_title: "CFO",
+  transaction_type, shares, price: 50, value, acquired_disposed, link: "",
+});
+const INSIDER = {
+  symbol: "NVDA",
+  count: 5,
+  trades: [
+    insiderRow("P-Purchase", "A", 50_000),
+    insiderRow("S-Sale", "D", 60_000),
+    insiderRow("A-Award", "A", 200_000),
+    insiderRow("M-Exempt", "A", 175_000),
+    insiderRow("G-Gift", "D", 1_000, null),            // a missing share count used to take the screen down
+  ],
+};
+
 function routeFetch(url: string) {
   if (url.includes("/buy-check/")) return buyCheckReply;
   if (url.includes("/gap-stats/")) return GAP_STATS;
@@ -142,6 +160,7 @@ function routeFetch(url: string) {
     return INDICATORS;
   if (url.includes("/agent/topics")) return AGENT_TOPICS;
   if (url.includes("/agent/")) return AGENT_RESPONSE;
+  if (url.includes("/insider-trades")) return INSIDER;
   if (url.includes("/watchlist/server")) return ["AAPL"];
   return {};
 }
@@ -175,6 +194,21 @@ describe("InstrumentScreen", () => {
     ]) {
       expect(getByText(label)).toBeTruthy();
     }
+  });
+
+  it("Insider counts only open-market buys and sales, and labels the rest", async () => {
+    // A grant and an option exercise were drawn as red SELLs and added to "Sells":
+    // this read Buys $50,000 against Sells $436,000.
+    const { findByText, getByText, getAllByText } = renderWithProviders(<InstrumentScreen />);
+    fireEvent.press(getByText("Insider"));
+    expect(await findByText("Last 90 Days")).toBeTruthy();
+    expect(getAllByText("$50000.00").length).toBeGreaterThanOrEqual(1);      // Buys
+    expect(getAllByText("$60000.00").length).toBeGreaterThanOrEqual(1);      // Sells: the one sale
+    expect(getAllByText("BUY")).toHaveLength(1);
+    expect(getAllByText("SELL")).toHaveLength(1);
+    expect(getAllByText("ACQUIRED")).toHaveLength(2);                        // the grant and the exercise
+    expect(getAllByText("DISPOSED")).toHaveLength(1);                        // the gift
+    expect(getByText(/^-- sh @ \$50\.00$/)).toBeTruthy();                    // the row with no share count
   });
 
   it("Overview shows grade, price, and strengths/weaknesses", async () => {

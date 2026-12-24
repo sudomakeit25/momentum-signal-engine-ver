@@ -15,6 +15,10 @@ describe("insiderKind", () => {
     ["D-Sale to Issuer", "D", "other"], // a coded row is judged by its code, not by a word in its name
     ["C-Conversion (purchase right)", "A", "other"],
     ["Purchase", "", "buy"],
+    ["Open-market purchase", "A", "buy"],      // words with a dash in them are not a code
+    ["Sale (10b5-1 plan)", "D", "sell"],
+    ["s-sale", "D", "sell"],                    // lower case
+    ["S - Sale", "D", "sell"],                  // spaces around the dash
     ["Sale", "", "sell"],
     ["", "A", "other"],
     ["", "D", "other"],

@@ -38,6 +38,17 @@ describe("nyStamp", () => {
     expect(nyStamp("2026-07-01T18:37:00+00:00")).toBe("Jul 1, 2:37 PM ET");
   });
 
+  it("falls back to UTC, said as such, on an engine without the zone", () => {
+    const spy = jest.spyOn(Date.prototype, "toLocaleString").mockImplementation(() => {
+      throw new RangeError("Invalid time zone specified: America/New_York");
+    });
+    try {
+      expect(nyStamp("2026-12-23T18:37:14.969845+00:00")).toBe("2026-12-23 18:37 UTC");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it.each([null, undefined, "", "junk"])("is empty for %p", (bad) => {
     expect(nyStamp(bad as string | null | undefined)).toBe("");
   });

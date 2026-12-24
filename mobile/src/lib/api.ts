@@ -17,7 +17,9 @@ export const API_BASE: string =
 // and then stalled never settled: the spinner stayed and no retry started.
 export const REQUEST_TIMEOUT_MS = 60_000;
 
-/** A symbol as one path segment ("BTC/USD" must not become two). */
+/** A symbol as one path segment, so "^GSPC" or "GC=F" reach the server as
+ *  typed. (A slash is encoded too, but the server has no route for a
+ *  "BTC/USD" style name: that is still a 404.) */
 const seg = (s: string) => encodeURIComponent(s);
 
 /** fetch with the time limit. `what` names the request in the error text. */
@@ -30,7 +32,11 @@ export async function timedFetch(url: string, method: "GET" | "POST" = "GET", wh
     return await fetch(url, { method, signal: controller.signal });
   } catch (e) {
     if (controller.signal.aborted) {
-      throw new Error(`The server did not answer in ${REQUEST_TIMEOUT_MS / 1000} seconds: ${what}`);
+      // (a POST cut off here may still have been applied: say so, or Add is tapped again and there are two trades)
+      throw new Error(
+        `The server did not answer in ${REQUEST_TIMEOUT_MS / 1000} seconds: ${what}` +
+          (method === "POST" ? ". The change may still have gone through: check before trying again." : ""),
+      );
     }
     throw e;
   } finally {
@@ -44,7 +50,11 @@ export async function reasonOf(resp: { json: () => Promise<unknown> }): Promise<
     const body = (await resp.json()) as { detail?: unknown } | null;
     const d = body?.detail;
     if (typeof d === "string") return d.trim();
-    if (Array.isArray(d) && typeof d[0]?.msg === "string") return d[0].msg;
+    if (Array.isArray(d) && typeof d[0]?.msg === "string") {
+      // a refused value: name the field ("shares: Input should be greater than 0")
+      const loc = Array.isArray(d[0].loc) ? d[0].loc[d[0].loc.length - 1] : undefined;
+      return typeof loc === "string" && loc ? `${loc}: ${d[0].msg}` : d[0].msg;
+    }
   } catch {
     // no JSON body
   }

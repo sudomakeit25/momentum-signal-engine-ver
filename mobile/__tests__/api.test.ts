@@ -86,6 +86,29 @@ describe("request errors and limits", () => {
     await expect(api.scan(5)).rejects.toThrow("Input should be greater than 0 (API error 422)");
   });
 
+  it("names the field a validation refusal is about", async () => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn().mockResolvedValue({
+      ok: false, status: 422,
+      json: () => Promise.resolve({ detail: [{ loc: ["query", "shares"], msg: "Input should be greater than 0" }] }),
+    });
+    await expect(api.scan(5)).rejects.toThrow("shares: Input should be greater than 0 (API error 422)");
+  });
+
+  it("says a change that was cut off may still have gone through", async () => {
+    jest.useFakeTimers();
+    try {
+      (global as unknown as { fetch: jest.Mock }).fetch = jest.fn((_url: string, init: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }));
+      const settled = expect(api.closeTrade("t1", 10)).rejects.toThrow(/may still have gone through/);
+      jest.advanceTimersByTime(REQUEST_TIMEOUT_MS + 1);
+      await settled;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("gives up on a server that never answers", async () => {
     jest.useFakeTimers();
     try {

@@ -138,9 +138,9 @@ function CompareChart({
   const padX = 40;
   const padY = 20;
 
-  const { pathA, pathB, series, minPct, maxPct, lastA, lastB } = useMemo(() => {
+  const { pathA, pathB, series, minPct, maxPct, lastA, lastB, since } = useMemo(() => {
     // The two series joined on the bar's date (src/lib/compare.ts).
-    const { aPct: aPcts, bPct: bPcts } = alignByDate(a.bars, b.bars);
+    const { aPct: aPcts, bPct: bPcts, dates } = alignByDate(a.bars, b.bars);
     const n = aPcts.length;
     if (n < 2) {
       return {
@@ -151,6 +151,7 @@ function CompareChart({
         maxPct: 0,
         lastA: 0,
         lastB: 0,
+        since: "",
       };
     }
     const allPcts = [...aPcts, ...bPcts];
@@ -175,6 +176,7 @@ function CompareChart({
       maxPct: max,
       lastA: aPcts[aPcts.length - 1],
       lastB: bPcts[bPcts.length - 1],
+      since: dates[0],
     };
   }, [a.bars, b.bars, width]);
 
@@ -195,6 +197,8 @@ function CompareChart({
         <LegendDot color={colorA} label={a.symbol} value={lastA} />
         <LegendDot color={colorB} label={b.symbol} value={lastB} />
       </View>
+      {/* only the days both have are drawn: under a "1Y" button a stock listed a month ago makes this a month */}
+      <Text style={[styles.muted, { fontSize: 11 }]}>Both measured since {since}, the first day they share.</Text>
       <Svg width={width} height={height}>
         {/* Zero line */}
         <SvgLine
