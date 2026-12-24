@@ -7,6 +7,7 @@ export interface LeaderboardStats {
   total_tracked: number;
   resolved: number;
   pending: number;
+  expired?: number;   // closed as neither a win nor a loss (the stock stopped trading, or the price ended where it began)
   stats: {
     win_rate: number;
     total_wins: number;
