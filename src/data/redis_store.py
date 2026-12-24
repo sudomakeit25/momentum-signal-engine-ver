@@ -531,6 +531,7 @@ class PushTokensFull(Exception):
 # or a registration between another's read and write was lost while the app
 # said "registered".
 _push_lock = threading.Lock()
+_MARK_WAIT_SECONDS = 5.0      # how long marking waits for the lock before skipping this time
 _PUSH_TOKEN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_\-]{10,80}\]\Z")
 
 
@@ -585,18 +586,25 @@ def confirm_push_tokens(accepted: list[str]) -> bool:
     redis = _get_redis()
     if not redis or not accepted:
         return False
+    # Called on the scan thread after a push. When the store is slow the lock
+    # can be held by a queue of registrations, each waiting on the store: the
+    # mark is skipped this time (the next alert tries again) instead of
+    # holding the scan up behind them.
+    if not _push_lock.acquire(timeout=_MARK_WAIT_SECONDS):
+        return False
     try:
-        with _push_lock:
-            tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)
-            new = [t for t in accepted if isinstance(tokens.get(t), dict) and not _proven(tokens[t])]
-            for t in new:
-                tokens[t]["ok"] = True
-            if new:
-                redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
+        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)
+        new = [t for t in accepted if isinstance(tokens.get(t), dict) and not _proven(tokens[t])]
+        for t in new:
+            tokens[t]["ok"] = True
+        if new:
+            redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
         return True
     except Exception as e:
         logger.debug("Push tokens not marked as delivered to: %s", e)
         return False
+    finally:
+        _push_lock.release()
 
 
 def remove_push_token(token: str) -> bool:

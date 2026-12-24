@@ -558,3 +558,24 @@ class TestOneChangeToTheTokenRecordAtATime:
         for th in (a, b):
             th.join()
         assert sorted(redis_store.get_push_tokens()) == [_token(1), _token(2), _token(9)]
+
+    def test_marking_does_not_wait_for_ever_behind_registrations(self, tokens, monkeypatch):
+        """It runs on the scan thread. With the store slow the lock can be
+        held by a queue of registrations: the mark is skipped this time."""
+        redis_store.add_push_token(_token(0), "ios")
+        monkeypatch.setattr(redis_store, "_MARK_WAIT_SECONDS", 0.05)
+        writes = tokens.writes
+        with redis_store._push_lock:                                  # a registration in progress
+            assert redis_store.confirm_push_tokens([_token(0)]) is False
+        assert tokens.writes == writes and "ok" not in redis_store.get_push_tokens()[_token(0)]
+        assert redis_store.confirm_push_tokens([_token(0)]) is True   # the next alert marks it
+        assert redis_store.get_push_tokens()[_token(0)]["ok"] is True
+        assert redis_store._push_lock.acquire(timeout=1)              # and the lock was given back each time
+        redis_store._push_lock.release()
+
+    def test_a_failed_mark_gives_the_lock_back(self, tokens):
+        redis_store.add_push_token(_token(0), "ios")
+        tokens.fail_set = True
+        assert redis_store.confirm_push_tokens([_token(0)]) is False
+        assert redis_store._push_lock.acquire(timeout=1)
+        redis_store._push_lock.release()

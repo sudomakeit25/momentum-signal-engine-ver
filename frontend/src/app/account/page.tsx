@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { User, Mail, Calendar, Lock, Pencil, Check, X } from "lucide-react";
-import { useAuth, getAuthToken } from "@/hooks/use-auth";
+import { useAuth, getAuthToken, forgetAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,9 +21,18 @@ function authedGet<T>(path: string): Promise<T> {
   return fetch(url.toString(), {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   }).then((r) => {
+    if (r.status === 401) signedOut();
     if (!r.ok) throw new Error(`API error: ${r.status}`);
     return r.json();
   });
+}
+
+// The server no longer accepts the saved sign-in (it expired, or the server
+// restarted with a new signing key): forget it, so the page sends the user to
+// sign in instead of showing "API error: 401" under a signed-in sidebar.
+function signedOut(): never {
+  forgetAuth();
+  throw new Error("Your sign-in has ended. Please sign in again.");
 }
 
 function authedPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
@@ -37,6 +46,7 @@ function authedPost<T>(path: string, body: Record<string, unknown>): Promise<T> 
     },
     body: JSON.stringify(body),
   }).then((r) => {
+    if (r.status === 401) signedOut();
     if (!r.ok) throw new Error(`API error: ${r.status}`);
     return r.json();
   });

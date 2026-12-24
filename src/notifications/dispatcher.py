@@ -509,6 +509,14 @@ def _send_text_sms(config, body: str) -> bool:
 
 
 _BREVO_URL = "https://api.brevo.com/v3/smtp/email"
+_warned: set[str] = set()
+
+
+def _warn_once(key: str, message: str) -> None:
+    """A configuration warning, once a process: it would otherwise repeat with every text."""
+    if key not in _warned:
+        _warned.add(key)
+        logger.warning(message)
 
 
 def _send_email_https(to_addr: str, body: str) -> bool:
@@ -517,7 +525,12 @@ def _send_email_https(to_addr: str, body: str) -> bool:
     only in its header and never logged. Never raises."""
     from config.settings import settings as _settings
     sender = _settings.brevo_sender_email or _settings.smtp_email
-    if not _settings.brevo_api_key or not sender:
+    if not _settings.brevo_api_key:
+        return False
+    if not sender:
+        # said, or texts silently stop: with the key set nothing else warns
+        _warn_once("brevo_sender", "Email-to-text via Brevo skipped: BREVO_API_KEY is set but there is no "
+                                   "sender address (BREVO_SENDER_EMAIL, or SMTP_EMAIL)")
         return False
     try:
         resp = http_requests.post(

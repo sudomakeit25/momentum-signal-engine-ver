@@ -79,6 +79,7 @@ class World:
         monkeypatch.setattr(dispatcher.http_requests, "post", post)
         monkeypatch.setattr(dispatcher.smtplib, "SMTP_SSL", Smtp)
         monkeypatch.setattr(dispatcher, "_send_telegram", lambda *a, **k: False)
+        monkeypatch.setattr(dispatcher, "_warned", set())
         monkeypatch.setattr(dispatcher, "_recent_sms_fingerprints", lambda: {fp: "earlier" for fp in world.recorded})
         monkeypatch.setattr(dispatcher, "_record_sms_fingerprint", lambda fp: world.recorded.append(fp))
         from src.data import redis_store
@@ -229,6 +230,36 @@ class TestSignalTexts:
         world.config(min_confidence=0.5)
         got = dispatcher.dispatch_alerts([Sig()])
         assert got["sms"] is True and len(world.https) == 1
+
+
+class TestBrevoWithoutASender:
+    """BREVO_API_KEY set, but neither BREVO_SENDER_EMAIL nor SMTP_EMAIL."""
+
+    def _key_only(self, world):
+        world.monkeypatch.setattr(world.settings, "brevo_api_key", "xkeysib-test")
+
+    def test_it_is_said_once_instead_of_texts_stopping_in_silence(self, world, mse_logs):
+        """With the key set the "not configured" warning is skipped, and the
+        HTTPS sender returned without a word: no request, no log line."""
+        self._key_only(world)
+        world.config()
+        assert dispatcher.send_email_sms(PHONE, "tmobile", [Sig()]) is False
+        assert dispatcher.dispatch_intraday_patterns([pattern()])["sms"] is False
+        assert dispatcher.send_email_sms(PHONE, "tmobile", [Sig("NVDA")]) is False
+        assert world.https == [] and world.smtp == [] and world.recorded == []
+        said = {id(r) for r in mse_logs.records if "no sender address" in r.getMessage()}
+        assert len(said) == 1
+        assert "xkeysib-test" not in mse_logs.text
+
+    def test_the_gmail_address_serves_as_the_sender(self, world):
+        self._key_only(world)
+        world.monkeypatch.setattr(world.settings, "smtp_email", "me@gmail.com")
+        assert dispatcher.send_email_sms(PHONE, "tmobile", [Sig()]) is True
+        assert world.https[0][1]["sender"]["email"] == "me@gmail.com"
+
+    def test_without_the_key_nothing_is_said_about_a_sender(self, world, mse_logs):
+        assert dispatcher._send_email_https("5551234507@tmomail.net", "x") is False
+        assert not [r for r in mse_logs.records if "no sender address" in r.getMessage()]
 
 
 def test_nothing_else_in_the_dispatcher_opens_an_email_connection_of_its_own():

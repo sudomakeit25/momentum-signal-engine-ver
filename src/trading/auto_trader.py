@@ -1402,7 +1402,9 @@ def maybe_flatten(
         logger.warning("Auto-trader flatten: broker unavailable: %s", e)
         left = _minutes_to_session_close(n)
         if left is not None and 0 <= left <= cfg.flatten_lead_min:
-            if _unreadable_since is None:
+            # (a run left over from another day does not count: after the
+            # bell this function returns before it can clear one)
+            if _unreadable_since is None or _unreadable_since.date() != n.date():
                 _unreadable_since = n
             if (n - _unreadable_since).total_seconds() >= _UNREADABLE_SECONDS_FOR_NOTICE:
                 add_notice("", "The broker could not be read in the minutes before the close, so the bot could not "

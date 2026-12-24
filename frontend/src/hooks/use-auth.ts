@@ -5,6 +5,25 @@ import { apiPostJson } from "@/lib/api";
 
 const TOKEN_KEY = "mse-auth-token";
 const USER_KEY = "mse-auth-user";
+// Told to every useAuth() on the page when the saved sign-in changes, so the
+// sidebar and the page agree (each used to keep its own copy until a reload).
+const AUTH_EVENT = "mse-auth-changed";
+
+function announce() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(AUTH_EVENT));
+}
+
+/** Forget the saved sign-in. Call when a request sent with the token answers
+ * 401: the token has expired, or the server restarted with a new signing key.
+ * The app used to go on counting "a token is saved" as signed in, so every
+ * signed-in page failed with "API error: 401" until the user signed out and
+ * in again by hand. */
+export function forgetAuth() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+  announce();
+}
 
 interface User {
   user_id: string;
@@ -18,17 +37,25 @@ export function useAuth() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const savedToken = localStorage.getItem(TOKEN_KEY);
-    const savedUser = localStorage.getItem(USER_KEY);
-    if (savedToken && savedUser) {
-      setToken(savedToken);
-      try {
-        setUser(JSON.parse(savedUser));
-      } catch {
-        // invalid saved user
+    const read = () => {
+      const savedToken = localStorage.getItem(TOKEN_KEY);
+      const savedUser = localStorage.getItem(USER_KEY);
+      if (savedToken && savedUser) {
+        setToken(savedToken);
+        try {
+          setUser(JSON.parse(savedUser));
+        } catch {
+          // invalid saved user
+        }
+      } else {
+        setToken(null);
+        setUser(null);
       }
-    }
+    };
+    read();
     setLoading(false);
+    window.addEventListener(AUTH_EVENT, read);
+    return () => window.removeEventListener(AUTH_EVENT, read);
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -50,6 +77,7 @@ export function useAuth() {
     localStorage.setItem(USER_KEY, JSON.stringify(userData));
     setToken(res.token!);
     setUser(userData);
+    announce();
     return userData;
   }, []);
 
@@ -72,12 +100,12 @@ export function useAuth() {
     localStorage.setItem(USER_KEY, JSON.stringify(userData));
     setToken(res.token!);
     setUser(userData);
+    announce();
     return userData;
   }, []);
 
   const logout = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    forgetAuth();
     setToken(null);
     setUser(null);
   }, []);

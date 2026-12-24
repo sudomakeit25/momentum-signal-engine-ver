@@ -149,6 +149,19 @@ class TestBrokerUnreadableNearTheClose:
         self._ticks(b, 8)
         assert len(notices()) == 1
 
+    def test_a_run_left_over_from_another_day_does_not_count(self):
+        """After the bell the function returns before it can clear the run.
+        Left set, the first failed read of the next day's window raised the
+        notice at once."""
+        from datetime import datetime
+        at._unreadable_since = datetime(2026, 11, 6, 15, 58, tzinfo=MON_11.tzinfo)      # Friday
+        b = FakeBroker(quotes=Q)
+        b.fail.add("clock")
+        nxt = self._ticks(b, 2)                                             # Monday 15:46:00 and 15:46:30
+        assert notices() == []
+        self._ticks(b, 1, start=nxt)
+        assert len(notices()) == 1
+
     def test_not_in_the_middle_of_the_day(self):
         """Then the only job is the leftover check, and a failed read is retried quietly."""
         b = FakeBroker(quotes=Q)
@@ -259,6 +272,24 @@ class TestALeftoverFromAnEarlierDay:
         assert at._last_stale_check == float("-inf")
         b.cancel_lag = False
         assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == ["NVDA"]
+
+    def test_a_holding_that_is_gone_at_the_recount_does_not_ask_for_another_try(self, monkeypatch):
+        """The recount answers None when its target filled during the cancel:
+        nothing is left to close, so the usual wait stands."""
+        b = self._leftover()
+        monkeypatch.setattr(at, "_recount", lambda broker, coid, since, tries=3: None)
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == []
+        assert at._last_stale_check != float("-inf") and b.market_orders == []
+
+    def test_a_recount_that_cannot_be_read_asks_for_another_try(self, monkeypatch):
+        b = self._leftover()
+
+        def unreadable(broker, coid, since, tries=3):
+            raise RuntimeError("broker down")
+
+        monkeypatch.setattr(at, "_recount", unreadable)
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == []
+        assert at._last_stale_check == float("-inf")
 
     def test_a_leftover_that_was_closed_waits_the_usual_five_minutes(self):
         b = self._leftover()

@@ -5,7 +5,7 @@ import { MessageSquare, Heart, Send } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCommunityFeed } from "@/hooks/use-trading";
 import { apiPost } from "@/lib/api";
-import { useAuth, getAuthToken } from "@/hooks/use-auth";
+import { useAuth, getAuthToken, forgetAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,11 +22,13 @@ export default function CommunityPage() {
     if (!content.trim()) return;
     const token = getAuthToken();
     if (!token) return;
-    await fetch(new URL("/community/post", process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").toString(), {
+    const res = await fetch(new URL("/community/post", process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").toString(), {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ content: content.trim(), symbol: symbol.toUpperCase() }),
     });
+    if (res.status === 401) forgetAuth();      // the saved sign-in is no longer accepted: show the sign-in prompt
+    if (!res.ok) return;                       // not posted: keep what was typed (it used to be cleared)
     setContent("");
     setSymbol("");
     queryClient.invalidateQueries({ queryKey: ["community-feed"] });
