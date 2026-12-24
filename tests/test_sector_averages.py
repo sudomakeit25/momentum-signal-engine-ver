@@ -191,24 +191,23 @@ class TestOneSessionForEveryMember:
     def test_the_score_compares_the_stock_with_spy_on_the_days_both_have(self, api, spy_end, spy_bars):
         """The score compares the stock with SPY over one, three and six
         months. With SPY a session ahead (or behind) those parts all read 0:
-        a sector's score fell from 32 to 22 until the bars were fetched again."""
-        from src.scanner.momentum import compute_momentum_score
+        a sector's score fell from 32 to 22 until the bars were fetched
+        again. (The strength function itself now works on shared days:
+        tests/test_relative_strength.py.)"""
+        from src.scanner.momentum import compute_momentum_score, rs_ranking
         client, world = api
         members = {"AAA": bars(1.0, 0.002, end="2026-12-22"), "BBB": bars(2.0, 0.003, end="2026-12-22")}
         spy = bars(0.1, 0.0005, n=spy_bars, end=spy_end)
         world["bars"], world["spy"] = members, spy
 
-        def mean_score(cut: bool) -> float:
-            scores = []
-            for df in members.values():
-                own, s = (df[df.index.isin(spy.index)], spy[spy.index.isin(df.index)]) if cut else (df, spy)
-                scores.append(compute_momentum_score(own, s))
-            return round(sum(scores) / len(scores), 1)
-
-        on_shared_days, as_fetched = mean_score(True), mean_score(False)
-        assert on_shared_days >= as_fetched + 10                                 # as fetched, the strength parts are lost
+        scores = []
+        for df in members.values():
+            own, s = df[df.index.isin(spy.index)], spy[spy.index.isin(df.index)]
+            assert all(v > 1.0 for v in rs_ranking(own["close"], s["close"]).values())     # the strength parts are there
+            scores.append(compute_momentum_score(own, s))
         tech = by_sector(client.get("/sectors").json())["Tech"]
-        assert tech["avg_score"] == on_shared_days and tech["avg_rs"] > 1.0
+        assert tech["avg_score"] == round(sum(scores) / len(scores), 1) and tech["avg_score"] >= 40
+        assert tech["avg_rs"] > 1.0
 
     def test_an_answer_made_with_too_little_of_spy_is_not_kept(self, api):
         client, world = api

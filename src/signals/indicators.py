@@ -46,17 +46,49 @@ def vwap(df: pd.DataFrame) -> pd.Series:
     return cumulative_tp_vol / cumulative_vol
 
 
+def _days(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Each stamp's calendar day (UTC), without a zone."""
+    return (index.tz_convert("UTC").tz_localize(None) if index.tz is not None else index).normalize()
+
+
+def on_shared_days(stock_close: pd.Series, spy_close: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Both series on the days both have, the second one relabelled with the
+    first one's own index. Daily bars are matched by calendar day, so a stock
+    stamped at 05:00 UTC and a crypto pair stamped at 00:00 UTC still meet;
+    anything else (intraday bars, a plain row index) by exact label."""
+    if isinstance(stock_close.index, pd.DatetimeIndex) and isinstance(spy_close.index, pd.DatetimeIndex):
+        own_days, spy_days = _days(stock_close.index), _days(spy_close.index)
+        if not own_days.has_duplicates and not spy_days.has_duplicates:
+            keep = own_days.isin(spy_days)
+            stock = stock_close[keep]
+            by_day = pd.Series(spy_close.to_numpy(), index=spy_days)
+            return stock, pd.Series(by_day.reindex(own_days[keep]).to_numpy(), index=stock.index)
+    return stock_close.align(spy_close, join="inner")
+
+
 def relative_strength_vs_spy(
     stock_close: pd.Series,
     spy_close: pd.Series,
     period: int = 63,  # ~3 months
 ) -> pd.Series:
-    """Relative strength of a stock vs SPY over a rolling period.
+    """Relative strength of a stock vs SPY over a rolling period, measured on
+    the days both have (on_shared_days).
 
-    Returns a ratio: >1 means the stock outperformed SPY.
-    """
-    stock_ret = stock_close.pct_change(period)
-    spy_ret = spy_close.pct_change(period)
+    Returns a ratio: >1 means the stock outperformed SPY. Indexed by the
+    stock's own labels for the shared days.
+
+    Each series used to be measured on its own rows and the two divided by
+    label. SPY is fetched and cached apart from the stocks, so around a
+    session's first bar its frame is often one bar ahead of theirs (or
+    behind): the last label then exists in only one of the two, the ratio
+    there is empty, and every caller read "no strength" (0). In the daily
+    scan that took a score of 19.9 to 12.0, under the cut of 20, for every
+    stock at once. Crypto pairs, stamped at another hour, never matched."""
+    stock, spy = on_shared_days(stock_close, spy_close)
+    if stock.empty:
+        return pd.Series(float("nan"), index=stock_close.index, dtype=float)
+    stock_ret = stock.pct_change(period)
+    spy_ret = spy.pct_change(period)
     # Avoid division by zero
     rs = (1 + stock_ret) / (1 + spy_ret)
     return rs
