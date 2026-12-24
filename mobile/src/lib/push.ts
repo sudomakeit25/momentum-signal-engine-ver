@@ -50,6 +50,8 @@ export type PushState = {
   status: Status;
   token: string | null;
   error: string | null;
+  /** On an error: trying again later can help (the server asleep, no network), as opposed to a refusal. */
+  transient?: boolean;
 };
 
 /** Pauses before the upload is tried again (the free host takes about 45 seconds to wake). */
@@ -85,6 +87,9 @@ async function uploadToken(token: string): Promise<Upload> {
 export async function registerForPushNotifications(
   report: (status: Status) => void = () => {},
   wait: (ms: number) => Promise<void> = sleep,
+  // false for the quiet hourly renewal: it must never put the system's
+  // permission prompt on screen with nothing in the app asking for it
+  ask: boolean = true,
 ): Promise<PushState> {
   if (!Device.isDevice) {
     return {
@@ -110,7 +115,7 @@ export async function registerForPushNotifications(
   try {
     const existing = await Notifications.getPermissionsAsync();
     status = existing.status;
-    if (status !== "granted") {
+    if (status !== "granted" && ask) {
       const req = await Notifications.requestPermissionsAsync();
       status = req.status;
     }
@@ -141,6 +146,7 @@ export async function registerForPushNotifications(
     return {
       status: "error",
       token: null,
+      transient: !!projectId,
       error: projectId
         ? `Failed to fetch Expo push token: ${String(e)}`
         : // the commonest cause, said plainly: without it no build of this app can get a token
@@ -159,7 +165,7 @@ export async function registerForPushNotifications(
     await wait(delay);
     last = await uploadToken(token);
   }
-  if (!last.ok) return { status: "error", token, error: last.error };
+  if (!last.ok) return { status: "error", token, error: last.error, transient: last.again };
 
   return { status: "registered", token, error: null };
 }
@@ -179,15 +185,20 @@ function _publish(s: PushState) {
 function _run(quiet: boolean, now: () => number): Promise<PushState> {
   if (_running) return _running;
   const before = _cached;
-  if (!quiet) _publish({ ..._cached, status: "requesting_permission", error: null });
+  // (a retry after an error has its permission already: do not show "Requesting permission")
+  if (!quiet) _publish({ ..._cached, status: before.status === "error" ? "fetching_token" : "requesting_permission", error: null });
   const report = quiet ? () => {} : (status: Status) => _publish({ ..._cached, status });
-  _running = registerForPushNotifications(report)
-    .catch((e): PushState => ({ status: "error", token: null, error: String(e) }))
+  _running = registerForPushNotifications(report, undefined, !quiet)
+    .catch((e): PushState => ({ status: "error", token: null, error: String(e), transient: true }))
     .then((result) => {
       _running = null;
       if (result.status === "registered") _registeredAt = now();
-      // A quiet renewal that could not reach the server leaves "Registered" as it was.
-      _publish(quiet && result.status === "error" && before.status === "registered" ? before : result);
+      // A quiet renewal that could not reach the server leaves "Registered"
+      // as it was. One the server refused for good ("All 10 places are
+      // taken"), or one that found the permission taken away, is shown: the
+      // phone is not registered any more.
+      const unreachable = result.status === "error" && result.transient === true;
+      _publish(quiet && unreachable && before.status === "registered" ? before : result);
       return result;
     });
   return _running;
@@ -200,6 +211,13 @@ export function refreshPushRegistration(now: () => number = Date.now): Promise<P
   if (_running) return _running;
   if (_cached.status === "error") return _run(false, now);
   if (_cached.status === "registered" && now() - _registeredAt >= REGISTER_AGAIN_AFTER_MS) return _run(true, now);
+  if (_cached.status === "denied") {
+    // Permission given later in the system settings used to change nothing
+    // until the app was killed. Look (never ask) and register when it is there.
+    return Notifications.getPermissionsAsync()
+      .then((p) => (p.status === "granted" ? _run(false, now) : _cached))
+      .catch(() => _cached);
+  }
   return null;
 }
 

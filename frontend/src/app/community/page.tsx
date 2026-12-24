@@ -24,12 +24,25 @@ export default function CommunityPage() {
     if (!content.trim()) return;
     const token = getAuthToken();
     if (!token) return;
-    const res = await fetch(new URL("/community/post", process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").toString(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ content: content.trim(), symbol: symbol.toUpperCase() }),
-    });
-    if (res.status === 401) forgetAuth();      // the saved sign-in is no longer accepted: show the sign-in prompt
+    let res: Response;
+    try {
+      res = await fetch(new URL("/community/post", process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ content: content.trim(), symbol: symbol.toUpperCase() }),
+      });
+    } catch (e) {
+      // the server asleep, or no network: it was an unhandled rejection with nothing shown
+      setFailed(`Not posted: ${(e as Error).message}`);
+      return;
+    }
+    if (res.status === 401) {
+      // the saved sign-in is no longer accepted. The form is swapped for the
+      // sign-in prompt, so say what happened to the text that was typed.
+      setFailed("Not posted: your sign-in has ended. Your text is kept above: copy it before signing in again.");
+      forgetAuth();
+      return;
+    }
     if (!res.ok) {                             // not posted: keep what was typed, and say why
       setFailed(`Not posted: ${(await apiError(res)).message}`);
       return;
@@ -42,8 +55,9 @@ export default function CommunityPage() {
 
   async function handleLike(postId: string) {
     try {
-      await apiPost(`/community/post/${postId}/like`);
-      setFailed("");
+      // the like route answers 200 with {"error": ...} when it was not saved
+      const res = await apiPost<{ error?: string }>(`/community/post/${postId}/like`);
+      setFailed(res?.error ? `The like was not saved: ${res.error}` : "");
     } catch (e) {
       setFailed(`The like was not saved: ${(e as Error).message}`);     // it was an unhandled rejection
     }
@@ -72,6 +86,11 @@ export default function CommunityPage() {
       ) : (
         <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 text-center text-sm text-zinc-500">
           <Link href="/login" className="text-cyan-400 hover:underline">Sign in</Link> to post in the community.
+          {/* a sign-in that ended while posting swaps the form for this prompt: the typed text stays here to copy */}
+          {content.trim() !== "" && (
+            <textarea readOnly value={content} aria-label="Your unsent post" rows={3}
+              className="mt-3 w-full rounded-md border border-zinc-700 bg-zinc-900 p-2 text-left text-sm text-zinc-300" />
+          )}
         </div>
       )}
 

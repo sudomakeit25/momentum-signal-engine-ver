@@ -204,6 +204,8 @@ describe("InstrumentScreen", () => {
     expect(await findByText("Last 90 Days")).toBeTruthy();
     expect(getAllByText("$50000.00").length).toBeGreaterThanOrEqual(1);      // Buys
     expect(getAllByText("$60000.00").length).toBeGreaterThanOrEqual(1);      // Sells: the one sale
+    // the totals, not a row's own value: 60,000 sold less 50,000 bought (each row's own figures are 50,000 or 60,000 or more)
+    expect(getByText(/^-?\$10000\.00$/)).toBeTruthy();
     expect(getAllByText("BUY")).toHaveLength(1);
     expect(getAllByText("SELL")).toHaveLength(1);
     expect(getAllByText("ACQUIRED")).toHaveLength(2);                        // the grant and the exercise

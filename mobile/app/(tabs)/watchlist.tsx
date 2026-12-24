@@ -5,6 +5,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -63,14 +64,27 @@ export default function WatchlistScreen() {
           </Pressable>
         </View>
       ) : !data || data.length === 0 ? (
-        <View style={styles.center}>
+        // pullable: an empty list is the case where a pull matters (a symbol added on the web)
+        <ScrollView
+          contentContainerStyle={styles.center}
+          refreshControl={
+            <RefreshControl refreshing={isRefetching} onRefresh={() => refetch()} tintColor={colors.primary} />
+          }
+        >
           <Text style={styles.muted}>
             No symbols watched yet. Open any symbol and tap ★ in the top-right
-            to add it.
+            to add it. Pull down to check again.
           </Text>
-        </View>
+        </ScrollView>
       ) : (
         <FlatList
+          ListHeaderComponent={
+            error ? (
+              <Text style={[styles.errorText, { padding: spacing.md }]}>
+                Not refreshed: {(error as Error).message}
+              </Text>
+            ) : null
+          }
           data={data}
           refreshControl={
             <RefreshControl refreshing={isRefetching} onRefresh={() => refetch()} tintColor={colors.primary} />

@@ -60,6 +60,12 @@ import {
 } from "../../src/lib/gapStats";
 import { colors, radius, spacing } from "../../src/lib/theme";
 
+// The first element of every query key this tab uses.
+const MARKET_TAB_KEYS = new Set([
+  "breadth", "regime", "sector-flow", "top-signals", "dark-pool", "options-flow", "ipos", "intraday-patterns",
+  "cyclicals", "short-squeeze", "btc-open", "overnight-picks", "overnight-screen", "whole-market",
+]);
+
 export default function MarketScreen() {
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
@@ -123,7 +129,12 @@ export default function MarketScreen() {
             onRefresh={async () => {
               setRefreshing(true);
               try {
-                await queryClient.invalidateQueries();
+                // this tab's cards only: with no filter the pull repeated every
+                // request in the app (the Scanner's scan too) and its spinner
+                // waited for the slowest of them
+                await queryClient.invalidateQueries({
+                  predicate: (q) => MARKET_TAB_KEYS.has(String(q.queryKey[0])),
+                });
               } finally {
                 setRefreshing(false);
               }

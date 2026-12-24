@@ -20,13 +20,19 @@ export default function GlobalMarketsPage() {
         <h1 className="text-lg font-bold">Global Markets</h1>
       </div>
 
-      {isLoading ? <div className="grid grid-cols-3 gap-2">{Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-20 bg-zinc-800" />)}</div> : error ? (
+      {isLoading ? <div className="grid grid-cols-3 gap-2">{Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-20 bg-zinc-800" />)}</div> : markets.length === 0 && error ? (
         // a failed request used to leave the page blank under its title
         <ErrorState message={`Global markets could not be loaded: ${error.message}`} onRetry={() => refetch()} />
       ) : markets.length === 0 ? (
         <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-500">No market data came back just now.</div>
       ) : (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+          {/* the prices on screen stay through one failed refresh (the page asks every minute), with a word about it */}
+          {error && (
+            <p role="alert" className="col-span-full text-xs text-amber-400">
+              The last refresh failed ({error.message}). These prices may be out of date.
+            </p>
+          )}
           {markets.map((m, i) => (
             <div key={i} className={cn("rounded-lg border p-3", Number(m.change_1d) >= 0 ? "border-emerald-800/20 bg-emerald-900/5" : "border-red-800/20 bg-red-900/5")}>
               <p className="text-xs text-zinc-500">{String(m.label)}</p>

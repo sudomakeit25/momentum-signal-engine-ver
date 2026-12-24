@@ -176,6 +176,59 @@ describe("refreshPushRegistration (the app returns to the foreground)", () => {
   });
 });
 
+describe("the hourly renewal and a return to the app", () => {
+  it("a renewal the server refuses for good is shown: the phone is not registered any more", async () => {
+    let now = 1_000_000;
+    answers({ status: 200 });
+    await refreshPushRegistrationFromIdle(() => now);
+    answers({ status: 409, body: { detail: "All 10 places are taken" } });
+    now += REGISTER_AGAIN_AFTER_MS + 1;
+    await refreshPushRegistration(() => now);
+    expect(getPushState().status).toBe("error");
+    expect(getPushState().error).toMatch(/All 10 places are taken/);
+  });
+
+  it("a renewal never asks the system for permission", async () => {
+    let now = 1_000_000;
+    answers({ status: 200 });
+    await refreshPushRegistrationFromIdle(() => now);
+    N.requestPermissionsAsync.mockClear();
+    N.getPermissionsAsync.mockResolvedValue({ status: "denied" });       // taken away in the system settings
+    now += REGISTER_AGAIN_AFTER_MS + 1;
+    await refreshPushRegistration(() => now);
+    expect(N.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(getPushState().status).toBe("denied");
+  });
+
+  it("permission given later in the system settings is noticed on return", async () => {
+    answers({ status: 200 });
+    N.getPermissionsAsync.mockResolvedValue({ status: "denied" });
+    N.requestPermissionsAsync.mockResolvedValue({ status: "denied" });
+    await refreshPushRegistrationFromIdle();
+    expect(getPushState().status).toBe("denied");
+    N.requestPermissionsAsync.mockClear();
+    await refreshPushRegistration();                                      // still denied: it looks, it does not ask
+    expect(getPushState().status).toBe("denied");
+    expect(N.requestPermissionsAsync).not.toHaveBeenCalled();
+    N.getPermissionsAsync.mockResolvedValue({ status: "granted" });
+    await refreshPushRegistration();
+    expect(getPushState().status).toBe("registered");
+  });
+
+  it("a retry after an error does not go back to asking for permission", async () => {
+    answers({ status: 400, body: { detail: "Not a valid Expo push token" } });
+    await refreshPushRegistrationFromIdle();
+    const seen: string[] = [];
+    const { usePushRegistration } = require("../src/lib/push");
+    expect(typeof usePushRegistration).toBe("function");
+    answers({ status: 200 });
+    const run = refreshPushRegistration();
+    seen.push(getPushState().status);
+    await run;
+    expect(seen).toEqual(["fetching_token"]);
+  });
+});
+
 // The first run is started by the hook; here the same path is reached by
 // putting the module in the "error" state it has after a failed first run.
 function refreshPushRegistrationFromIdle(now: () => number = Date.now) {
