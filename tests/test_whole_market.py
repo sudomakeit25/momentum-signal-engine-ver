@@ -374,6 +374,33 @@ def test_a_failed_read_after_a_restart_does_not_start_a_build(monkeypatch):
     assert wm._state["unread"] is False and wm.load()["through"] == "2026-12-07"
 
 
+def test_the_pages_note_says_what_is_happening(monkeypatch):
+    """Three different states with nothing to show yet."""
+    from src.data import redis_store
+    monkeypatch.setattr(wm, "refresh_in_background", lambda now=None: True)
+
+    def broken():
+        raise ConnectionError("redis down")
+
+    # the store cannot be read, market hours: nothing is being built
+    monkeypatch.setattr(redis_store, "_get_redis", broken)
+    busy = wm.view(now=MON_1100)
+    assert busy["building"] is False and "could not be read" in busy["note"]
+    # the store cannot be read, a quiet time: a build has started, and the note says so
+    quiet = wm.view(now=MON_0800)
+    assert quiet["building"] is True and "being built" in quiet["note"]
+    # a first start, nothing stored: a build starts at any hour
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: FakeRedis())
+    wm._state.update(stored=None, loaded_at=0.0)
+    first = wm.view(now=MON_1100)
+    assert first["building"] is True and "being built" in first["note"]
+    # nothing stored, the store readable, and the build did not start this time: not "could not be read"
+    monkeypatch.setattr(wm, "refresh_in_background", lambda now=None: False)
+    wm._state.update(stored=None, loaded_at=0.0)
+    idle = wm.view(now=MON_1100)
+    assert idle["building"] is False and "could not be read" not in idle["note"]
+
+
 def test_a_store_that_stays_down_still_gets_a_build_at_a_quiet_time(monkeypatch):
     """Never due while unread, the page had nothing for as long as the store was down after a restart."""
     from src.data import redis_store

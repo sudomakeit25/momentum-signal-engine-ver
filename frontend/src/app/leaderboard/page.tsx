@@ -256,7 +256,9 @@ export default function LeaderboardPage() {
                                 "rounded-full px-2 py-0.5 text-[10px] font-medium",
                                 s.outcome === "win"
                                   ? "bg-emerald-400/10 text-emerald-400"
-                                  : "bg-red-400/10 text-red-400"
+                                  : s.outcome === "loss"
+                                  ? "bg-red-400/10 text-red-400"
+                                  : "bg-zinc-400/10 text-zinc-400"
                               )}
                             >
                               {s.outcome.toUpperCase()}

@@ -324,6 +324,17 @@ def test_the_stored_mark_wins_when_it_is_the_later_one(sending, monkeypatch):
     assert op._sent_on() == "2026-12-14"
 
 
+@pytest.mark.parametrize("stored", ['{"day": 20261214}', '{"day": ["2026-12-14"]}', '{"day": true}', '{"day": null}'])
+def test_a_stored_day_that_is_not_text_is_ignored(sending, monkeypatch, stored):
+    """Compared with this process's own day it raised, every cycle until a restart."""
+    from src.data import redis_store
+    store = _Store()
+    store.d[op.SENT_KEY] = stored
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    monkeypatch.setattr(op, "_mem", {"day": "2026-12-11"})
+    assert op._sent_on() == "2026-12-11" and op.due(MON_1540) is True
+
+
 def test_a_sent_mark_that_cannot_be_decoded_counts_as_none(sending, monkeypatch):
     from src.data import redis_store
     store = _Store()

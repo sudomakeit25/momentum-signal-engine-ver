@@ -455,6 +455,8 @@ def _sent_on() -> str | None:
         stored = json.loads(raw).get("day") if raw else None
     except Exception:
         stored = None                   # a mark that cannot be decoded: as if none were stored
+    if not isinstance(stored, str):
+        stored = None                   # a day that is not text (a hand-edited mark) cannot be compared
     # The later of the stored day and this process's own. When the WRITE of
     # the mark failed but reads work, the store still holds an earlier day:
     # answering that sent the picks again every cycle.

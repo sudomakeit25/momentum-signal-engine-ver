@@ -24,6 +24,7 @@ logger = logging.getLogger("mse.leaderboard")
 ET = ZoneInfo("America/New_York")
 RECENT = 20     # signals listed on the page, newest first
 SESSION_OPEN = dtime(9, 30)
+GRADED = ("win", "loss")        # the outcomes the win rates count; "expired" is neither
 
 
 def bars_after(df: pd.DataFrame, recorded_dt: datetime) -> pd.DataFrame:
@@ -43,7 +44,8 @@ def bars_after(df: pd.DataFrame, recorded_dt: datetime) -> pd.DataFrame:
         recorded_dt = recorded_dt.replace(tzinfo=timezone.utc)
     when = recorded_dt.astimezone(ET)
     days = pd.to_datetime(df.index).date
-    return df[days >= when.date()] if when.time() < SESSION_OPEN else df[days > when.date()]
+    # (a scan stamped at the bell still works from bars made before it)
+    return df[days >= when.date()] if when.time() <= SESSION_OPEN else df[days > when.date()]
 
 
 def track_signals(signals: list) -> int:
@@ -126,9 +128,16 @@ def check_outcomes(lookback_days: int = 10) -> int:
                 if days_elapsed < lookback_days:
                     continue    # no session since: nothing to judge yet
                 # Ten days on and still no session after it: the stock
-                # stopped trading. It is closed on the last price there is,
-                # or it would stay pending (and be priced on every view) for good.
-                after = df.iloc[-1:]
+                # stopped trading. It is closed as "expired" on the last price
+                # there is, or it would stay pending (and be priced on every
+                # view) for good. That bar is not after the signal, so it is
+                # not tested against the stop and target, and it is neither a
+                # win nor a loss.
+                s["outcome"] = "expired"
+                s["exit_price"] = float(df["close"].iloc[-1])
+                s["resolved_at"] = now.isoformat()
+                resolved += 1
+                continue
 
             outcome = None
             exit_price = None
@@ -162,7 +171,9 @@ def check_outcomes(lookback_days: int = 10) -> int:
             if outcome is None and days_elapsed >= lookback_days:
                 # Expired (or a signal with no levels): by where the price is now.
                 last_close = after["close"].iloc[-1]
-                if is_buy:
+                if last_close == entry:
+                    outcome = "expired"             # went nowhere: neither
+                elif is_buy:
                     outcome = "win" if last_close > entry else "loss"
                 else:
                     outcome = "win" if last_close < entry else "loss"
@@ -218,7 +229,10 @@ def compute_leaderboard() -> dict:
     if not signals:
         return {"total_tracked": 0, "resolved": 0, "pending": 0, "stats": {}, "by_setup": {}, "recent": []}
 
-    resolved = [s for s in signals if s.get("outcome") is not None]
+    # Wins and losses. An "expired" signal (the stock stopped trading, or the
+    # price ended where it began) is neither: it is counted apart.
+    resolved = [s for s in signals if s.get("outcome") in GRADED]
+    expired = [s for s in signals if s.get("outcome") is not None and s.get("outcome") not in GRADED]
     pending = [s for s in signals if s.get("outcome") is None]
 
     # The page lists the newest signals of either kind. It used to get only
@@ -233,6 +247,7 @@ def compute_leaderboard() -> dict:
             "total_tracked": len(signals),
             "resolved": 0,
             "pending": len(pending),
+            "expired": len(expired),
             "stats": {},
             "by_setup": {},
             "recent": recent,
@@ -280,6 +295,7 @@ def compute_leaderboard() -> dict:
         "total_tracked": len(signals),
         "resolved": len(resolved),
         "pending": len(pending),
+        "expired": len(expired),
         "stats": {
             "win_rate": round(win_rate, 1),
             "total_wins": len(wins),

@@ -351,6 +351,31 @@ class TestFailures:
         world["bars"] = {"EDGE": bars(FLAT)}
         assert ([x["symbol"] for x in run(min_days_to_cover=asked)["upcoming"]] == ["EDGE"]) is listed
 
+    def test_every_threshold_is_used_as_it_is_keyed(self):
+        """The key and the thresholds used come from one place."""
+        key, used = cw._key(5.0, 5.0, 3.04, 5.004, 500_400, 300_400_000, 5.04, 2.04, 4.04)
+        assert used == {"min_days_to_cover": 3.0, "min_price": 5.0, "min_reaction_pct": 5.0,
+                        "min_reaction_rvol": 2.0, "min_excess_pct": 4.0,
+                        "min_market_cap": 300_000_000.0, "min_avg_volume": 500_000}
+        assert key == cw._key()[0]                                            # all of these round to the defaults
+
+    def test_the_scan_uses_the_rounded_excess_and_reaction_thresholds(self, world, monkeypatch):
+        """Whatever _key says was used is what the scan compares with."""
+        seen = {}
+        real = cw._key
+
+        def spy(*a, **k):
+            key, used = real(*a, **k)
+            seen.update(used)
+            return key, {**used, "min_excess_pct": 99.0, "min_reaction_pct": 98.0, "min_reaction_rvol": 97.0}
+
+        monkeypatch.setattr(cw, "_key", spy)
+        world["cal"]["2026-11-09"] = [cal("RIOT")]
+        world["si"] = {"ANY": si(1.0)}
+        big_day = FLAT[:-1] + [26.0]                                          # +30% on the last day
+        world["bars"] = {"RIOT": bars(big_day, volumes=[1_000_000] * 69 + [9_000_000])}
+        assert run()["reacting"] == []                                        # the scan asked for 98% and 97x: nothing passes
+
     def test_the_pages_own_entry_is_not_pushed_out_by_other_requests(self, world):
         """Six requests with other thresholds pushed it out, and the page paid for a whole scan again."""
         world["cal"][datetime.now(tz=ET).date().isoformat()] = []

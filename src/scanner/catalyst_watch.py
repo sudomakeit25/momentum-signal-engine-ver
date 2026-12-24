@@ -65,7 +65,7 @@ def _key(days_ahead: int = 5, days_back: int = 5, min_days_to_cover: float = 3.0
         "min_market_cap": float(round(min_market_cap, -6)),          # to the million
         "min_avg_volume": int(round(min_avg_volume, -3)),            # to the thousand
     }
-    key = (f"{days_ahead}_{days_back}_{used['min_days_to_cover']}_{used['min_price']}_{used['min_avg_volume']}_"
+    key = (f"{int(days_ahead)}_{int(days_back)}_{used['min_days_to_cover']}_{used['min_price']}_{used['min_avg_volume']}_"
            f"{used['min_market_cap']}_{used['min_reaction_rvol']}_{used['min_reaction_pct']}_{used['min_excess_pct']}")
     return key, used
 

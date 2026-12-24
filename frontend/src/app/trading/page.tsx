@@ -54,7 +54,7 @@ export default function TradingPage() {
 
       {readError && (
         <div role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 p-3 text-xs text-amber-300">
-          {readError.message} What is shown below may be out of date.
+          {readError.message.replace(/[.\s]+$/, "")}. What is shown below may be out of date.
         </div>
       )}
 

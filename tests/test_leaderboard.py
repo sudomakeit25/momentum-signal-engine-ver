@@ -92,7 +92,8 @@ class TestBarsAfter:
 
     @pytest.mark.parametrize("hour_utc, minute, own_day_counts", [
         (14, 29, True),      # 09:29 New York: before the bell
-        (14, 30, False),     # 09:30: the session has begun
+        (14, 30, True),      # 09:30: a scan stamped at the bell still works from bars made before it
+        (14, 31, False),     # 09:31: the session has begun
         (16, 0, False),      # 11:00
         (21, 30, False),     # 16:30: after the close
     ])
@@ -179,13 +180,29 @@ class TestCheckOutcomes:
         lb.check_outcomes()
         assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("win", 114.0)
 
-    def test_a_stock_that_stopped_trading_is_closed_after_ten_days_on_its_last_price(self, world):
+    def test_a_stock_that_stopped_trading_is_closed_after_ten_days_as_expired(self, world):
         """With no session after the signal it stayed pending for good, listed
-        and priced on every view."""
+        and priced on every view. It is neither a win nor a loss."""
         world.stored = [signal(day="2026-12-10")]
         world.frames["AMD"] = bars([("2026-12-09", 130, 100, 101), ("2026-12-10", 111, 109, 108)])
         assert lb.check_outcomes() == 1
-        assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("loss", 108.0)
+        s = world.stored[0]
+        assert (s["outcome"], s["exit_price"]) == ("expired", 108.0) and s["resolved_at"]
+
+    def test_its_last_bar_is_not_tested_against_the_stop_and_target(self, world):
+        """The reviewed case: bars ending the day before a pre-open BUY (entry
+        110, stop 106) with a low of 100 were booked "loss at 106", from a bar
+        the signal never saw."""
+        world.stored = [signal(day="2026-12-10", hour=11)]                          # 06:00 New York, before the open
+        world.frames["AMD"] = bars([("2026-12-08", 112, 108, 110), ("2026-12-09", 130, 100, 109)])
+        lb.check_outcomes()
+        assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("expired", 109.0)
+
+    def test_a_price_that_ended_where_it_began_is_expired_not_a_loss(self, world):
+        world.stored = [signal(day="2026-12-10")]
+        world.frames["AMD"] = bars([("2026-12-11", 113, 109, 112), ("2026-12-22", 112, 108, 110.0)])
+        lb.check_outcomes()
+        assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("expired", 110.0)
 
     def test_before_ten_days_a_signal_with_no_session_after_it_waits(self, world):
         world.stored = [signal(day="2026-12-18")]                                   # five days old
@@ -257,3 +274,19 @@ class TestWhatThePageLists:
         world.stored = [signal(outcome="win"), signal(outcome="loss"), signal(outcome="win"), signal()]
         stats = lb.compute_leaderboard()["stats"]
         assert stats["win_rate"] == 66.7 and stats["total_wins"] == 2 and stats["total_losses"] == 1
+
+    def test_an_expired_signal_is_counted_apart_from_wins_and_losses(self, world):
+        world.stored = [signal(outcome="win"), signal(outcome="loss"), signal(outcome="expired", exit_price=110.0),
+                        signal(outcome="expired", exit_price=109.0), signal()]
+        got = lb.compute_leaderboard()
+        assert (got["resolved"], got["expired"], got["pending"], got["total_tracked"]) == (2, 2, 1, 5)
+        assert got["stats"]["win_rate"] == 50.0 and got["by_setup"]["breakout"] == {"total": 2, "wins": 1, "win_rate": 50.0}
+        assert got["stats"]["periods"]["all"]["total"] == 2
+        listed = [s["outcome"] for s in got["recent"]]
+        assert listed == [None, "expired", "expired", "loss", "win"]            # still listed on the page
+        assert "current_price" not in got["recent"][1]                          # and not priced like a pending one
+
+    def test_only_expired_signals_so_far(self, world):
+        world.stored = [signal(outcome="expired", exit_price=110.0)]
+        got = lb.compute_leaderboard()
+        assert (got["resolved"], got["expired"], got["stats"]) == (0, 1, {})
