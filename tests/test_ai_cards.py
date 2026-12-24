@@ -126,8 +126,9 @@ class TestAnswerText:
         r = Response(None)
         assert agent.answer_text(r)[1] is not None
 
-    @pytest.mark.parametrize("reason", ["pause_turn", "tool_use"])
+    @pytest.mark.parametrize("reason", [None, "pause_turn", "tool_use"])
     def test_a_turn_that_did_not_finish_is_not_an_answer(self, reason):
+        """None is a stream that ended before the message did: a part, not an answer."""
         text, problem = agent.answer_text(Response([Block("text", "half")], stop_reason=reason))
         assert text == "" and "did not finish" in problem
 
@@ -135,7 +136,7 @@ class TestAnswerText:
         r = Response([Block("text", 12345), Block("text", "The answer.")])
         assert agent.answer_text(r) == ("The answer.", None)
 
-    @pytest.mark.parametrize("reason", [None, "end_turn", "stop_sequence"])
+    @pytest.mark.parametrize("reason", ["end_turn", "stop_sequence"])
     def test_a_finished_answer_is_returned_as_it_is(self, reason):
         assert agent.answer_text(Response([Block("text", "Done.")], stop_reason=reason)) == ("Done.", None)
 
@@ -324,6 +325,15 @@ class TestTheRealSdkAgainstALocalServer:
     def test_a_streamed_refusal_is_an_error(self, local_api):
         local_api["events"] = answer_events(["I can"], stop_reason="refusal")
         assert "declined" in agent.run_agent("AAPL", TOPIC)["error"]
+
+    def test_a_stream_that_ends_before_the_message_does_is_not_an_answer(self, local_api):
+        """The body closes cleanly after half the text: the SDK hands back
+        what arrived, with no stop reason. It was kept as the answer for a day."""
+        whole = answer_events(["First half of the ans"])
+        local_api["events"] = whole[:3]                    # message_start, block start, one delta; then the body ends
+        got = agent.run_agent("AAPL", TOPIC)
+        assert "did not finish" in got.get("error", ""), got
+        assert len(local_api["bodies"]) == 1
 
     def test_an_api_that_goes_silent_is_given_up_on(self, local_api, monkeypatch):
         """With the SDK's defaults this waited ten minutes, three times."""

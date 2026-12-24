@@ -57,7 +57,11 @@ def answer_text(response) -> tuple[str, str | None]:
     reason = getattr(response, "stop_reason", None)
     if reason == "refusal":
         return "", "The model declined to answer this."
-    if reason in ("pause_turn", "tool_use"):        # not possible with these requests; never a finished answer
+    # No stop reason at all: the stream ended before the message did (a proxy
+    # or anything else closing the body early), and what arrived is a part.
+    # pause_turn and tool_use cannot happen with these requests; neither is
+    # ever a finished answer.
+    if reason in (None, "pause_turn", "tool_use"):
         return "", "The model did not finish its answer. Try again."
     parts = [block.text for block in (response.content or [])
              if getattr(block, "type", None) == "text" and isinstance(getattr(block, "text", None), str)]
