@@ -116,46 +116,46 @@ def fetch_news(symbols: list[str] | None = None) -> list[dict]:
 
     If symbols provided, tags articles with mentioned symbols.
     """
+    # The articles are kept; the tags are worked out for each caller. They used
+    # to be kept with the tags of whoever asked first, so for 15 minutes every
+    # other caller got that caller's symbols: a stock's news section read "no
+    # news mentioning it" after the feed page had loaded, and the feed showed
+    # one stock's tags after that stock's page had.
     cache_key = "news_sentiment_all"
-    cached = _cache.get(cache_key)
-    if cached is not None:
-        return cached
+    all_articles = _cache.get(cache_key)
+    if all_articles is None:
+        all_articles = []
+        for source_name, url in RSS_FEEDS:
+            for article in _fetch_rss(url):
+                score, sentiment = _score_text(f"{article['title']} {article['description']}")
+                all_articles.append({
+                    "source": source_name,
+                    "title": article["title"],
+                    "description": article["description"],
+                    "link": article["link"],
+                    "pub_date": article["pub_date"],
+                    "sentiment_score": score,
+                    "sentiment": sentiment,
+                })
+
+        # Sort by absolute sentiment score (most opinionated first)
+        all_articles.sort(key=lambda a: abs(a["sentiment_score"]), reverse=True)
+
+        if all_articles:
+            _cache.set(cache_key, all_articles)
 
     symbol_set = set(symbols) if symbols else set()
-    all_articles = []
-
-    for source_name, url in RSS_FEEDS:
-        articles = _fetch_rss(url)
-        for article in articles:
-            combined = f"{article['title']} {article['description']}"
-            score, sentiment = _score_text(combined)
-            mentioned = _find_symbols(combined, symbol_set) if symbol_set else []
-
-            all_articles.append({
-                "source": source_name,
-                "title": article["title"],
-                "description": article["description"],
-                "link": article["link"],
-                "pub_date": article["pub_date"],
-                "sentiment_score": score,
-                "sentiment": sentiment,
-                "symbols": mentioned,
-            })
-
-    # Sort by absolute sentiment score (most opinionated first)
-    all_articles.sort(key=lambda a: abs(a["sentiment_score"]), reverse=True)
-
-    if all_articles:
-        _cache.set(cache_key, all_articles)
-
-    return all_articles
+    return [
+        {**a, "symbols": _find_symbols(f"{a['title']} {a['description']}", symbol_set) if symbol_set else []}
+        for a in all_articles
+    ]
 
 
 def get_symbol_sentiment(symbol: str, articles: list[dict] | None = None) -> dict:
     """Get aggregated sentiment for a specific symbol."""
     if articles is None:
         from src.scanner.screener import get_default_universe
-        articles = fetch_news(get_default_universe())
+        articles = fetch_news([*get_default_universe(), symbol])     # the symbol asked for is tagged too
 
     symbol_articles = [a for a in articles if symbol in a.get("symbols", [])]
 

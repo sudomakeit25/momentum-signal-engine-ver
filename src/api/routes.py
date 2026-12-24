@@ -1870,14 +1870,15 @@ def backtest_symbol_signals(
     lookforward: int = Query(default=10, ge=3, le=30),
 ):
     """Backtest generated signals for a symbol against historical outcomes."""
-    cache_key = f"signal_bt_{symbol}_{days}_{lookforward}"
+    cache_key = f"signal_bt_{symbol.upper()}_{days}_{lookforward}"
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < 600:
         return cached[1]
 
     result = backtest_signals(symbol.upper(), days=days, lookforward=lookforward)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    # "Insufficient data" is also what a failed fetch reads as: held briefly,
+    # not ten minutes. A run that found no signals is an answer and is kept.
+    return _keep(cache_key, result, 600, ok=not result.get("error"))
 
 
 # --- Watchlist Alerts Endpoints ---
@@ -2229,9 +2230,10 @@ def news_feed():
 @router.get("/news/{symbol}")
 def news_symbol(symbol: str):
     """Get news sentiment for a specific symbol."""
-    symbols = get_default_universe()
-    articles = fetch_news(symbols)
-    return get_symbol_sentiment(symbol.upper(), articles)
+    sym = symbol.upper()
+    # (tagged with the default list only, a symbol outside it always read "0 articles, neutral")
+    articles = fetch_news([*get_default_universe(), sym])
+    return get_symbol_sentiment(sym, articles)
 
 
 # --- Sector Flow Endpoints ---
@@ -2265,8 +2267,9 @@ def sector_flow():
         mom_results = mom_cached[1]
 
     result = compute_sector_flow(dp_results, of_results, mom_results)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    # With none of the three scans in memory this is 13 rows of zeros reading
+    # "neutral"; kept five minutes, it outlived the scans arriving seconds later.
+    return _keep(cache_key, result, 300, ok=bool(dp_results or of_results or mom_results))
 
 
 # --- Correlation Alerts Endpoints ---
@@ -3150,7 +3153,7 @@ def tradingview_webhook(payload: WebhookPayload):
 # --- Extra Data (9, 56, 60, 65-68, 75, 77) ---
 
 from src.scanner.extra_data import (
-    get_spac_overview, get_sector_rotation_signal, get_currency_strength,
+    get_spac_overview, get_sector_rotation_signal, sector_rotation_is_complete, get_currency_strength,
     get_commodities, get_reit_analysis, get_bond_market,
     detect_anomalies, optimize_portfolio,
 )
@@ -3170,8 +3173,8 @@ def sector_rotation():
     if cached and time.time() - cached[0] < _CACHE_TTL_MED:
         return cached[1]
     result = get_sector_rotation_signal()
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    # "Buy the strongest" of a list with sectors missing is not the ranking.
+    return _keep(cache_key, result, _CACHE_TTL_MED, ok=sector_rotation_is_complete(result))
 
 
 @router.get("/market/currencies")
@@ -3660,9 +3663,7 @@ def instrument_seasonality(
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_LONG:
         return cached[1]
-    result = analyze_seasonality(symbol, years=years)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, analyze_seasonality(symbol, years=years), _CACHE_TTL_LONG)
 
 
 from src.scanner.instrument_indicators import get_indicator_series
@@ -3675,9 +3676,7 @@ def instrument_indicators(symbol: str):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
         return cached[1]
-    result = get_indicator_series(symbol)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, get_indicator_series(symbol), _SCAN_CACHE_TTL)
 
 
 @router.get("/instrument/{symbol}/transcripts")
@@ -3831,8 +3830,8 @@ def instrument_news(symbol: str, limit: int = Query(default=20, ge=1, le=50)):
     articles = fetch_news([sym])
     filtered = [a for a in articles if sym in a.get("symbols", [])][:limit]
     result = {"symbol": sym, "count": len(filtered), "articles": filtered}
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    # No article at all is every feed failing, not "nothing mentions it".
+    return _keep(cache_key, result, _CACHE_TTL_MED, ok=bool(articles))
 
 
 # --- Industry Rankings + Sector Map ---

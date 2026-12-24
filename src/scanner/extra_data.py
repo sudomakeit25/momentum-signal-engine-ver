@@ -45,6 +45,18 @@ def get_spac_overview() -> dict:
 
 # --- 56. Sector Rotation Strategy ---
 
+ROTATION_ETFS = {
+    "XLK": "Technology", "XLF": "Financials", "XLE": "Energy", "XLV": "Healthcare", "XLI": "Industrials",
+    "XLP": "Staples", "XLY": "Discretionary", "XLU": "Utilities", "XLB": "Materials", "XLRE": "Real Estate",
+}
+
+
+def sector_rotation_is_complete(result: dict) -> bool:
+    """Whether every sector was ranked. A ranking with sectors missing (their
+    bars failed) still names a strongest and a weakest, so it is not kept."""
+    return len((result or {}).get("rankings") or []) == len(ROTATION_ETFS)
+
+
 def get_sector_rotation_signal() -> dict:
     """Simple sector rotation: buy strongest sector ETF, avoid weakest."""
     cache_key = "sector_rotation"
@@ -52,7 +64,7 @@ def get_sector_rotation_signal() -> dict:
     if cached is not None:
         return cached
 
-    etfs = {"XLK": "Technology", "XLF": "Financials", "XLE": "Energy", "XLV": "Healthcare", "XLI": "Industrials", "XLP": "Staples", "XLY": "Discretionary", "XLU": "Utilities", "XLB": "Materials", "XLRE": "Real Estate"}
+    etfs = ROTATION_ETFS
     results = []
 
     for sym, sector in etfs.items():
@@ -84,7 +96,9 @@ def get_sector_rotation_signal() -> dict:
             "avoid": {"symbol": avoid["symbol"], "sector": avoid["sector"], "momentum": avoid["momentum_20d"]} if avoid else None,
         },
     }
-    _cache.set(cache_key, result)
+    # (this used to keep an empty or partial ranking on disk for 15 minutes)
+    if sector_rotation_is_complete(result):
+        _cache.set(cache_key, result)
     return result
 
 
