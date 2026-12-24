@@ -187,6 +187,37 @@ class TestOneSessionForEveryMember:
         tech = by_sector(client.get("/sectors").json())["Tech"]
         assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0 and tech["avg_rs"] != 0.0
 
+    @pytest.mark.parametrize("spy_end, spy_bars", [("2026-12-23", 201), ("2026-12-21", 199)])
+    def test_the_score_compares_the_stock_with_spy_on_the_days_both_have(self, api, spy_end, spy_bars):
+        """The score compares the stock with SPY over one, three and six
+        months. With SPY a session ahead (or behind) those parts all read 0:
+        a sector's score fell from 32 to 22 until the bars were fetched again."""
+        from src.scanner.momentum import compute_momentum_score
+        client, world = api
+        members = {"AAA": bars(1.0, 0.002, end="2026-12-22"), "BBB": bars(2.0, 0.003, end="2026-12-22")}
+        spy = bars(0.1, 0.0005, n=spy_bars, end=spy_end)
+        world["bars"], world["spy"] = members, spy
+
+        def mean_score(cut: bool) -> float:
+            scores = []
+            for df in members.values():
+                own, s = (df[df.index.isin(spy.index)], spy[spy.index.isin(df.index)]) if cut else (df, spy)
+                scores.append(compute_momentum_score(own, s))
+            return round(sum(scores) / len(scores), 1)
+
+        on_shared_days, as_fetched = mean_score(True), mean_score(False)
+        assert on_shared_days >= as_fetched + 10                                 # as fetched, the strength parts are lost
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["avg_score"] == on_shared_days and tech["avg_rs"] > 1.0
+
+    def test_an_answer_made_with_too_little_of_spy_is_not_kept(self, api):
+        client, world = api
+        world["spy"] = bars(0.1, 0.0005, n=50)
+        world["bars"] = {"AAA": bars(2.0, 0.001)}
+        client.get("/sectors")
+        client.get("/sectors")
+        assert world["calls"] == 2
+
     def test_when_a_few_members_already_have_todays_bar_everyone_is_measured_on_yesterday(self, api):
         """The first bars of a session arrive stock by stock. With the newest
         day as the session, one early member was the whole sector."""

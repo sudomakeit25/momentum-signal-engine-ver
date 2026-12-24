@@ -626,7 +626,10 @@ def _sector_member(df, spy_df) -> dict | None:
     if spy_ok and len(df) >= 50:
         try:
             from src.scanner.momentum import compute_momentum_score
-            score = float(compute_momentum_score(df, spy_df))
+            # On the days both have, for the same reason as above: with SPY
+            # a session ahead or behind, the score's strength parts all read 0.
+            score = float(compute_momentum_score(df[df.index.isin(spy_df.index)],
+                                                 spy_df[spy_df.index.isin(df.index)]))
         except Exception:
             score = None
     return {"change_pct": (last - prev) / prev * 100, "rs": rs, "score": score}
@@ -712,9 +715,10 @@ def sector_performance():
         })
 
     sectors.sort(key=lambda s: s["avg_change_pct"], reverse=True)
-    if spy_ok and sectors:
-        # Without SPY every strength and score reads 0, and an empty answer
-        # is a failed fetch: neither is kept, so the next request asks again.
+    if spy_ok and len(spy_df) >= 64 and sectors:
+        # Without SPY (or with too little of it for a three-month strength)
+        # every strength reads 0, and an empty answer is a failed fetch:
+        # neither is kept, so the next request asks again.
         _scan_cache[cache_key] = (time.time(), sectors)
     return sectors
 
