@@ -21,6 +21,19 @@ _cache = Cache()
 # refresh is 55 requests of up to 5,000 rows, and it was repeated all day.
 REPORT_KEEP_SECONDS = 24 * 60 * 60
 _reports = Cache(ttl_seconds=REPORT_KEEP_SECONDS, subdir="finra")
+# Only a report old enough to be sure it is all there is kept that long. The
+# newest day asked for (and, in the evening, the day FINRA is publishing) and
+# a short-interest cycle in its first days are kept 15 minutes as before: one
+# read while FINRA was still loading it would otherwise stay short for a day.
+DAILY_SETTLED_AFTER_DAYS = 2
+CYCLE_SETTLED_AFTER_DAYS = 14
+RETRY_WAIT_SECONDS = 1.5    # one more try for a page FINRA throttled or failed
+
+
+def _store_for(day, settled_after_days: int) -> Cache:
+    """The day-long store for a settled report, the 15-minute one otherwise."""
+    age = (datetime.now().date() - day).days
+    return _reports if age >= settled_after_days else _cache
 # A fetch that failed is not tried again for this long: with FINRA not
 # answering, every candidate date waited out its own 30-second timeout.
 FAILURE_MEMORY_SECONDS = 300
@@ -45,6 +58,7 @@ def _pages(url: str, payload: dict, what: str, limit: int = 5000):
     whole report: a symbol on a page that was never read was then "not in
     the report" for as long as it stayed cached."""
     offset = 0
+    retried = False
     while True:
         try:
             resp = requests.post(url, json={**payload, "limit": limit, "offset": offset},
@@ -52,6 +66,13 @@ def _pages(url: str, payload: dict, what: str, limit: int = 5000):
         except Exception as e:
             logger.warning("FINRA %s error at offset %d: %s", what, offset, e)
             raise _CutShort() from e
+        if (resp.status_code == 429 or resp.status_code >= 500) and not retried:
+            # One throttled page in a 55-request refresh used to cost the
+            # whole day's report; it gets one more try first.
+            retried = True
+            time.sleep(RETRY_WAIT_SECONDS)
+            continue
+        retried = False
         if resp.status_code == 204:
             return                                  # no (more) rows
         if resp.status_code != 200:
@@ -112,7 +133,8 @@ def _fetch_daily_report(date: datetime) -> dict[str, dict]:
     """
     date_str = date.strftime("%Y-%m-%d")
     cache_key = f"finra_daily_{date_str}"
-    cached = _reports.get(cache_key)
+    store = _store_for(date.date() if hasattr(date, "date") else date, DAILY_SETTLED_AFTER_DAYS)
+    cached = store.get(cache_key)
     if cached is not None:
         return cached
     if _recently_failed(cache_key):
@@ -147,7 +169,7 @@ def _fetch_daily_report(date: datetime) -> dict[str, dict]:
         return {}                   # part of a report is not the day's report
 
     if result:
-        _reports.set(cache_key, result)
+        store.set(cache_key, result)
         logger.info("FINRA: fetched %d symbols for %s", len(result), date_str)
 
     return result
@@ -240,7 +262,11 @@ def _fetch_short_interest_cycle(date_str: str) -> dict[str, dict]:
     avg_daily_volume, days_to_cover, change_pct}}. Empty if not published.
     """
     cache_key = f"finra_si_{date_str}"
-    cached = _reports.get(cache_key)
+    try:
+        store = _store_for(datetime.strptime(date_str, "%Y-%m-%d").date(), CYCLE_SETTLED_AFTER_DAYS)
+    except ValueError:
+        store = _cache
+    cached = store.get(cache_key)
     if cached is not None:
         return cached
     if _recently_failed(cache_key):
@@ -284,7 +310,7 @@ def _fetch_short_interest_cycle(date_str: str) -> dict[str, dict]:
         }
 
     if result:
-        _reports.set(cache_key, result)
+        store.set(cache_key, result)
         logger.info("FINRA SI: fetched %d symbols for %s", len(result), date_str)
     return result
 

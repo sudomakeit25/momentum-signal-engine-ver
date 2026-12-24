@@ -54,7 +54,7 @@ class Mem:
 @pytest.fixture
 def finra(monkeypatch):
     """world['pages'] is what FINRA answers, in order; an Exception is raised."""
-    world = {"pages": [], "sent": [], "reports": Mem(), "cache": Mem()}
+    world = {"pages": [], "sent": [], "reports": Mem(), "cache": Mem(), "slept": []}
 
     def post(url, json=None, headers=None, timeout=None):
         world["sent"].append((url, json["offset"], json["limit"], timeout))
@@ -67,6 +67,7 @@ def finra(monkeypatch):
     monkeypatch.setattr(fc, "_reports", world["reports"])
     monkeypatch.setattr(fc, "_cache", world["cache"])
     monkeypatch.setattr(fc, "_failed_at", {})
+    monkeypatch.setattr(fc.time, "sleep", lambda s: world["slept"].append(s))
     return world
 
 
@@ -82,13 +83,31 @@ class TestADailyReport:
         assert finra["reports"].d["finra_daily_2026-11-10"] == got
         assert finra["cache"].d == {}                         # not in the 15-minute store
 
-    @pytest.mark.parametrize("second", [Resp(status=500), Resp(status=429), ConnectionError("reset"),
-                                        Resp(broken=True)])
-    def test_a_report_cut_short_is_not_the_days_report(self, finra, second):
+    @pytest.mark.parametrize("rest", [[Resp(status=500), Resp(status=500)], [Resp(status=429), Resp(status=503)],
+                                      [ConnectionError("reset")], [Resp(broken=True)], [Resp(status=404)]])
+    def test_a_report_cut_short_is_not_the_days_report(self, finra, rest):
         """The first 5,000 rows used to be kept as the whole day."""
-        finra["pages"] = [Resp(FULL), second]
+        finra["pages"] = [Resp(FULL), *rest]
         assert fc._fetch_daily_report(DAY) == {}
-        assert finra["reports"].d == {}
+        assert finra["reports"].d == {} and finra["cache"].d == {} and finra["pages"] == []
+        assert len(finra["sent"]) == 1 + len(rest)            # one more try for a failed page, never a third
+
+    @pytest.mark.parametrize("status", [429, 500, 503])
+    def test_a_throttled_or_failed_page_gets_one_more_try(self, finra, status):
+        """One throttled page in a 55-request refresh used to cost the whole report."""
+        finra["pages"] = [Resp(FULL), Resp(status=status), Resp([row("AMC", 7, 9)])]
+        got = fc._fetch_daily_report(DAY)
+        assert got["AMC"]["short_volume"] == 7 and got["GME"]["short_volume"] == 5000
+        assert [s[1] for s in finra["sent"]] == [0, 5000, 5000] and finra["slept"] == [fc.RETRY_WAIT_SECONDS]
+
+    def test_each_page_has_its_own_one_more_try(self, finra):
+        finra["pages"] = [Resp(status=503), Resp(FULL), Resp(status=429), Resp([row("AMC")])]
+        assert "AMC" in fc._fetch_daily_report(DAY) and len(finra["slept"]) == 2
+
+    def test_a_first_page_that_fails_twice_is_a_failure(self, finra):
+        finra["pages"] = [Resp(status=503), Resp(status=503)]
+        assert fc._fetch_daily_report(DAY) == {} and "finra_daily_2026-11-10" in fc._failed_at
+        assert len(finra["sent"]) == 2 and len(finra["slept"]) == 1
 
     def test_a_report_that_ends_on_a_full_page(self, finra):
         finra["pages"] = [Resp(FULL), Resp([])]
@@ -114,9 +133,8 @@ class TestADailyReport:
 
 
 class TestAFailureIsRemembered:
-    @pytest.mark.parametrize("first", [ConnectionError("timed out"), Resp(status=503)])
-    def test_the_same_report_is_not_tried_again_at_once(self, finra, first):
-        finra["pages"] = [first, Resp([row("GME")])]
+    def test_the_same_report_is_not_tried_again_at_once(self, finra):
+        finra["pages"] = [ConnectionError("timed out"), Resp([row("GME")])]
         assert fc._fetch_daily_report(DAY) == {}
         assert fc._fetch_daily_report(DAY) == {} and len(finra["sent"]) == 1
 
@@ -147,15 +165,54 @@ class TestAShortInterestCycle:
         assert finra["reports"].d["finra_si_2026-10-30"] == got and finra["cache"].d == {}
         assert fc._fetch_short_interest_cycle("2026-10-30") == got and len(finra["sent"]) == 2
 
-    @pytest.mark.parametrize("second", [Resp(status=500), ConnectionError("reset")])
-    def test_a_cycle_cut_short_is_not_the_cycle(self, finra, second):
-        finra["pages"] = [Resp([si_row("GME")] * 5000), second]
+    @pytest.mark.parametrize("rest", [[Resp(status=500), Resp(status=500)], [ConnectionError("reset")]])
+    def test_a_cycle_cut_short_is_not_the_cycle(self, finra, rest):
+        finra["pages"] = [Resp([si_row("GME")] * 5000), *rest]
         assert fc._fetch_short_interest_cycle("2026-10-30") == {}
         assert finra["reports"].d == {} and "finra_si_2026-10-30" in fc._failed_at
 
     def test_a_cycle_not_published_yet(self, finra):
         finra["pages"] = [Resp([])]
         assert fc._fetch_short_interest_cycle("2026-11-14") == {} and fc._failed_at == {}
+
+
+class TestOnlyASettledReportIsKeptTheDay:
+    """A report read while FINRA was still loading it would otherwise stay short for a day."""
+
+    @pytest.fixture
+    def today(self, monkeypatch):
+        class Fixed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 11, 12, 1, 30)        # the server's clock (UTC): the evening of the 11th in New York
+
+        monkeypatch.setattr(fc, "datetime", Fixed)
+
+    @pytest.mark.parametrize("day, long_kept", [
+        (datetime(2026, 11, 12), False),     # today by the server's clock
+        (datetime(2026, 11, 11), False),     # the newest day asked for: FINRA may still be publishing it
+        (datetime(2026, 11, 10), True),
+        (datetime(2026, 11, 3), True),
+    ])
+    def test_a_daily_report(self, finra, today, day, long_kept):
+        finra["pages"] = [Resp([row("GME")])]
+        fc._fetch_daily_report(day)
+        key = f"finra_daily_{day:%Y-%m-%d}"
+        assert (key in finra["reports"].d) is long_kept and (key in finra["cache"].d) is (not long_kept)
+        assert fc._fetch_daily_report(day) and len(finra["sent"]) == 1        # read back from where it was put
+
+    @pytest.mark.parametrize("settled, long_kept", [("2026-10-30", False), ("2026-10-29", True), ("2026-10-15", True)])
+    def test_a_short_interest_cycle(self, finra, today, settled, long_kept):
+        """14 days after its settlement date; the 30th is 13 days before the 12th."""
+        finra["pages"] = [Resp([si_row("GME")])]
+        fc._fetch_short_interest_cycle(settled)
+        key = f"finra_si_{settled}"
+        assert (key in finra["reports"].d) is long_kept and (key in finra["cache"].d) is (not long_kept)
+
+    def test_a_date_that_is_not_a_date_goes_to_the_short_store(self, finra, today):
+        finra["pages"] = [Resp([si_row("GME")])]
+        fc._fetch_short_interest_cycle("not-a-date")
+        assert "finra_si_not-a-date" in finra["cache"].d
 
 
 class TestTheReportsStore:
