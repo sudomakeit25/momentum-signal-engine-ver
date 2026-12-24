@@ -79,6 +79,36 @@ class TestReadForUpdate:
         with pytest.raises(ReadFailed):
             redis_store._read_for_update(redis, "k", default)
 
+    @pytest.mark.parametrize("stored, default", [("{not json", []), ('{"a": 1}', []), ("[1, 2]", {}), ("5", []), ('"text"', {})])
+    def test_with_heal_such_a_value_reads_as_the_default_and_is_logged(self, redis, mse_logs, stored, default):
+        """For data the server makes for itself: it will not decode next time
+        either, so refusing it would stop its writer for good."""
+        redis.data["k"] = stored
+        assert redis_store._read_for_update(redis, "k", default, heal=True) == default
+        assert any("cannot be decoded" in r.getMessage() and r.levelname == "ERROR" for r in mse_logs.records)
+
+    def test_heal_does_not_forgive_a_failed_read(self, redis):
+        redis.data["k"] = "[1]"
+        redis.fail_get = True
+        with pytest.raises(ReadFailed):
+            redis_store._read_for_update(redis, "k", [], heal=True)
+
+    def test_heal_changes_nothing_for_a_good_value(self, redis, mse_logs):
+        redis.data["k"] = '[{"id": 1}]'
+        assert redis_store._read_for_update(redis, "k", [], heal=True) == [{"id": 1}]
+        assert not mse_logs.records
+
+    def test_only_server_made_data_heals(self):
+        """What people entered is refused, never started again: the journal,
+        the accounts, the watchlist, each user's lists, the order plans."""
+        import inspect
+        from src.auth import users
+        from src.trading import order_tools
+        for fn in (redis_store.save_trade, redis_store.update_trade, redis_store.delete_trade,
+                   redis_store.watchlist_for_update, redis_store.user_list_for_update,
+                   users._users_for_update, order_tools._for_update):
+            assert "heal" not in inspect.getsource(fn), fn.__name__
+
 
 # ----------------------------------------------------------------------------- journal
 
@@ -177,6 +207,14 @@ class TestPushTokens:
         assert redis_store.add_push_token("ExponentPushToken[new-phone-000000000000]", "android") is True
         assert redis_store.remove_push_token("ExponentPushToken[tablet-000000000000000]") is True
         assert sorted(redis_store.get_push_tokens()) == ["ExponentPushToken[new-phone-000000000000]", "ExponentPushToken[owner-phone-0000000000]"]
+
+    @pytest.mark.parametrize("stored", ["{not json", '["a"]', "5"])
+    def test_a_stored_map_that_cannot_be_decoded_is_started_again(self, redis, stored):
+        """Refused, no phone could ever register again. Devices register at
+        each launch, so starting again loses nothing that does not come back."""
+        redis.data[redis_store._PUSH_TOKENS_KEY] = stored
+        assert redis_store.add_push_token("ExponentPushToken[new-phone-000000000000]", "ios") is True
+        assert list(redis_store.get_push_tokens()) == ["ExponentPushToken[new-phone-000000000000]"]
 
     def test_showing_the_tokens_still_answers_empty_on_a_failed_read(self, redis):
         redis.data[redis_store._PUSH_TOKENS_KEY] = self.TOKENS
@@ -603,6 +641,25 @@ class TestAlertRulesRecord:
         ar._load()
         assert ar._recent["AMD"] == [["down", now - 600], ["up", now]]
 
+    @pytest.mark.parametrize("stored", ["{not json", "[1, 2", "nonsense"])
+    def test_a_stored_record_that_cannot_be_decoded_is_started_again(self, ar, redis, mse_logs, stored):
+        """It was asked for again at every call and never read, so nothing
+        was saved either: every restart forgot the last hour's alerts."""
+        import time
+        redis.data[ar.RECENT_KEY] = stored
+        ar._load()
+        assert ar._loaded is True and ar._recent == {}
+        assert any("cannot be decoded" in r.getMessage() for r in mse_logs.records)
+        ar._recent["TSLA"] = [["up", time.time()]]
+        ar._save()
+        assert set(json.loads(redis.data[ar.RECENT_KEY])) == {"TSLA"}
+
+    @pytest.mark.parametrize("stored", ['["a"]', "5", '{"AMD": "x", "MU": [["up", "soon"]], "TSLA": [["sideways", 1]]}'])
+    def test_a_stored_record_of_the_wrong_shape_counts_as_read_and_empty(self, ar, redis, stored):
+        redis.data[ar.RECENT_KEY] = stored
+        ar._load()
+        assert ar._loaded is True and ar._recent == {}
+
     def test_no_redis_counts_as_read(self, ar, monkeypatch):
         monkeypatch.setattr(ar, "_redis", lambda: None)
         ar._load()
@@ -834,11 +891,17 @@ class TestDuplicateGuard:
         d._record_sms_fingerprint("new")
         assert set(self._stored(redis, d)) == {"good", "new"}
 
-    def test_a_stored_value_that_is_not_a_map(self, d, redis):
-        redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps(["a", "b"])
+    @pytest.mark.parametrize("stored", ['["a", "b"]', "{not json", "5", '"text"'])
+    def test_a_stored_value_that_cannot_be_decoded_is_replaced(self, d, redis, mse_logs, stored):
+        """It reads as "none sent", and the writer used to refuse it: nothing
+        else rewrites the key, so the guard stayed empty for good and every
+        repeat went out."""
+        redis.data[d._SMS_FINGERPRINT_KEY] = stored
         assert d._recent_sms_fingerprints() == {}
         d._record_sms_fingerprint("new")
-        assert redis.data[d._SMS_FINGERPRINT_KEY] == json.dumps(["a", "b"])     # not written over
+        assert set(self._stored(redis, d)) == {"new"}
+        assert set(d._recent_sms_fingerprints()) == {"new"}                    # the guard works again
+        assert any("cannot be decoded" in r.getMessage() for r in mse_logs.records)
 
     def test_showing_them_is_still_forgiving(self, d, redis):
         redis.data[d._SMS_FINGERPRINT_KEY] = json.dumps({"a": self._now(5)})
@@ -865,6 +928,30 @@ class TestRestartRecord:
         hb.restart_notice(datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York")))
         assert redis.data[hb.BOOT_KEY] == stored
 
+    @pytest.mark.parametrize("boot, alive", [
+        ("{not json", "1798000000"), ('["a"]', "1798000000"), ("5", None),
+        ('{"date": "2026-12-23", "restarts": "many", "last_notice": 0}', "1798000000"),
+        ('{"date": "2026-12-23", "restarts": 4, "last_notice": "then"}', "1798000000"),
+        ('{"date": "2026-12-23", "restarts": 4, "last_notice": 0}', "not a time"),
+    ])
+    def test_a_stored_record_that_cannot_be_decoded_is_started_again(self, redis, monkeypatch, boot, alive):
+        """Taken for a failed read, it was never written over: every start
+        was "the 1st today" and the notice throttle never held."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from src.notifications import heartbeat as hb
+        monkeypatch.setattr(hb, "_redis", lambda: redis)
+        monkeypatch.setattr(hb, "_telegram_ready", lambda: False)
+        redis.data[hb.BOOT_KEY] = boot
+        if alive is not None:
+            redis.data[hb.ALIVE_KEY] = alive
+        now = datetime(2026, 12, 23, 11, 0, tzinfo=ZoneInfo("America/New_York"))
+        hb.restart_notice(now)
+        first = json.loads(redis.data[hb.BOOT_KEY])
+        assert first["date"] == "2026-12-23" and first["restarts"] in (1, 5)      # 5: only the alive time was bad
+        hb.restart_notice(now)
+        assert json.loads(redis.data[hb.BOOT_KEY])["restarts"] == first["restarts"] + 1
+
     def test_a_good_read_counts_the_start(self, redis, monkeypatch):
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -876,8 +963,15 @@ class TestRestartRecord:
         assert json.loads(redis.data[hb.BOOT_KEY])["restarts"] == 5
 
 
-class TestPhoneWatchlistSave:
-    """POST /watchlist/server takes the whole list from the phone app."""
+class TestPhoneWatchlist:
+    """GET and POST /watchlist/server, the phone app's watchlist.
+
+    The app keeps its own copy of the list and, in the builds installed
+    today, sends the whole list back on every tap of the star. A copy that
+    had not loaded (or a failed read answered with an empty list) turned one
+    tap into "replace every saved name with this one"."""
+
+    SAVED = ["AAPL", "MSFT", "NVDA"]
 
     @pytest.fixture
     def api(self, redis):
@@ -891,56 +985,180 @@ class TestPhoneWatchlistSave:
     def _stored(self, redis):
         return json.loads(redis.data[redis_store._WATCHLIST_KEY])
 
-    def test_a_star_tapped_before_the_list_loaded_adds_the_name(self, api, redis):
-        """The app's copy was empty, so it sent a list of one: that replaced
-        every saved name."""
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT", "NVDA"])
-        r = api.post("/watchlist/server", params={"symbols": "TSLA"})
-        assert r.json() == {"status": "saved", "symbols": ["AAPL", "MSFT", "NVDA", "TSLA"]}
-        assert self._stored(redis) == ["AAPL", "MSFT", "NVDA", "TSLA"]
+    def _save(self, redis, names):
+        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(names)
 
-    def test_the_same_with_one_saved_name(self, api, redis):
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL"])
-        api.post("/watchlist/server", params={"symbols": "TSLA"})
-        assert self._stored(redis) == ["AAPL", "TSLA"]
+    # --- reading
 
-    def test_an_ordinary_add_and_an_ordinary_removal_are_taken_as_sent(self, api, redis):
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT"])
+    def test_a_failed_read_is_a_503_not_an_empty_list(self, api, redis):
+        """200 [] told the phone that nothing was starred: its star was then
+        enabled, and one tap saved a list of one name."""
+        self._save(redis, self.SAVED)
+        redis.fail_next_gets = 1
+        assert api.get("/watchlist/server").status_code == 503
+        assert api.get("/watchlist/server").json() == self.SAVED
+        assert self._stored(redis) == self.SAVED
+
+    def test_an_empty_list_reads_as_empty(self, api, redis):
+        assert api.get("/watchlist/server").json() == []
+
+    # --- add and remove by name (the new phone build)
+
+    def test_add_is_applied_to_the_stored_list(self, api, redis):
+        self._save(redis, self.SAVED)
+        r = api.post("/watchlist/server", params={"add": "tsla"})
+        assert r.status_code == 200 and r.json() == {"status": "saved", "symbols": self.SAVED + ["TSLA"]}
+        assert self._stored(redis) == self.SAVED + ["TSLA"]
+
+    def test_remove_is_applied_to_the_stored_list(self, api, redis):
+        self._save(redis, self.SAVED)
+        r = api.post("/watchlist/server", params={"remove": "msft"})
+        assert r.json() == {"status": "saved", "symbols": ["AAPL", "NVDA"]}
+        assert self._stored(redis) == ["AAPL", "NVDA"]
+
+    def test_the_first_name_and_the_last_name(self, api, redis):
+        assert api.post("/watchlist/server", params={"add": "TSLA"}).json()["symbols"] == ["TSLA"]
+        assert api.post("/watchlist/server", params={"remove": "TSLA"}).json()["symbols"] == []
+        assert self._stored(redis) == []
+
+    def test_adding_a_saved_name_or_removing_an_absent_one_changes_nothing(self, api, redis):
+        self._save(redis, self.SAVED)
+        writes = len(redis.sets)
+        assert api.post("/watchlist/server", params={"add": "MSFT"}).json() == {"status": "saved", "symbols": self.SAVED}
+        assert api.post("/watchlist/server", params={"remove": "TSLA"}).json() == {"status": "saved", "symbols": self.SAVED}
+        assert len(redis.sets) == writes and self._stored(redis) == self.SAVED
+
+    @pytest.mark.parametrize("params", [{"add": "$$$"}, {"remove": "A B"}, {"add": ""}, {"add": "AAPL,MSFT"}])
+    def test_a_name_that_is_not_a_symbol_is_refused(self, api, redis, params):
+        self._save(redis, self.SAVED)
+        assert api.post("/watchlist/server", params=params).status_code == 400
+        assert self._stored(redis) == self.SAVED
+
+    @pytest.mark.parametrize("params", [
+        {}, {"add": "TSLA", "remove": "AAPL"}, {"symbols": "AAPL", "add": "TSLA"}, {"symbols": "AAPL", "remove": "AAPL"},
+    ])
+    def test_exactly_one_kind_of_change_per_request(self, api, redis, params):
+        self._save(redis, self.SAVED)
+        assert api.post("/watchlist/server", params=params).status_code == 400
+        assert self._stored(redis) == self.SAVED
+
+    def test_a_full_list_refuses_another_name_and_says_so(self, api, redis):
+        full = ["".join(chr(65 + (i // 26 ** k) % 26) for k in range(3)) for i in range(redis_store.WATCHLIST_MAX)]
+        self._save(redis, full)
+        r = api.post("/watchlist/server", params={"add": "TSLA"})
+        assert r.status_code == 409 and "full" in r.json()["detail"]
+        assert self._stored(redis) == full
+        assert api.post("/watchlist/server", params={"add": full[3]}).status_code == 200      # already there
+        assert api.post("/watchlist/server", params={"remove": full[0]}).json()["symbols"] == full[1:]
+        assert api.post("/watchlist/server", params={"add": "TSLA"}).json()["symbols"] == full[1:] + ["TSLA"]
+
+    @pytest.mark.parametrize("params", [{"add": "TSLA"}, {"remove": "AAPL"}, {"symbols": "AAPL,MSFT"}])
+    def test_while_the_list_cannot_be_read_nothing_is_changed(self, api, redis, params):
+        self._save(redis, self.SAVED)
+        redis.fail_next_gets = 1
+        assert api.post("/watchlist/server", params=params).status_code == 503
+        assert self._stored(redis) == self.SAVED
+
+    @pytest.mark.parametrize("params", [{"add": "TSLA"}, {"remove": "AAPL"}, {"symbols": "AAPL,MSFT"}])
+    def test_a_change_that_was_not_stored_is_a_503_not_a_200(self, api, redis, params):
+        """It answered 200 {"status": "error"}: the star showed a change that was not saved."""
+        self._save(redis, self.SAVED)
+        redis.fail_set = True
+        assert api.post("/watchlist/server", params=params).status_code == 503
+        assert self._stored(redis) == self.SAVED
+
+    # --- the whole list (the builds installed today)
+
+    def test_one_name_added_or_removed_is_taken_as_sent(self, api, redis):
+        self._save(redis, ["AAPL", "MSFT"])
         api.post("/watchlist/server", params={"symbols": "AAPL,MSFT,TSLA"})
         assert self._stored(redis) == ["AAPL", "MSFT", "TSLA"]
         api.post("/watchlist/server", params={"symbols": "AAPL,TSLA"})        # MSFT removed
         assert self._stored(redis) == ["AAPL", "TSLA"]
-        api.post("/watchlist/server", params={"symbols": "TSLA"})             # AAPL removed: one name left, a saved one
+        api.post("/watchlist/server", params={"symbols": "TSLA"})             # AAPL removed
         assert self._stored(redis) == ["TSLA"]
         api.post("/watchlist/server", params={"symbols": ","})                # the last one removed
         assert self._stored(redis) == []
+        r = api.post("/watchlist/server", params={"symbols": "TSLA"})         # the first name
+        assert r.json() == {"status": "saved", "symbols": ["TSLA"]}
 
-    def test_a_list_of_several_names_is_saved_as_sent(self, api, redis):
-        """Only a single new name is taken for the star: any longer list replaces."""
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT"])
-        api.post("/watchlist/server", params={"symbols": "TSLA,AMD"})
-        assert self._stored(redis) == ["TSLA", "AMD"]
+    def test_the_same_names_in_another_order_are_saved(self, api, redis):
+        self._save(redis, self.SAVED)
+        r = api.post("/watchlist/server", params={"symbols": "NVDA,AAPL,MSFT"})
+        assert r.status_code == 200 and self._stored(redis) == ["NVDA", "AAPL", "MSFT"]
 
-    def test_the_first_name_ever(self, api, redis):
-        assert api.post("/watchlist/server", params={"symbols": "TSLA"}).json()["symbols"] == ["TSLA"]
-
-    def test_while_the_list_cannot_be_read_nothing_is_replaced(self, api, redis):
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT", "NVDA"])
-        redis.fail_next_gets = 1
-        assert api.post("/watchlist/server", params={"symbols": "TSLA"}).status_code == 503
-        assert self._stored(redis) == ["AAPL", "MSFT", "NVDA"]
-
-    def test_the_cap_still_holds_when_a_name_is_added(self, api, redis):
-        full = ["".join(chr(65 + (i // 26 ** k) % 26) for k in range(3)) for i in range(200)]
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(full)
+    def test_a_star_tapped_before_the_list_loaded_is_refused(self, api, redis):
+        """The app's copy was empty, so it sent a list of one: that replaced
+        every saved name. Refused now; the app reloads the list and the next
+        tap is right."""
+        self._save(redis, self.SAVED)
         r = api.post("/watchlist/server", params={"symbols": "TSLA"})
-        assert len(r.json()["symbols"]) == 200 and self._stored(redis) == full       # full: the new name does not fit
+        assert r.status_code == 409 and "Nothing was saved" in r.json()["detail"]
+        assert self._stored(redis) == self.SAVED
+
+    def test_the_same_tap_on_a_stock_that_is_saved(self, api, redis):
+        """The reviewed case: saved [AAPL, MSFT, NVDA], the unloaded copy
+        shows NVDA unstarred, a tap sends [NVDA]. It used to leave only NVDA."""
+        self._save(redis, self.SAVED)
+        assert api.post("/watchlist/server", params={"symbols": "NVDA"}).status_code == 409
+        assert self._stored(redis) == self.SAVED
+
+    def test_the_same_with_one_saved_name(self, api, redis):
+        self._save(redis, ["AAPL"])
+        assert api.post("/watchlist/server", params={"symbols": "TSLA"}).status_code == 409
+        assert self._stored(redis) == ["AAPL"]
+
+    @pytest.mark.parametrize("stored, sent, why", [
+        (["Y", "Z"], "X", "the copy [X, Y] had X, removed elsewhere; removing Y used to bring X back and keep Y"),
+        (["A", "B", "C"], "B", "the copy [A, B] lacked C, added elsewhere; removing A used to lose C too"),
+        (["A", "B", "C"], "A,B,D", "the copy [A, B] lacked C; adding D would drop C"),
+        (["A"], "A,B,C", "the copy [A, B] had B, removed elsewhere; adding C would bring B back"),
+        (["A", "B"], "", "the copy [A] lacked B; removing A would empty the list"),
+        (["A", "B"], "TSLA,AMD", "another list altogether"),
+    ])
+    def test_a_list_built_from_an_out_of_date_copy_is_refused(self, api, redis, stored, sent, why):
+        self._save(redis, stored)
+        assert api.post("/watchlist/server", params={"symbols": sent}).status_code == 409, why
+        assert self._stored(redis) == stored
+
+    def test_an_out_of_date_copy_whose_tap_gives_the_stored_list_changes_nothing(self, api, redis):
+        """The copy [A, B] had B, removed elsewhere; removing B sends [A]."""
+        self._save(redis, ["A"])
+        writes = len(redis.sets)
+        assert api.post("/watchlist/server", params={"symbols": "A"}).json() == {"status": "saved", "symbols": ["A"]}
+        assert len(redis.sets) == writes
+
+    def test_a_first_list_of_several_names_is_saved(self, api, redis):
+        """Nothing stored: nothing to lose."""
+        r = api.post("/watchlist/server", params={"symbols": "nvda,$$$,NVDA,tsla,amd"})
+        assert r.json() == {"status": "saved", "symbols": ["NVDA", "TSLA", "AMD"]}
 
     def test_the_web_sync_still_replaces(self, api, redis):
         """/watchlist/sync is the web's list, sent whole on purpose."""
-        redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["AAPL", "MSFT", "NVDA"])
+        self._save(redis, self.SAVED)
         api.post("/watchlist/sync", params={"symbols": "TSLA"})
         assert self._stored(redis) == ["TSLA"]
+
+    def test_two_adds_at_once_both_land(self, api, redis):
+        """One read-change-save at a time: the second add must see the first."""
+        import threading
+        import time
+        self._save(redis, self.SAVED)
+        plain_get = redis.get
+
+        def slow_get(key):                       # a real store takes time between the read and the save
+            value = plain_get(key)
+            time.sleep(0.01)
+            return value
+
+        redis.get = slow_get
+        names = [f"T{chr(65 + i)}" for i in range(12)]
+        threads = [threading.Thread(target=lambda n=n: api.post("/watchlist/server", params={"add": n})) for n in names]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert sorted(self._stored(redis)) == sorted(self.SAVED + names)
 
     def test_watchlist_for_update(self, redis):
         redis.data[redis_store._WATCHLIST_KEY] = json.dumps(["aapl", "$$$", "MSFT"])

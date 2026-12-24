@@ -95,10 +95,16 @@ def _load() -> None:
         return
     try:
         raw = r.get(RECENT_KEY)
-        data = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
     except Exception as e:
         logger.warning("Recent alert directions unreadable, asking again next time: %s", str(e)[:120])
         return
+    try:
+        data = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
+    except ValueError as e:
+        # It will not decode next time either. Read as empty, so the next save
+        # replaces it: asking again for ever meant nothing was saved again.
+        logger.error("Stored recent alert directions cannot be decoded (%s); starting again", str(e)[:120])
+        data = {}
     if isinstance(data, dict):
         for sym, marks in data.items():
             try:

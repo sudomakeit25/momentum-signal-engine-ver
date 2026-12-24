@@ -42,6 +42,16 @@ describe("WatchlistScreen", () => {
     expect(removes.length).toBe(3);
     fireEvent.press(removes[1]);
     await waitFor(() => expect(queryByText("NVDA")).toBeNull());
+    // It names the stock to remove; the server takes it off its stored list.
+    // (It used to send its whole copy of the list back.)
+    const fetchMock = (global as unknown as { fetch: jest.Mock }).fetch;
+    const posts = fetchMock.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([url]) => new URL(String(url)));
+    expect(posts.length).toBe(1);
+    expect(posts[0].pathname).toBe("/watchlist/server");
+    expect(posts[0].searchParams.get("remove")).toBe("NVDA");
+    expect(posts[0].searchParams.has("symbols")).toBe(false);
   });
 
   it("shows empty state when watchlist is empty", async () => {

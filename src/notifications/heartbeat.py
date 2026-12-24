@@ -124,16 +124,28 @@ def restart_notice(now: datetime | None = None) -> str | None:
         prev_alive, boot, boot_read = 0.0, {}, True
         if r:
             try:
-                prev_alive = float(r.get(ALIVE_KEY) or 0)
-                raw = r.get(BOOT_KEY)
-                boot = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
-                if not isinstance(boot, dict):
-                    boot = {}
+                alive_raw, raw = r.get(ALIVE_KEY), r.get(BOOT_KEY)
             except Exception as e:
                 logger.debug("Restart history unreadable: %s", e)
                 # not written back below: that would replace today's restart
                 # count and the time of the last notice with this one start
-                prev_alive, boot, boot_read = 0.0, {}, False
+                boot_read = False
+            else:
+                # A stored value that cannot be decoded will not decode next
+                # time either: read as none, so the record below replaces it.
+                try:
+                    prev_alive = float(alive_raw or 0)
+                except (TypeError, ValueError):
+                    prev_alive = 0.0
+                try:
+                    boot = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
+                    if not isinstance(boot, dict):
+                        raise ValueError("not a record")
+                    boot = {**boot, "restarts": int(boot.get("restarts") or 0),
+                            "last_notice": float(boot.get("last_notice") or 0)}
+                except (TypeError, ValueError):
+                    logger.error("Stored restart history cannot be decoded; starting it again")
+                    boot = {}
         commit = (os.environ.get("RENDER_GIT_COMMIT") or "")[:7]
         restarts = (int(boot.get("restarts") or 0) if boot.get("date") == today else 0) + 1
         with _lock:

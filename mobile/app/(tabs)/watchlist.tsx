@@ -20,12 +20,9 @@ export default function WatchlistScreen() {
   });
 
   const remove = useMutation({
-    mutationFn: async (symbol: string) => {
-      const current = Array.isArray(data) ? data : [];
-      const next = current.filter((s) => s !== symbol);
-      await api.saveWatchlist(next);
-      return next;
-    },
+    // The server removes the name from its stored list (see api.watchlistRemove).
+    mutationFn: async (symbol: string) =>
+      (await api.watchlistRemove(symbol)).symbols,
     onMutate: async (symbol) => {
       await qc.cancelQueries({ queryKey: ["watchlist"] });
       const prev = qc.getQueryData<string[]>(["watchlist"]);

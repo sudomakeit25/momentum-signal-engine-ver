@@ -84,8 +84,10 @@ def _record_sms_fingerprint(fingerprint: str) -> None:
         # A strict read: _recent_sms_fingerprints answers a failed read with
         # "none", and writing that back with this one entry dropped every
         # other fingerprint of the last half hour, so the same text, Telegram
-        # message or push could go out again.
-        data = _fresh_fingerprints(_read_for_update(redis, _SMS_FINGERPRINT_KEY, {}))
+        # message or push could go out again. (heal: a stored value that
+        # cannot be decoded is replaced; refusing it left the guard empty
+        # for good, since nothing else rewrites the key.)
+        data = _fresh_fingerprints(_read_for_update(redis, _SMS_FINGERPRINT_KEY, {}, heal=True))
         data[fingerprint] = datetime.now(timezone.utc).isoformat()
         redis.set(_SMS_FINGERPRINT_KEY, json.dumps(data))
     except Exception as e:

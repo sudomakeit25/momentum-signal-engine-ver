@@ -69,7 +69,7 @@ class ReadFailed(Exception):
     change the value and write it back."""
 
 
-def _read_for_update(redis, key: str, default):
+def _read_for_update(redis, key: str, default, heal: bool = False):
     """The stored JSON value under `key`, for code that will change it and
     write it back; `default` when nothing is stored. Raises ReadFailed when
     the read or its decoding fails, or the value is not of `default`'s kind.
@@ -78,7 +78,14 @@ def _read_for_update(redis, key: str, default):
     (an empty list), which is right for showing a page. Writers used them
     too, and wrote that emptiness back with their one change: a single
     failed read during a delete emptied the journal, and one during a
-    registration left a single user."""
+    registration left a single user.
+
+    A stored value that cannot be decoded will not decode next time either.
+    For what people entered (the journal, the accounts, the watchlist) the
+    read is still refused: nothing is written over it. For data the server
+    makes for itself, pass `heal`: the value is logged as an error and read
+    as `default`, so the next write replaces it. Refusing it would stop its
+    writer for good. A read that FAILED raises either way."""
     try:
         raw = redis.get(key)
     except Exception as e:
@@ -87,10 +94,13 @@ def _read_for_update(redis, key: str, default):
         return default
     try:
         data = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(data, type(default)):
+            raise ValueError(f"holds a {type(data).__name__}, not a {type(default).__name__}")
     except Exception as e:
-        raise ReadFailed(f"{key}: not JSON ({str(e)[:80]})") from e
-    if not isinstance(data, type(default)):
-        raise ReadFailed(f"{key}: holds a {type(data).__name__}, not a {type(default).__name__}")
+        if heal:
+            logger.error("Stored %s cannot be decoded (%s); starting it again", key, str(e)[:120])
+            return default
+        raise ReadFailed(f"{key}: {str(e)[:120]}") from e
     return data
 
 
@@ -511,7 +521,7 @@ def add_push_token(token: str, platform: str = "unknown") -> bool:
     if not redis:
         return False
     try:
-        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {})
+        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
         tokens.pop(token, None)                       # registering again makes it the newest
         tokens[token] = {
             "added_at": datetime.now().isoformat(),
@@ -531,7 +541,7 @@ def remove_push_token(token: str) -> bool:
     if not redis:
         return False
     try:
-        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {})
+        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
         if token in tokens:
             del tokens[token]
             redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))

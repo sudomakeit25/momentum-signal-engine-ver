@@ -192,14 +192,29 @@ class TestTheFirstScanOfADay:
         # from then on the day runs as usual
         assert names(main._daily_alerts([Sig("AMD"), Sig("TSLA"), Sig("MU"), Sig("NEW")], seen, TODAY)) == ["NEW:BUY"]
 
-    @pytest.mark.parametrize("record_day, recent", [
-        ("2026-12-22", True), ("2026-12-19", True), ("2026-12-18", False), ("2026-12-23", True),
-        ("2026-12-24", False), ("", False), ("not a date", False), (None, False),
+    @pytest.mark.parametrize("record_day, today, recent", [
+        ("2026-12-22", "2026-12-23", True),      # Tuesday's record on Wednesday
+        ("2026-12-23", "2026-12-23", True),      # the same day
+        ("2026-12-18", "2026-12-21", True),      # Friday's on Monday
+        ("2026-12-19", "2026-12-21", True),      # Saturday's (Friday evening's rollover) on Monday
+        ("2026-12-18", "2026-12-22", True),      # Friday's on Tuesday: a holiday Monday
+        ("2026-12-21", "2026-12-23", True),      # Monday's on Wednesday: one day missed
+        ("2026-12-17", "2026-12-21", True),      # Thursday's on Monday: Friday missed
+        ("2026-12-21", "2026-12-24", False),     # Monday's on Thursday: two days missed
+        ("2026-12-21", "2026-12-25", False),     # Monday's on Friday (four calendar days: the old rule sent it)
+        ("2026-12-18", "2026-12-23", False),     # Friday's on Wednesday
+        ("2026-12-17", "2026-12-22", False),     # Thursday's on Tuesday
+        ("2026-12-09", "2026-12-23", False),     # two weeks old
+        ("2025-12-23", "2026-12-23", False),     # a year old
+        ("2026-12-24", "2026-12-23", False),     # dated after today
+        ("", "2026-12-23", False), ("not a date", "2026-12-23", False), (None, "2026-12-23", False),
+        ("2026-12-22", "", False), ("2026-12-22", None, False),
     ])
-    def test_how_old_a_record_may_be(self, record_day, recent):
-        """Friday's record is caught up from on Monday, and on a Tuesday after a long weekend."""
-        assert main.MAX_CATCH_UP_DAYS == 4
-        assert main._record_recent(record_day, "2026-12-23") is recent
+    def test_how_old_a_record_may_be(self, record_day, today, recent):
+        """The last trading day's record, give or take one: at most one
+        weekday lies strictly between its day and today."""
+        assert main.MAX_MISSED_WEEKDAYS == 1
+        assert main._record_recent(record_day, today) is recent
 
     def test_a_first_start_ever_records_without_sending(self, world):
         world.stored = None

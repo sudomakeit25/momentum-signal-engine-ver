@@ -123,27 +123,27 @@ export default function InstrumentScreen() {
 
 /* --- Watchlist star (header) --- */
 
-function WatchlistStar({ symbol }: { symbol: string }) {
+export function WatchlistStar({ symbol }: { symbol: string }) {
   const qc = useQueryClient();
   const { data: list, isSuccess } = useQuery({
     queryKey: ["watchlist"],
     queryFn: api.watchlist,
   });
-  // The whole list is sent back on a tap. Until it has loaded there is no
-  // list to add to: a tap then used to send a list of this one stock, which
-  // replaced every saved name.
+  // A tap sends "add this name" or "remove this name" and the server applies
+  // it to its stored list. Which of the two depends on the list, so the star
+  // waits for it. (It used to send its whole copy back: tapped before the
+  // list had loaded, that was a list of this one stock, which replaced every
+  // saved name.)
   const loaded = isSuccess && Array.isArray(list);
   const safeList = loaded ? list : [];
   const inList = safeList.includes(symbol);
 
   const toggle = useMutation({
-    mutationFn: async () => {
-      const next = inList
-        ? safeList.filter((s) => s !== symbol)
-        : [...safeList, symbol];
-      await api.saveWatchlist(next);
-      return next;
-    },
+    mutationFn: async () =>
+      (inList
+        ? await api.watchlistRemove(symbol)
+        : await api.watchlistAdd(symbol)
+      ).symbols,
     onMutate: async () => {
       await qc.cancelQueries({ queryKey: ["watchlist"] });
       const prev = qc.getQueryData<string[]>(["watchlist"]);
@@ -166,6 +166,7 @@ function WatchlistStar({ symbol }: { symbol: string }) {
 
   return (
     <Pressable
+      testID="watchlist-star"
       onPress={() => loaded && toggle.mutate()}
       disabled={!loaded}
       style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm, opacity: loaded ? 1 : 0.4 }}

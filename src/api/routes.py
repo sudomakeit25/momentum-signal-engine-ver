@@ -1583,32 +1583,72 @@ def backtest_symbol_signals(
 
 # --- Watchlist Alerts Endpoints ---
 
+def _stored_watchlist_or_503() -> list[str]:
+    """The stored watchlist, or HTTP 503 when it cannot be read."""
+    from src.data.redis_store import watchlist_for_update
+    try:
+        return watchlist_for_update()
+    except Exception:
+        raise HTTPException(status_code=503, detail="The watchlist could not be read. Nothing was changed; try again.")
+
+
+_watchlist_lock = threading.Lock()      # one read-change-save at a time
+
+
 @router.get("/watchlist/server")
 def watchlist_get():
-    """Get server-side watchlist (synced to Redis)."""
-    return get_watchlist()
+    """Get server-side watchlist (synced to Redis). 503 when it cannot be
+    read: an empty list here was taken by the phone for "nothing is starred",
+    and its next save then replaced the stored list."""
+    return _stored_watchlist_or_503()
 
 
 @router.post("/watchlist/server")
-def watchlist_save(symbols: str = Query(..., max_length=4000, description="Comma-separated symbols")):
-    """Save watchlist to Redis. Names that are not ticker-shaped are left
-    out and the list is cut to redis_store.WATCHLIST_MAX; the answer shows
-    what was kept."""
-    from src.data.redis_store import clean_watchlist, watchlist_for_update
-    sym_list = clean_watchlist(symbols.split(","))
-    # The phone app sends the whole list, built from its own copy of it. While
-    # that copy had not loaded it was empty, so starring one stock sent a list
-    # of that one name and every saved name was replaced. One tap of the star
-    # can never turn a saved list into a single new name (it adds one or
-    # removes one), so that is taken for what it is: adding the name.
-    try:
-        stored = watchlist_for_update()
-    except Exception:
-        raise HTTPException(status_code=503, detail="The watchlist could not be read. Nothing was changed; try again.")
-    if stored and len(sym_list) == 1 and sym_list[0] not in stored:
-        sym_list = clean_watchlist(stored + sym_list)
-    ok = save_watchlist(sym_list)
-    return {"status": "saved" if ok else "error", "symbols": sym_list}
+def watchlist_save(
+    symbols: str | None = Query(default=None, max_length=4000, description="The whole list, comma-separated"),
+    add: str | None = Query(default=None, max_length=32, description="One symbol to add"),
+    remove: str | None = Query(default=None, max_length=32, description="One symbol to remove"),
+):
+    """Change the watchlist in Redis. Give exactly one of:
+
+    * add or remove: one name, applied here to the stored list. The phone's
+      star and its remove button use these, so they no longer depend on the
+      phone's own copy of the list.
+    * symbols: the whole list, as older builds of the phone app send it. A
+      tap there adds one name or removes one, so a list that differs from
+      the stored one by more than one name was built from a copy that had
+      not loaded or was out of date: refused with 409, nothing saved. (Such
+      a save used to replace every stored name with the one just starred.)
+      Use POST /watchlist/sync to replace the list outright.
+
+    Names that are not ticker-shaped are left out and the list is cut to
+    redis_store.WATCHLIST_MAX; the answer shows the list as stored."""
+    from src.data.redis_store import WATCHLIST_MAX, clean_watchlist
+    if sum(v is not None for v in (symbols, add, remove)) != 1:
+        raise HTTPException(status_code=400, detail="Give exactly one of symbols, add or remove.")
+    with _watchlist_lock:
+        stored = _stored_watchlist_or_503()
+        if symbols is not None:
+            wanted = clean_watchlist(symbols.split(","))
+            if stored and len(set(wanted) ^ set(stored)) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The watchlist has changed since this list was loaded. Nothing was saved; reload it and try again.",
+                )
+        else:
+            name = clean_watchlist([add if add is not None else remove])
+            if not name:
+                raise HTTPException(status_code=400, detail="Not a symbol.")
+            if add is not None:
+                if name[0] not in stored and len(stored) >= WATCHLIST_MAX:
+                    raise HTTPException(status_code=409, detail=f"The watchlist is full ({WATCHLIST_MAX} names).")
+                wanted = stored if name[0] in stored else stored + name
+            else:
+                wanted = [s for s in stored if s != name[0]]
+        if wanted == stored:
+            return {"status": "saved", "symbols": stored}           # nothing to change
+        ok = save_watchlist(wanted)
+    return _saved_or_503(ok, {"status": "saved", "symbols": wanted})
 
 
 @router.post("/watchlist/sync")

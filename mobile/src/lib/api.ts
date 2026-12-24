@@ -67,10 +67,19 @@ export const api = {
 
   watchlist: () => request<string[]>("/watchlist/server"),
 
-  saveWatchlist: (symbols: string[]) =>
+  // One name at a time, applied by the server to its stored list. The app
+  // used to send its whole copy back, and a copy that had not loaded (or was
+  // out of date) replaced the stored list.
+  watchlistAdd: (symbol: string) =>
     request<{ status: string; symbols: string[] }>(
       "/watchlist/server",
-      { symbols: symbols.join(",") },
+      { add: symbol },
+      "POST",
+    ),
+  watchlistRemove: (symbol: string) =>
+    request<{ status: string; symbols: string[] }>(
+      "/watchlist/server",
+      { remove: symbol },
       "POST",
     ),
 

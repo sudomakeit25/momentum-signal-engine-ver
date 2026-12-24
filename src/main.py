@@ -201,7 +201,7 @@ def _new_daily_signals(all_signals: list, seen: set[str], known: bool = True, fl
     return out
 
 
-MAX_CATCH_UP_DAYS = 4       # a stored record older than this (a long weekend) is not caught up from
+MAX_MISSED_WEEKDAYS = 1     # weekdays that may lie between a stored record's day and today (_record_recent)
 
 
 class _SeenRecord:
@@ -223,14 +223,21 @@ class _SeenRecord:
 
 
 def _record_recent(record_day: str, today: str) -> bool:
-    """Whether a stored record is recent enough to catch up from: its day is
-    at most MAX_CATCH_UP_DAYS before today."""
-    from datetime import date
+    """Whether a stored record is recent enough to catch up from: it is the
+    last trading day's, give or take one. At most MAX_MISSED_WEEKDAYS
+    weekdays lie strictly between its day and today: Friday's record on
+    Monday, or on Tuesday after a holiday Monday; Monday's on Wednesday.
+    Weekdays are counted, not sessions, so the rule needs no calendar read."""
+    from datetime import date, timedelta
     try:
-        gap = (date.fromisoformat(today) - date.fromisoformat(record_day)).days
+        first, last = date.fromisoformat(record_day), date.fromisoformat(today)
     except (TypeError, ValueError):
         return False
-    return 0 <= gap <= MAX_CATCH_UP_DAYS
+    gap = (last - first).days
+    if not 0 <= gap <= 7 * (MAX_MISSED_WEEKDAYS + 1):
+        return False
+    between = sum(1 for i in range(1, gap) if (first + timedelta(days=i)).weekday() < 5)
+    return between <= MAX_MISSED_WEEKDAYS
 
 
 def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
@@ -241,7 +248,7 @@ def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
     scan of a new day that is the last day's record, provided it is recent
     (_record_recent): after a night with the server down, the morning's
     signals are sent instead of being recorded as seen. A record from days ago
-    is not caught up from (everything live would go out at once); the day
+    is not caught up from (several days of changes would go out at once); the day
     then starts from the live keys, as on a first start. While the record
     cannot be read nothing is sent and nothing is saved."""
     from src.data.redis_store import save_seen_signals
