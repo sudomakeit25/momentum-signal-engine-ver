@@ -32,12 +32,22 @@ export function PriceAlertsCard({ apiBase, keyHeaders, say, refused }: Props) {
   const [symbol, setSymbol] = useState("CLSK");
   const [price, setPrice] = useState("");
   const [busy, setBusy] = useState(false);
+  // why the list could not be read, when it could not: a failed read used to
+  // look exactly like "No price alerts yet."
+  const [unread, setUnread] = useState("");
 
   const load = () =>
     fetch(`${apiBase}/alerts/levels`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => setLevels(data?.levels ?? []))
-      .catch(() => setLevels([]));
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`API error: ${r.status}`))))
+      .then((data) => {
+        if (data?.ok === false) {
+          setUnread(typeof data.note === "string" && data.note ? data.note : "The price alerts could not be read.");
+          return;                                  // keep whatever list is on screen
+        }
+        setUnread("");
+        setLevels(data?.levels ?? []);
+      })
+      .catch((e) => setUnread(`The price alerts could not be read (${(e as Error).message}).`));
 
   useEffect(() => {
     load();
@@ -108,7 +118,10 @@ export function PriceAlertsCard({ apiBase, keyHeaders, say, refused }: Props) {
           {busy ? "Adding..." : "Add alert"}
         </Button>
       </div>
-      {levels.length === 0 ? (
+      {unread && (
+        <p role="alert" className="text-xs text-amber-400">{unread}</p>
+      )}
+      {unread && levels.length === 0 ? null : levels.length === 0 ? (
         <p className="text-xs text-zinc-600">No price alerts yet.</p>
       ) : (
         <ul className="space-y-1">
