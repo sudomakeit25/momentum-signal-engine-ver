@@ -28,8 +28,12 @@ def run_custom_scan(
     max_change_pct: float | None = None,
     symbols: list[str] | None = None,
     top_n: int = 50,
+    near_high: bool = False,
 ) -> list[dict]:
     """Run a custom scan with user-defined criteria.
+
+    `near_high`: only stocks within 5% of their 52-week high, measured on a
+    year of bars fetched for the rows the other filters kept.
 
     Returns filtered and ranked results.
     """
@@ -89,6 +93,14 @@ def run_custom_scan(
             "setup_types": [st.value if hasattr(st, 'value') else str(st) for st in r.setup_types],
             "signal_count": len(r.signals),
         })
+
+    if near_high and filtered:
+        from src.data import client
+        from src.data.sessions import YEAR_OF_BARS_DAYS
+        from src.scanner.momentum import is_near_52w_high
+        year = client.get_multi_bars([r["symbol"] for r in filtered], days=YEAR_OF_BARS_DAYS)
+        filtered = [r for r in filtered
+                    if year.get(r["symbol"]) is not None and is_near_52w_high(year[r["symbol"]], 0.05)]
 
     filtered.sort(key=lambda r: r["score"], reverse=True)
     return filtered[:top_n]

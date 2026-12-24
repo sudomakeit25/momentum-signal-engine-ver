@@ -7,7 +7,11 @@ import re
 
 
 PATTERNS = [
-    (r"tech\s+stocks?\s+near\s+52\s*w(?:eek)?\s+high", {"setup_types": "flat_base", "min_score": 50}),
+    # "near_high" is its own filter. This phrase used to ask for the
+    # "flat_base" label, which once meant "near the high" and now means a
+    # tight 20-day base: it would leave out stocks at new highs and list
+    # tight bases far under theirs.
+    (r"tech\s+stocks?\s+near\s+52\s*w(?:eek)?\s+high", {"near_high": True, "min_score": 50}),
     (r"high\s+volume", {"min_volume": 2000000}),
     (r"large\s+cap", {"min_price": 50, "max_price": 1000}),
     (r"penny", {"min_price": 1, "max_price": 10}),
@@ -79,6 +83,8 @@ def _describe(filters: dict) -> str:
         parts.append(f"RS >= {filters['min_rs']}")
     if filters.get("setup_types"):
         parts.append(f"setup: {filters['setup_types']}")
+    if filters.get("near_high"):
+        parts.append("within 5% of the 52-week high")
     if filters.get("require_ema"):
         parts.append("EMA aligned")
     if filters.get("min_price", 5) != 5 or filters.get("max_price", 500) != 500:

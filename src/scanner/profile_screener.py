@@ -39,7 +39,7 @@ SECTORS: dict[str, list[str]] = {
     ],
     "energy": [
         "XOM", "CVX", "COP", "SLB", "OXY", "DVN", "MPC", "PSX",
-        "EOG", "HES", "VLO", "HAL", "KNTK", "TRGP", "WMB", "KMI",
+        "EOG", "VLO", "HAL", "KNTK", "TRGP", "WMB", "KMI",
         "FANG", "CEG", "VST", "NRG",
     ],
     "mega_cap": [
@@ -54,7 +54,7 @@ SECTORS: dict[str, list[str]] = {
     ],
     "financials": [
         "JPM", "BAC", "GS", "MS", "WFC", "C", "SCHW", "BLK",
-        "AXP", "COF", "ICE", "CME", "SPGI", "MMC", "V", "MA",
+        "AXP", "COF", "ICE", "CME", "SPGI", "MRSH", "V", "MA",
         "PNC", "USB", "TFC", "PGR", "ALL", "TRV", "MET", "AFL",
     ],
     "consumer": [

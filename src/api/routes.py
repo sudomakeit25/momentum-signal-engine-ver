@@ -3136,6 +3136,7 @@ def natural_language_screen(q: str = Query(..., description="Natural language qu
         setup_types=[s.strip() for s in filters["setup_types"].split(",") if s.strip()] if filters.get("setup_types") else None,
         require_ema_aligned=filters.get("require_ema", False),
         top_n=filters.get("top_n", 20),
+        near_high=bool(filters.get("near_high", False)),
     )
 
     return {
