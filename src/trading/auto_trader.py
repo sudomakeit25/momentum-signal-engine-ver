@@ -1308,11 +1308,14 @@ def handle_new_setups(
 
 _STALE_CHECK_SECONDS = 300.0
 _last_stale_check = float("-inf")
-# Ticks in a row, in the minutes before the close, on which the broker could
-# not be read. One failed read followed by a good one is not worth a notice
-# that stays for a week; three in a row (about a minute and a half) is.
-_UNREADABLE_TICKS_FOR_NOTICE = 3
-_unreadable_ticks = 0
+# How long, in the minutes before the close, the broker must have been
+# unreadable without a good read in between before the owner is told. One
+# failed read followed by a good one is not worth a notice that stays for a
+# week; a minute of it is. Counted in time, not in ticks: when the broker
+# does not answer at all a tick takes minutes, and three of them used up
+# six of the fifteen.
+_UNREADABLE_SECONDS_FOR_NOTICE = 60.0
+_unreadable_since: datetime | None = None     # the first failed read of the current run
 
 
 def _wait_cleared(
@@ -1376,12 +1379,12 @@ def maybe_flatten(
     if not broker.is_paper():
         return []
 
-    global _last_stale_check, _unreadable_ticks
+    global _last_stale_check, _unreadable_since
     since = n - timedelta(days=_LOOKBACK_DAYS)
     try:
         clock = broker.clock()
         if not clock.get("is_open"):
-            _unreadable_ticks = 0
+            _unreadable_since = None
             return []
         due = float(clock.get("minutes_to_close", 1e9)) <= cfg.flatten_lead_min
         # Away from the close the only job is catching a leftover from an
@@ -1390,7 +1393,7 @@ def maybe_flatten(
             return []
         positions = broker.positions()
         orders = broker.account_orders(since)
-        _unreadable_ticks = 0
+        _unreadable_since = None
         if not due:
             # Only a successful read uses up the throttle: after a failed one
             # the leftover check is retried on the next 30-second tick.
@@ -1399,8 +1402,9 @@ def maybe_flatten(
         logger.warning("Auto-trader flatten: broker unavailable: %s", e)
         left = _minutes_to_session_close(n)
         if left is not None and 0 <= left <= cfg.flatten_lead_min:
-            _unreadable_ticks += 1
-            if _unreadable_ticks >= _UNREADABLE_TICKS_FOR_NOTICE:
+            if _unreadable_since is None:
+                _unreadable_since = n
+            if (n - _unreadable_since).total_seconds() >= _UNREADABLE_SECONDS_FOR_NOTICE:
                 add_notice("", "The broker could not be read in the minutes before the close, so the bot could not "
                                "check or close its positions. It tries again every 30 seconds until the bell. "
                                "Check the account yourself.", n.date().isoformat())
@@ -1490,11 +1494,10 @@ def maybe_flatten(
             # The target or stop may have filled while the legs were being
             # cancelled. Recount from the broker now that no bot order can
             # fill any more, so the close can never oversell into a short.
+            # (_recount raises when the broker cannot be read, which the
+            # except below handles; None means the holding is gone)
             fresh = _recount(broker, h.entry_coid, since)
-            if fresh is None:
-                retry_soon = True           # the recount could not be read
-                continue
-            if fresh.qty <= 0:
+            if fresh is None or fresh.qty <= 0:
                 continue
             suffix = h.entry_coid[len(BOT_PREFIX):]
             broker.submit_market(

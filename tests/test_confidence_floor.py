@@ -146,10 +146,11 @@ class TestMinConfidence:
         monkeypatch.setattr(dispatcher, "load_config", lambda: dispatcher.NotificationConfig(min_confidence=0.55))
         assert main._min_confidence() == 0.55
 
-    def test_unreadable_settings_mean_no_floor_here(self, monkeypatch):
+    def test_unreadable_settings_mean_the_default_floor(self, monkeypatch):
+        """Not 0: the dispatcher filters by this figure now (TestTheFloorItself)."""
         from src.notifications import dispatcher
         monkeypatch.setattr(dispatcher, "load_config", lambda: 1 / 0)
-        assert main._min_confidence() == 0.0
+        assert main._min_confidence() == 0.6
 
 
 class TestTheLoopsUseIt:
@@ -195,3 +196,42 @@ class TestADayOfScans:
         seen = {"OLD:BUY"}
         assert self._scan([Sig("NVDA", confidence=0.9)], seen) == (["NVDA:BUY@0.9"], ["NVDA:BUY@0.9"])
         assert self._scan([Sig("NVDA", confidence=0.9)], seen) == ([], [])
+
+
+class TestTheFloorItself:
+    """main._min_confidence: the figure the dispatcher now filters by."""
+
+    def _stored(self, monkeypatch, value):
+        from src.notifications import dispatcher
+        cfg = dispatcher.NotificationConfig()
+        cfg.min_confidence = value
+        monkeypatch.setattr(dispatcher, "load_config", lambda *a, **k: cfg)
+
+    @pytest.mark.parametrize("value", [0.0, 0.55, 0.6, 1.0, "0.7", 1])
+    def test_a_number_from_0_to_1_is_used(self, monkeypatch, value):
+        self._stored(monkeypatch, value)
+        assert main._min_confidence() == float(value)
+
+    @pytest.mark.parametrize("value", ["high", None, float("nan"), float("inf"), -0.1, 1.01, 60, [0.6], {}])
+    def test_anything_else_is_the_default_not_zero(self, monkeypatch, value):
+        """It fell back to 0. That 0 now replaces the setting in the
+        dispatcher, so every signal went out whatever its confidence;
+        before, the dispatcher's own filter raised and nothing was sent."""
+        self._stored(monkeypatch, value)
+        assert main._min_confidence() == 0.6
+
+    def test_settings_that_cannot_be_read_are_the_default(self, monkeypatch):
+        from src.notifications import dispatcher
+
+        def boom(*a, **k):
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(dispatcher, "load_config", boom)
+        assert main._min_confidence() == 0.6 == dispatcher.NotificationConfig().min_confidence
+
+    def test_a_garbled_minimum_no_longer_sends_weak_signals(self, monkeypatch):
+        """End to end on the daily step's own filter: 0.05 and 0.30 went out."""
+        self._stored(monkeypatch, "high")
+        floor = main._min_confidence()
+        keep, weak = main._above_floor([Sig("A", confidence=0.05), Sig("B", confidence=0.30), Sig("C", confidence=0.9)], floor)
+        assert [s.symbol for s in keep] == ["C"] and [s.symbol for s in weak] == ["A", "B"]

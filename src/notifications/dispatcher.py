@@ -102,9 +102,6 @@ _EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 _EXPO_BATCH = 100       # Expo refuses a request with more messages, all of it
 
 
-_proven_tokens: set[str] = set()     # tokens this process has already marked as delivered to
-
-
 def _post_expo(messages: list[dict]) -> bool:
     """Send push messages through Expo, at most _EXPO_BATCH a request. True
     when any request was accepted. A token Expo reports as no longer
@@ -143,20 +140,22 @@ def _post_expo(messages: list[dict]) -> bool:
                 continue
             to = str(message.get("to", ""))
             if (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
-                _proven_tokens.discard(to)
                 try:
                     from src.data.redis_store import remove_push_token
                     remove_push_token(to)
                     logger.info("Push token no longer registered with Expo: removed")
                 except Exception as e:
                     logger.debug("Dead push token not removed: %s", e)
-            elif ticket.get("status") == "ok" and to not in _proven_tokens:
+            elif ticket.get("status") == "ok":
                 delivered.append(to)
     if delivered:
+        # Asked of the store each time (one read; a write only for a new
+        # mark). A set kept in this process of tokens "already marked" went
+        # stale: a phone that registered again, or whose stored record was
+        # replaced, was never marked again and could then be pushed out.
         try:
             from src.data.redis_store import confirm_push_tokens
-            if confirm_push_tokens(delivered):
-                _proven_tokens.update(delivered)
+            confirm_push_tokens(delivered)
         except Exception as e:
             logger.debug("Push tokens not marked: %s", e)
     return accepted

@@ -152,7 +152,6 @@ import pytest
 def tokens(monkeypatch):
     fake = _Redis()
     monkeypatch.setattr(redis_store, "_get_redis", lambda: fake)
-    monkeypatch.setattr(dispatcher, "_proven_tokens", set())
     return fake
 
 
@@ -410,6 +409,34 @@ class TestSending:
         assert redis_store.get_push_tokens() == {_token(0): redis_store.get_push_tokens()[_token(0)]}
         assert "ok" not in redis_store.get_push_tokens()[_token(0)]
 
+    def test_a_phone_that_registers_again_is_marked_again(self, tokens, monkeypatch):
+        """The reviewed case. The process kept its own list of tokens
+        "already marked"; a phone that unregistered and registered again was
+        on it, so the store never got its mark back, and ten made-up
+        registrations then pushed it out."""
+        owner = _token(0)
+        monkeypatch.setattr(dispatcher.http_requests, "post", _Expo())
+        redis_store.add_push_token(owner, "ios")
+        dispatcher._post_expo(self._messages(1))
+        assert redis_store.get_push_tokens()[owner]["ok"] is True
+        redis_store.remove_push_token(owner)
+        redis_store.add_push_token(owner, "ios")                         # registers again: no mark yet
+        assert "ok" not in redis_store.get_push_tokens()[owner]
+        dispatcher._post_expo(self._messages(1))                         # the next alert marks it again
+        assert redis_store.get_push_tokens()[owner]["ok"] is True
+        for n in range(100, 120):
+            redis_store.add_push_token(_token(n), "ios")
+        assert owner in redis_store.get_push_tokens()
+
+    def test_a_record_that_was_started_again_gets_its_marks_back(self, tokens, monkeypatch):
+        owner = _token(0)
+        monkeypatch.setattr(dispatcher.http_requests, "post", _Expo())
+        redis_store.add_push_token(owner, "ios")
+        dispatcher._post_expo(self._messages(1))
+        tokens.store[redis_store._PUSH_TOKENS_KEY] = json.dumps({owner: {"platform": "ios"}})    # replaced from outside
+        dispatcher._post_expo(self._messages(1))
+        assert redis_store.get_push_tokens()[owner]["ok"] is True
+
     def test_a_mark_that_could_not_be_stored_is_tried_again_at_the_next_alert(self, tokens, monkeypatch):
         redis_store.add_push_token(_token(0), "ios")
         monkeypatch.setattr(dispatcher.http_requests, "post", _Expo())
@@ -476,3 +503,58 @@ class TestSending:
         src = inspect.getsource(dispatcher)
         assert src.count("_post_expo(messages)") == 3
         assert src.count("_EXPO_PUSH_URL,") == 1                          # the one request, inside _post_expo
+
+
+class TestOneChangeToTheTokenRecordAtATime:
+    """Registering, marking and removing each read the whole record and write
+    it back, from request threads and from the scan thread."""
+
+    def _slow(self, tokens):
+        import time
+        plain = tokens.get
+
+        def slow_get(key):
+            value = plain(key)
+            time.sleep(0.01)                       # a real store takes time between the read and the write
+            return value
+
+        tokens.get = slow_get
+
+    def test_registrations_at_once_are_all_kept(self, tokens):
+        """A registration between another's read and write was lost while the app said "registered"."""
+        import threading
+        self._slow(tokens)
+        names = [_token(n) for n in range(8)]
+        threads = [threading.Thread(target=redis_store.add_push_token, args=(t, "ios")) for t in names]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert sorted(redis_store.get_push_tokens()) == sorted(names)
+
+    def test_a_mark_and_a_registration_at_once_are_both_kept(self, tokens):
+        import threading
+        redis_store.add_push_token(_token(0), "ios")
+        self._slow(tokens)
+        a = threading.Thread(target=redis_store.confirm_push_tokens, args=([_token(0)],))
+        b = threading.Thread(target=redis_store.add_push_token, args=(_token(1), "ios"))
+        c = threading.Thread(target=redis_store.add_push_token, args=(_token(2), "ios"))
+        for th in (a, b, c):
+            th.start()
+        for th in (a, b, c):
+            th.join()
+        kept = redis_store.get_push_tokens()
+        assert sorted(kept) == [_token(0), _token(1), _token(2)] and kept[_token(0)]["ok"] is True
+
+    def test_a_removal_and_a_registration_at_once(self, tokens):
+        import threading
+        for n in range(3):
+            redis_store.add_push_token(_token(n), "ios")
+        self._slow(tokens)
+        a = threading.Thread(target=redis_store.remove_push_token, args=(_token(0),))
+        b = threading.Thread(target=redis_store.add_push_token, args=(_token(9), "ios"))
+        for th in (a, b):
+            th.start()
+        for th in (a, b):
+            th.join()
+        assert sorted(redis_store.get_push_tokens()) == [_token(1), _token(2), _token(9)]

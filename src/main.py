@@ -145,13 +145,17 @@ WEAK_KEY = "weak:"       # prefix of the key a signal under the minimum confiden
 
 
 def _min_confidence() -> float:
-    """The owner's minimum confidence for an alert (Notifications page); 0
-    when the settings cannot be read (the dispatcher then decides)."""
+    """The owner's minimum confidence for an alert (Notifications page): a
+    number from 0 to 1. The default when the stored value cannot be read or
+    is anything else. This figure is what the dispatcher now filters by, so
+    falling back to 0 sent every signal whatever its confidence."""
+    from src.notifications.dispatcher import NotificationConfig, load_config
+    default = NotificationConfig().min_confidence
     try:
-        from src.notifications.dispatcher import load_config
-        return float(load_config().min_confidence)
+        value = float(load_config().min_confidence)
     except Exception:
-        return 0.0
+        return default
+    return value if 0.0 <= value <= 1.0 else default          # NaN fails both comparisons
 
 
 def _sendable(signal, floor: float) -> bool:

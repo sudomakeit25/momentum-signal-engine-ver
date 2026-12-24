@@ -26,7 +26,7 @@ def _isolated(monkeypatch):
     at._MEM.clear()
     at._UNSYNCED.clear()
     at._last_stale_check = float("-inf")
-    monkeypatch.setattr(at, "_unreadable_ticks", 0)
+    monkeypatch.setattr(at, "_unreadable_since", None)
     yield
     at._MEM.clear()
     at._UNSYNCED.clear()
@@ -74,46 +74,74 @@ class TestAFailedClose:
 
 
 class TestBrokerUnreadableNearTheClose:
-    def _ticks(self, b, n, now=MON_1546):
-        for _ in range(n):
-            assert at.maybe_flatten(broker=b, cfg=_cfg(), now=now) == []
+    """The owner is told once the broker has been unreadable for a minute
+    without a good read in between, in the minutes before the close."""
+
+    def _ticks(self, b, n, start=MON_1546, step=30):
+        """n ticks `step` seconds apart from `start`; returns the time of the next one."""
+        from datetime import timedelta
+        for i in range(n):
+            assert at.maybe_flatten(broker=b, cfg=_cfg(), now=start + timedelta(seconds=step * i)) == []
+        return start + timedelta(seconds=step * n)
 
     @pytest.mark.parametrize("method", ["clock", "positions", "account_orders"])
-    def test_the_owner_is_told_after_three_ticks_in_a_row(self, method):
+    def test_the_owner_is_told_after_a_minute_of_it(self, method):
         b = FakeBroker(quotes=Q)
         _run(b)
         b.fail.add(method)
         b.minutes_to_close = 14.0
-        self._ticks(b, 2)
-        assert notices() == []                                              # a minute of it: not yet
-        self._ticks(b, 1)
+        nxt = self._ticks(b, 2)                                             # 15:46:00 and 15:46:30
+        assert notices() == []
+        self._ticks(b, 1, start=nxt)                                        # 15:47:00: a minute since the first
         (symbol, text), = notices()
         assert symbol == "" and "could not be read" in text and "Check the account yourself" in text
-        assert at._UNREADABLE_TICKS_FOR_NOTICE == 3
+        assert at._UNREADABLE_SECONDS_FOR_NOTICE == 60
+
+    def test_a_broker_that_does_not_answer_at_all_takes_two_ticks_not_three(self):
+        """Each tick then lasts minutes. Counted in ticks, the notice came six minutes into the fifteen."""
+        b = FakeBroker(quotes=Q)
+        b.fail.add("clock")
+        self._ticks(b, 1)
+        assert notices() == []
+        self._ticks(b, 1, start=MON_1546.replace(minute=48))                # the next tick, two minutes later
+        assert len(notices()) == 1
 
     def test_one_failed_read_followed_by_a_good_one_says_nothing(self):
         """It raised "check the account yourself" for a week, even with nothing held."""
         b = FakeBroker(quotes=Q)
         b.minutes_to_close = 14.0
-        for _ in range(4):                                                  # fail, work, fail, work ...
+        nxt = MON_1546
+        for _ in range(4):                                                  # fail, fail, work, and again
             b.fail.add("positions")
-            self._ticks(b, 2)
+            nxt = self._ticks(b, 2, start=nxt)
             b.fail.clear()
-            self._ticks(b, 1)
+            nxt = self._ticks(b, 1, start=nxt)
         assert notices() == []
 
-    def test_a_good_read_starts_the_count_again(self):
+    def test_a_good_read_starts_the_minute_again(self):
         b = FakeBroker(quotes=Q)
         b.minutes_to_close = 14.0
         b.fail.add("clock")
-        self._ticks(b, 2)
+        nxt = self._ticks(b, 2)
         b.fail.clear()
-        self._ticks(b, 1)
+        nxt = self._ticks(b, 1, start=nxt)
         b.fail.add("clock")
-        self._ticks(b, 2)
+        nxt = self._ticks(b, 2, start=nxt)
         assert notices() == []
-        self._ticks(b, 1)
+        self._ticks(b, 1, start=nxt)
         assert len(notices()) == 1
+
+    def test_a_closed_market_starts_it_again_too(self):
+        b = FakeBroker(quotes=Q)
+        b.fail.add("clock")
+        nxt = self._ticks(b, 2)
+        b.fail.clear()
+        b.is_open = False                                                   # the clock answers: closed
+        nxt = self._ticks(b, 1, start=nxt)
+        assert at._unreadable_since is None
+        b.fail.add("clock")
+        self._ticks(b, 2, start=nxt)
+        assert notices() == []
 
     def test_once_however_many_ticks(self):
         b = FakeBroker(quotes=Q)
@@ -125,26 +153,39 @@ class TestBrokerUnreadableNearTheClose:
         """Then the only job is the leftover check, and a failed read is retried quietly."""
         b = FakeBroker(quotes=Q)
         b.fail.add("clock")
-        self._ticks(b, 5, now=MON_11)
+        self._ticks(b, 5, start=MON_11)
         assert notices() == []
+
+    def test_failures_before_the_last_fifteen_minutes_do_not_count(self):
+        """Unreadable from 15:43: the minute is counted from 15:45, so the notice comes at 15:46."""
+        from datetime import datetime
+        b = FakeBroker(quotes=Q)
+        b.fail.add("clock")
+        nxt = self._ticks(b, 5, start=datetime(2026, 11, 9, 15, 43, tzinfo=MON_11.tzinfo))     # 15:43:00 to 15:45:00
+        assert notices() == []
+        nxt = self._ticks(b, 1, start=nxt)                                                    # 15:45:30
+        assert notices() == []
+        self._ticks(b, 1, start=nxt)                                                          # 15:46:00
+        assert len(notices()) == 1
 
     def test_the_lead_follows_the_half_day_close(self, calendar):
         from datetime import date, datetime, time as dtime
         calendar({date(2026, 12, 24): dtime(13, 0)})
         b = FakeBroker(quotes=Q, today="2026-12-24")
         b.fail.add("clock")
-        self._ticks(b, 5, now=datetime(2026, 12, 24, 11, 0, tzinfo=MON_11.tzinfo))
+        self._ticks(b, 5, start=datetime(2026, 12, 24, 11, 0, tzinfo=MON_11.tzinfo))
         assert notices("2026-12-24") == []                                  # two hours before a 13:00 close
-        self._ticks(b, 3, now=datetime(2026, 12, 24, 12, 50, tzinfo=MON_11.tzinfo))
+        self._ticks(b, 3, start=datetime(2026, 12, 24, 12, 50, tzinfo=MON_11.tzinfo))
         assert len(notices("2026-12-24")) == 1                              # ten minutes before it
 
-    @pytest.mark.parametrize("hour, minute, told", [(15, 44, False), (15, 45, True), (15, 59, True), (16, 0, False)])
+    @pytest.mark.parametrize("hour, minute, told", [(15, 43, False), (15, 45, True), (15, 58, True)])
     def test_only_inside_the_last_fifteen_minutes(self, hour, minute, told):
-        """From the lead time before the close to the close itself, both ends in."""
+        """Three ticks from the given minute: 15:43 never reaches the window
+        with a minute to spare, 15:45 and 15:58 do."""
         from datetime import datetime
         b = FakeBroker(quotes=Q)
         b.fail.add("clock")
-        self._ticks(b, 3, now=datetime(2026, 11, 9, hour, minute, tzinfo=MON_11.tzinfo))
+        self._ticks(b, 3, start=datetime(2026, 11, 9, hour, minute, tzinfo=MON_11.tzinfo))
         assert (len(notices()) == 1) is told
 
     def test_after_a_half_days_close_nothing_is_said(self, calendar):
@@ -153,7 +194,7 @@ class TestBrokerUnreadableNearTheClose:
         calendar({date(2026, 12, 24): dtime(13, 0)})
         b = FakeBroker(quotes=Q, today="2026-12-24")
         b.fail.add("clock")
-        self._ticks(b, 3, now=datetime(2026, 12, 24, 13, 30, tzinfo=MON_11.tzinfo))
+        self._ticks(b, 3, start=datetime(2026, 12, 24, 13, 30, tzinfo=MON_11.tzinfo))
         assert notices("2026-12-24") == []
 
     def test_on_a_day_with_no_session_nothing_is_said(self, calendar):
@@ -161,7 +202,7 @@ class TestBrokerUnreadableNearTheClose:
         calendar({date(2026, 11, 9): None})                                 # a weekday holiday
         b = FakeBroker(quotes=Q)
         b.fail.add("clock")
-        self._ticks(b, 3, now=datetime(2026, 11, 9, 15, 50, tzinfo=MON_11.tzinfo))
+        self._ticks(b, 3, start=datetime(2026, 11, 9, 15, 50, tzinfo=MON_11.tzinfo))
         assert notices() == []
 
     def test_minutes_to_session_close(self, calendar):

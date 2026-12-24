@@ -297,7 +297,10 @@ def mobile_register_token(
     try:
         ok = add_push_token(token, platform)
     except PushTokensFull:
-        raise HTTPException(status_code=409, detail=f"All {MAX_PUSH_TOKENS} devices are in use. Remove one first.")
+        # (nothing in the app removes one; a place frees up by itself when
+        # Expo reports a device's app as removed, at the next alert)
+        raise HTTPException(status_code=409,
+                            detail=f"All {MAX_PUSH_TOKENS} places are taken by devices that receive alerts.")
     if not ok:
         raise HTTPException(status_code=503, detail="Not registered just now; try again.")
     return {"status": "registered"}

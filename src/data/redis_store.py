@@ -7,6 +7,7 @@ Falls back gracefully if Redis is not configured.
 import json
 import logging
 import re
+import threading
 from datetime import datetime
 
 logger = logging.getLogger("mse.redis_store")
@@ -523,6 +524,13 @@ MAX_PUSH_TOKENS = 10
 
 class PushTokensFull(Exception):
     """Every slot holds a device Expo delivers to: a new one cannot register."""
+
+
+# Registering, marking and removing each read the whole record, change it and
+# write it back, from request threads and from the scan thread: one at a time,
+# or a registration between another's read and write was lost while the app
+# said "registered".
+_push_lock = threading.Lock()
 _PUSH_TOKEN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_\-]{10,80}\]\Z")
 
 
@@ -545,21 +553,22 @@ def add_push_token(token: str, platform: str = "unknown") -> bool:
     if not redis:
         return False
     try:
-        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
-        tokens = {t: info for t, info in tokens.items() if push_token_ok(t)}
-        before = tokens.pop(token, None)              # registering again makes it the newest
-        tokens[token] = {
-            "added_at": datetime.now().isoformat(),
-            "platform": str(platform or "unknown")[:20],
-            **({"ok": True} if _proven(before) else {}),
-        }
-        while len(tokens) > MAX_PUSH_TOKENS:
-            # the oldest registration Expo has not accepted a message for makes room
-            unproven = [t for t, info in tokens.items() if t != token and not _proven(info)]
-            if not unproven:
-                raise PushTokensFull()
-            tokens.pop(unproven[0])
-        redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
+        with _push_lock:
+            tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
+            tokens = {t: info for t, info in tokens.items() if push_token_ok(t)}
+            before = tokens.pop(token, None)              # registering again makes it the newest
+            tokens[token] = {
+                "added_at": datetime.now().isoformat(),
+                "platform": str(platform or "unknown")[:20],
+                **({"ok": True} if _proven(before) else {}),
+            }
+            while len(tokens) > MAX_PUSH_TOKENS:
+                # the oldest registration Expo has not accepted a message for makes room
+                unproven = [t for t, info in tokens.items() if t != token and not _proven(info)]
+                if not unproven:
+                    raise PushTokensFull()
+                tokens.pop(unproven[0])
+            redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
         return True
     except PushTokensFull:
         logger.warning("Push token not registered: all %d slots hold devices that receive alerts", MAX_PUSH_TOKENS)
@@ -577,12 +586,13 @@ def confirm_push_tokens(accepted: list[str]) -> bool:
     if not redis or not accepted:
         return False
     try:
-        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)
-        new = [t for t in accepted if isinstance(tokens.get(t), dict) and not _proven(tokens[t])]
-        for t in new:
-            tokens[t]["ok"] = True
-        if new:
-            redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
+        with _push_lock:
+            tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)
+            new = [t for t in accepted if isinstance(tokens.get(t), dict) and not _proven(tokens[t])]
+            for t in new:
+                tokens[t]["ok"] = True
+            if new:
+                redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
         return True
     except Exception as e:
         logger.debug("Push tokens not marked as delivered to: %s", e)
@@ -594,11 +604,12 @@ def remove_push_token(token: str) -> bool:
     if not redis:
         return False
     try:
-        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
-        if token in tokens:
-            del tokens[token]
-            redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
-            return True
+        with _push_lock:
+            tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
+            if token in tokens:
+                del tokens[token]
+                redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
+                return True
         return False
     except Exception as e:
         logger.warning("Failed to remove push token: %s", e)
