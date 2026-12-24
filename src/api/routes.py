@@ -1317,7 +1317,14 @@ def test_sms(
     else:
         ok = send_sms(to, [test_signal])
 
-    return {"status": "sent" if ok else "error", "to": to}
+    if ok:
+        return {"status": "sent", "to": to}
+    # The page shows `message`. A second test within half an hour is held
+    # back as a repeat of the same text, which is the commonest way to get
+    # here after a first test worked: the page used to blame the settings.
+    return {"status": "error", "to": to,
+            "message": "Not sent. The same test text is held back for 30 minutes after it was last sent; "
+                       "if no test was sent in that time, check the SMS settings on the server."}
 
 
 # --- Dark Pool Endpoints ---

@@ -150,6 +150,20 @@ class TestSending:
         client.post("/notifications/test-sms", params={"to": "•••••••67"}, headers=H)
         assert ("sms", "+15551234567") in outbound
 
+    def test_a_test_text_that_was_sent_says_so_and_gives_no_reason(self, client, outbound):
+        got = client.post("/notifications/test-sms", params={"to": "5550001111"}, headers=H).json()
+        assert got["status"] == "sent" and "message" not in got
+
+    def test_a_test_text_that_was_not_sent_says_why_it_may_not_have_been(self, client, outbound, monkeypatch):
+        """The send answers False both for a failure and for a repeat of the
+        same text within half an hour; the page used to blame the settings
+        for a second test after a first one that worked."""
+        from src.api import routes
+        monkeypatch.setattr(routes, "send_sms", lambda to, signals: False)
+        monkeypatch.setattr(routes, "send_email_sms", lambda to, carrier, signals: False)
+        got = client.post("/notifications/test-sms", params={"to": "5550001111"}, headers=H).json()
+        assert got["status"] == "error" and "30 minutes" in got["message"] and "settings" in got["message"]
+
     def test_webhook_test_with_the_hidden_address_uses_the_saved_one(self, client, outbound):
         client.post("/webhook/test", params={"url": "https://api.telegram.org/…", "platform": "telegram"},
                     headers=H)
