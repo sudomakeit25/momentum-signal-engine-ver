@@ -7,8 +7,12 @@ signal accuracy by setup type, time period, and symbol.
 
 import logging
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 from src.data import client as alpaca_client
+from src.risk.rr_calculator import has_levels
 from src.data.redis_store import (
     get_leaderboard_signals,
     record_signal,
@@ -16,6 +20,23 @@ from src.data.redis_store import (
 )
 
 logger = logging.getLogger("mse.leaderboard")
+
+ET = ZoneInfo("America/New_York")
+RECENT = 20     # signals listed on the page, newest first
+
+
+def bars_after(df: pd.DataFrame, recorded_dt: datetime) -> pd.DataFrame:
+    """The daily bars of the sessions after the signal's own day (New York).
+
+    Every bar fetched used to be tested, and the fetch reaches back several
+    days before the signal: a BUY at 110 with a stop at 106 that never traded
+    under 109 afterwards was stored "loss at 106" from an earlier session's
+    low. The signal's own bar is left out too: its range is the whole day,
+    most of it from before the signal."""
+    if recorded_dt.tzinfo is None:
+        recorded_dt = recorded_dt.replace(tzinfo=timezone.utc)
+    day = recorded_dt.astimezone(ET).date()
+    return df[pd.to_datetime(df.index).date > day]
 
 
 def track_signals(signals: list) -> int:
@@ -92,36 +113,43 @@ def check_outcomes(lookback_days: int = 10) -> int:
             stop = s["stop_loss"]
             is_buy = s["action"] == "BUY"
 
-            # Check each bar after the signal date
+            # Only the sessions after the signal's own day (bars_after).
+            after = bars_after(df, recorded_dt)
+            if after.empty:
+                continue        # no session since: nothing to judge yet
+
             outcome = None
             exit_price = None
 
-            for _, bar in df.iterrows():
-                high = bar["high"]
-                low = bar["low"]
+            # Target or stop, whichever a later bar reaches first: only for a
+            # signal that has both (has_levels).
+            if has_levels(entry, stop, target, is_buy):
+                for _, bar in after.iterrows():
+                    high = bar["high"]
+                    low = bar["low"]
 
-                if is_buy:
-                    if high >= target:
-                        outcome = "win"
-                        exit_price = target
-                        break
-                    if low <= stop:
-                        outcome = "loss"
-                        exit_price = stop
-                        break
-                else:
-                    if low <= target:
-                        outcome = "win"
-                        exit_price = target
-                        break
-                    if high >= stop:
-                        outcome = "loss"
-                        exit_price = stop
-                        break
+                    if is_buy:
+                        if high >= target:
+                            outcome = "win"
+                            exit_price = target
+                            break
+                        if low <= stop:
+                            outcome = "loss"
+                            exit_price = stop
+                            break
+                    else:
+                        if low <= target:
+                            outcome = "win"
+                            exit_price = target
+                            break
+                        if high >= stop:
+                            outcome = "loss"
+                            exit_price = stop
+                            break
 
             if outcome is None and days_elapsed >= lookback_days:
-                # Expired
-                last_close = df["close"].iloc[-1]
+                # Expired (or a signal with no levels): by where the price is now.
+                last_close = after["close"].iloc[-1]
                 if is_buy:
                     outcome = "win" if last_close > entry else "loss"
                 else:
@@ -181,8 +209,12 @@ def compute_leaderboard() -> dict:
     resolved = [s for s in signals if s.get("outcome") is not None]
     pending = [s for s in signals if s.get("outcome") is None]
 
-    # Enrich pending signals with current price and unrealized P&L
-    _enrich_pending(pending)
+    # The page lists the newest signals of either kind. It used to get only
+    # resolved ones once any existed, so its Current, P&L and PENDING columns
+    # never showed anything. Only the listed pending ones are priced: pricing
+    # every pending signal was a bar request per symbol on each view.
+    recent = list(reversed(signals[-RECENT:]))
+    _enrich_pending([s for s in recent if s.get("outcome") is None])
 
     if not resolved:
         return {
@@ -191,7 +223,7 @@ def compute_leaderboard() -> dict:
             "pending": len(pending),
             "stats": {},
             "by_setup": {},
-            "recent": signals[-20:],
+            "recent": recent,
         }
 
     wins = [s for s in resolved if s["outcome"] == "win"]
@@ -244,7 +276,7 @@ def compute_leaderboard() -> dict:
         },
         "by_setup": by_setup,
         "weekly_performance": weekly_performance,
-        "recent": list(reversed(resolved[-20:])),
+        "recent": recent,
     }
 
 

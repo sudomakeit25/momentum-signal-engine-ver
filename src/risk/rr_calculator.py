@@ -1,5 +1,24 @@
 """Risk/reward ratio calculator."""
 
+import math
+
+
+def has_levels(entry, stop, target, is_buy: bool) -> bool:
+    """Whether a signal has a stop and a target on the right sides of its
+    entry, so "which was touched first" can be asked.
+
+    SELL signals carry 0 for both: they say "get out", they are not short
+    plans. Graded as if 0 were a stop, "the high reached the stop" was true
+    on the first bar looked at, and every SELL was booked a loss at an exit
+    price of 0 (in the Leaderboard and in the signal backtest)."""
+    try:
+        e, s, tg = float(entry), float(stop), float(target)
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(x) for x in (e, s, tg)):
+        return False
+    return 0 < s < e < tg if is_buy else 0 < tg < e < s
+
 
 def calculate_rr(entry: float, stop_loss: float, target: float) -> float:
     """Calculate risk/reward ratio.
