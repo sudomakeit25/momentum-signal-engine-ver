@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   FlatList,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -14,7 +15,7 @@ import { colors, radius, spacing } from "../../src/lib/theme";
 
 export default function WatchlistScreen() {
   const qc = useQueryClient();
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch, isRefetching } = useQuery({
     queryKey: ["watchlist"],
     queryFn: api.watchlist,
   });
@@ -54,9 +55,12 @@ export default function WatchlistScreen() {
         <View style={styles.center}>
           <ActivityIndicator color={colors.primary} />
         </View>
-      ) : error ? (
+      ) : error && !data ? (
         <View style={styles.center}>
           <Text style={styles.errorText}>{(error as Error).message}</Text>
+          <Pressable onPress={() => refetch()} accessibilityRole="button" style={{ marginTop: spacing.md }}>
+            <Text style={{ color: colors.primary, fontWeight: "600" }}>Try again</Text>
+          </Pressable>
         </View>
       ) : !data || data.length === 0 ? (
         <View style={styles.center}>
@@ -68,6 +72,9 @@ export default function WatchlistScreen() {
       ) : (
         <FlatList
           data={data}
+          refreshControl={
+            <RefreshControl refreshing={isRefetching} onRefresh={() => refetch()} tintColor={colors.primary} />
+          }
           keyExtractor={(s) => s}
           renderItem={({ item }) => (
             <View style={styles.row}>

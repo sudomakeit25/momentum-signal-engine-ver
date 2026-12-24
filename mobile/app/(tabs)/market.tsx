@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -60,6 +61,8 @@ import {
 import { colors, radius, spacing } from "../../src/lib/theme";
 
 export default function MarketScreen() {
+  const queryClient = useQueryClient();
+  const [refreshing, setRefreshing] = useState(false);
   const breadth = useQuery({
     queryKey: ["breadth"],
     queryFn: api.breadth,
@@ -111,6 +114,22 @@ export default function MarketScreen() {
         <Text style={styles.subtitle}>Breadth, regime, sectors, flow.</Text>
       </View>
       <ScrollView
+        // Pull down to ask for everything on this tab again: there was no
+        // way to reload a card but killing the app.
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            tintColor={colors.primary}
+            onRefresh={async () => {
+              setRefreshing(true);
+              try {
+                await queryClient.invalidateQueries();
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          />
+        }
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >

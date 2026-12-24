@@ -30,14 +30,27 @@ export default function ScannerScreen() {
         <View style={styles.center}>
           <ActivityIndicator color={colors.primary} />
         </View>
-      ) : error ? (
+      ) : error && !data ? (
         <View style={styles.center}>
           <Text style={styles.errorText}>
             {(error as Error).message}
           </Text>
+          <Pressable onPress={() => refetch()} accessibilityRole="button" style={{ marginTop: spacing.md }}>
+            <Text style={{ color: colors.primary, fontWeight: "600" }}>Try again</Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList
+          // A failed pull to refresh used to replace the list with the error
+          // text, and the refresh control (which lives on the list) went
+          // with it: stuck until the app was restarted.
+          ListHeaderComponent={
+            error ? (
+              <Text style={[styles.errorText, { padding: spacing.md }]}>
+                Not refreshed: {(error as Error).message}
+              </Text>
+            ) : null
+          }
           data={data ?? []}
           keyExtractor={(item) => item.symbol}
           renderItem={({ item }) => <ScanRowItem row={item} />}

@@ -1,21 +1,13 @@
 import { Stack, useRouter } from "expo-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useEffect } from "react";
 import * as Notifications from "expo-notifications";
+import { queryClient, wireForegroundRefetch } from "../src/lib/foreground";
 import { usePushRegistration } from "../src/lib/push";
 import { colors } from "../src/lib/theme";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 2 * 60 * 1000,
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
 
 function NotificationRouter() {
   // Fire-and-forget: register for push on launch, expose state via Settings.
@@ -42,6 +34,7 @@ function NotificationRouter() {
 }
 
 export default function RootLayout() {
+  useEffect(() => wireForegroundRefetch(), []);
   return (
     <QueryClientProvider client={queryClient}>
       <SafeAreaProvider>
