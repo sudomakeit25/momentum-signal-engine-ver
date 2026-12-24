@@ -142,3 +142,16 @@ describe("request errors and limits", () => {
     expect(urls[1]).toContain("/chart/BTC%2FUSD");
   });
 });
+
+
+describe("seasonality", () => {
+  it("asks for the 20 years the sample buttons need (it asked for the default 10)", async () => {
+    const { api } = require("../src/lib/api");
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    (global as unknown as { fetch: jest.Mock }).fetch = fetchMock;
+    await api.seasonality("NVDA");
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain("/instrument/NVDA/seasonality");
+    expect(url).toContain("years=20");
+  });
+});

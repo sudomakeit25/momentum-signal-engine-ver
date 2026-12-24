@@ -109,7 +109,9 @@ export const api = {
     request<TrendsResponse>(`/trends/${seg(symbol)}`),
 
   seasonality: (symbol: string) =>
-    request<SeasonalityResponse>(`/instrument/${seg(symbol)}/seasonality`),
+    // the most the server gives: it was asked for its default of 10 years,
+    // so the screen's 15 and 20 buttons did nothing
+    request<SeasonalityResponse>(`/instrument/${seg(symbol)}/seasonality`, { years: 20 }),
 
   fundamentals: (symbol: string) =>
     request<FundamentalsResponse>(`/instrument/${seg(symbol)}/fundamentals`),

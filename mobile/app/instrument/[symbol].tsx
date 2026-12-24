@@ -1045,7 +1045,7 @@ const MONTH_LABELS = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const SAMPLE_OPTIONS: (number | "all")[] = [5, 10, 15, 20, 25, "all"];
+const SAMPLE_OPTIONS: (number | "all")[] = [5, 10, 15, 20, "all"];      // the server keeps 20 years
 
 type Aggregate = {
   label: string;

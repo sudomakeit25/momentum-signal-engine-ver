@@ -173,7 +173,9 @@ export function useInstrumentSeasonality(symbol: string, enabled = true) {
   return useQuery({
     queryKey: ["instrument-seasonality", symbol],
     queryFn: () =>
-      apiFetch<Record<string, unknown>>(`/instrument/${symbol}/seasonality`),
+      // The most the server gives (20 years). It was asked for its default of
+      // 10, so the page's 15 and 20 buttons could never show more than 10.
+      apiFetch<Record<string, unknown>>(`/instrument/${symbol}/seasonality`, { years: 20 }),
     enabled: enabled && !!symbol,
     staleTime: 60 * 60 * 1000,
   });

@@ -1262,7 +1262,7 @@ function SeasonalityTab({ symbol }: { symbol: string }) {
     };
   });
 
-  const sampleOptions: (number | "all")[] = [5, 10, 15, 20, 25, "all"];
+  const sampleOptions: (number | "all")[] = [5, 10, 15, 20, "all"];      // the server keeps 20 years: a "25" could not be served
 
   function csvEscape(s: string): string {
     return s.includes(",") ? `"${s}"` : s;
