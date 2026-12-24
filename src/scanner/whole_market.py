@@ -341,8 +341,10 @@ def due(now_et: datetime, stored: dict | None) -> bool:
     if stored is None and _state.get("unread"):
         # The stored build could not be read (load). Taken for "none stored",
         # one failed read after a restart started the weekly scan at once, in
-        # market hours, ahead of the pattern scan. The next check reads again.
-        return False
+        # market hours, ahead of the pattern scan. The next check reads again;
+        # at a quiet time a build may start, so a store that stays down does
+        # not leave the page empty for good.
+        return is_quiet(now_et)
     age = _age_days(stored, now_et)
     if stored is None or age is None:
         return True
@@ -422,9 +424,15 @@ def view(sort: str = "typical", limit: int = 100, now: datetime | None = None) -
              % (MIN_PRICE, MIN_DOLLAR_VOLUME / 1e6, SESSIONS, SESSIONS, RECENT))
     if stored is None:
         failed = _state["error"] and not building
+        if failed:
+            note = "The whole-market scan failed; it will be tried again within the hour"
+        elif _state.get("unread") and not building:
+            # nothing is being built: it used to say "being built" here
+            note = "The stored whole-market scan could not be read just now; trying again"
+        else:
+            note = "The whole-market scan is being built; it takes a minute or two"
         return {"ok": False, "retry": True, "building": building, "rows": [], "sort": sort, "rules": rules,
-                "note": ("The whole-market scan failed; it will be tried again within the hour" if failed
-                         else "The whole-market scan is being built; it takes a minute or two")}
+                "note": note}
     rows = sorted(stored.get("rows") or [], key=_sort_key(sort), reverse=True)[:limit]
     age = _age_days(stored, now_et)
     return {"ok": True, "retry": False, "building": building, "sort": sort, "rules": rules,

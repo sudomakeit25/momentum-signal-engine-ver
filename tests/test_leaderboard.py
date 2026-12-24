@@ -83,6 +83,24 @@ class TestBarsAfter:
     def test_nothing_after_yet(self):
         assert lb.bars_after(self.FRAME, datetime(2026, 12, 17, 15, 0, tzinfo=timezone.utc)).empty
 
+    def test_a_signal_made_before_the_open_has_that_days_session_ahead_of_it(self):
+        """The first scans of the day run from 06:00 New York: the whole
+        session comes after such a signal. It was skipped, so a target or
+        stop reached that day was never seen."""
+        early = datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc)                   # 06:00 in New York
+        assert [ts.strftime("%m-%d") for ts in lb.bars_after(self.FRAME, early).index] == ["12-16", "12-17"]
+
+    @pytest.mark.parametrize("hour_utc, minute, own_day_counts", [
+        (14, 29, True),      # 09:29 New York: before the bell
+        (14, 30, False),     # 09:30: the session has begun
+        (16, 0, False),      # 11:00
+        (21, 30, False),     # 16:30: after the close
+    ])
+    def test_where_the_line_is(self, hour_utc, minute, own_day_counts):
+        when = datetime(2026, 12, 16, hour_utc, minute, tzinfo=timezone.utc)
+        got = [ts.strftime("%m-%d") for ts in lb.bars_after(self.FRAME, when).index]
+        assert got == (["12-16", "12-17"] if own_day_counts else ["12-17"])
+
 
 class TestHasLevels:
     @pytest.mark.parametrize("entry, stop, target, is_buy, ok", [
@@ -161,11 +179,25 @@ class TestCheckOutcomes:
         lb.check_outcomes()
         assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("win", 114.0)
 
-    def test_the_last_close_is_one_from_after_the_signal(self, world):
-        """With no session since the signal there is nothing to judge, however old it is."""
+    def test_a_stock_that_stopped_trading_is_closed_after_ten_days_on_its_last_price(self, world):
+        """With no session after the signal it stayed pending for good, listed
+        and priced on every view."""
         world.stored = [signal(day="2026-12-10")]
-        world.frames["AMD"] = bars([("2026-12-09", 130, 100, 101), ("2026-12-10", 111, 109, 110)])
+        world.frames["AMD"] = bars([("2026-12-09", 130, 100, 101), ("2026-12-10", 111, 109, 108)])
+        assert lb.check_outcomes() == 1
+        assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("loss", 108.0)
+
+    def test_before_ten_days_a_signal_with_no_session_after_it_waits(self, world):
+        world.stored = [signal(day="2026-12-18")]                                   # five days old
+        # its own day's bar dipped under the stop (before the signal): not to be judged, now or as "the last price"
+        world.frames["AMD"] = bars([("2026-12-17", 130, 100, 101), ("2026-12-18", 111, 105, 108)])
         assert lb.check_outcomes() == 0 and world.stored[0]["outcome"] is None
+
+    def test_a_signal_made_before_the_open_is_judged_on_that_days_session(self, world):
+        world.stored = [signal(day="2026-12-22", hour=11)]                          # 06:00 New York on the 22nd
+        world.frames["AMD"] = bars([("2026-12-21", 109, 105, 108), ("2026-12-22", 119, 109, 118)])
+        assert lb.check_outcomes() == 1
+        assert (world.stored[0]["outcome"], world.stored[0]["exit_price"]) == ("win", 118.0)
 
     def test_a_signal_from_today_is_left_alone(self, world):
         world.stored = [signal(day="2026-12-23")]

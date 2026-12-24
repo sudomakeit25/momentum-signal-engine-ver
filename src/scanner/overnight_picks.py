@@ -452,9 +452,14 @@ def _sent_on() -> str | None:
         logger.warning("Overnight picks: the sent mark could not be read: %s", str(e)[:120])
         return UNKNOWN
     try:
-        return json.loads(raw).get("day") if raw else None
+        stored = json.loads(raw).get("day") if raw else None
     except Exception:
-        return _mem.get("day")          # a mark that cannot be decoded: as if none were stored
+        stored = None                   # a mark that cannot be decoded: as if none were stored
+    # The later of the stored day and this process's own. When the WRITE of
+    # the mark failed but reads work, the store still holds an earlier day:
+    # answering that sent the picks again every cycle.
+    own = _mem.get("day")
+    return max(d for d in (stored, own) if d) if (stored or own) else None
 
 
 def _mark_sent(day: date) -> None:

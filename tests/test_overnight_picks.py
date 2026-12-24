@@ -296,6 +296,34 @@ def test_this_processes_own_mark_is_enough_when_the_store_fails(sending, monkeyp
     assert op.due(datetime(2026, 12, 15, 15, 40, tzinfo=ET)) is True          # and the next day it is due again
 
 
+def test_a_failed_write_of_the_sent_mark_does_not_send_again(sending, monkeypatch):
+    """Reads work and the write failed: the store still says an earlier day,
+    and answering that sent the picks again every cycle."""
+    from src.data import redis_store
+
+    class WriteFails(_Store):
+        def set(self, k, v):
+            raise TimeoutError("write timed out")
+
+    store = WriteFails()
+    store.d[op.SENT_KEY] = '{"day": "2026-12-11"}'                          # Friday's mark
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    assert op.maybe_send(MON_1540) is True and len(sending["sent"]) == 1
+    assert op._sent_on() == "2026-12-14"                                    # this process's own, the later one
+    for minute in (45, 50):
+        assert op.maybe_send(datetime(2026, 12, 14, 15, minute, tzinfo=ET)) is False
+    assert len(sending["sent"]) == 1
+
+
+def test_the_stored_mark_wins_when_it_is_the_later_one(sending, monkeypatch):
+    from src.data import redis_store
+    store = _Store()
+    store.d[op.SENT_KEY] = '{"day": "2026-12-14"}'
+    monkeypatch.setattr(redis_store, "_get_redis", lambda: store)
+    monkeypatch.setattr(op, "_mem", {"day": "2026-12-11"})
+    assert op._sent_on() == "2026-12-14"
+
+
 def test_a_sent_mark_that_cannot_be_decoded_counts_as_none(sending, monkeypatch):
     from src.data import redis_store
     store = _Store()

@@ -8,6 +8,7 @@ export function useTradingAccount() {
     queryKey: ["trading-account"],
     queryFn: () => apiFetch<Record<string, unknown>>("/trading/account"),
     refetchInterval: 30_000,
+    retry: false,   // it polls anyway: retried, a broker that is down showed a skeleton for minutes before the error
   });
 }
 
@@ -16,6 +17,7 @@ export function useTradingPositions() {
     queryKey: ["trading-positions"],
     queryFn: () => apiFetch<Record<string, unknown>[]>("/trading/positions"),
     refetchInterval: 15_000,
+    retry: false,
   });
 }
 
@@ -24,6 +26,7 @@ export function useTradingOrders(status = "open") {
     queryKey: ["trading-orders", status],
     queryFn: () => apiFetch<Record<string, unknown>[]>("/trading/orders", { status }),
     refetchInterval: 15_000,
+    retry: false,
   });
 }
 

@@ -41,6 +41,16 @@ class TestCheckExit:
         """The order within a day is unknown: the worse one."""
         assert engine._check_exit(bar(100, 112, 94, 101), POS) == 95.0
 
+    def test_an_open_over_the_target_that_later_trades_under_the_stop_sold_at_the_open(self):
+        """The target order fills at the open; it was booked as a loss at the stop."""
+        assert engine._check_exit(bar(112, 113, 94, 96), POS) == 112.0
+
+    def test_an_open_under_the_stop_that_later_trades_over_the_target_sold_at_the_open(self):
+        assert engine._check_exit(bar(93, 112, 92, 111), POS) == 93.0
+
+    def test_an_open_exactly_at_the_target(self):
+        assert engine._check_exit(bar(110, 111, 108, 109), POS) == 110.0
+
     def test_an_open_exactly_at_the_stop(self):
         assert engine._check_exit(bar(95, 96, 93, 94), POS) == 95.0
 

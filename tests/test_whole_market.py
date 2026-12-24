@@ -366,9 +366,27 @@ def test_a_failed_read_after_a_restart_does_not_start_a_build(monkeypatch):
     monkeypatch.setattr(redis_store, "_get_redis", flaky)
     assert wm.maybe_refresh(MON_1100) is False and started == []              # unknown: no build
     assert wm._state["unread"] is True and wm.load() is None
+    note = wm.view(now=MON_1100)
+    assert note["ok"] is False and note["building"] is False and "could not be read" in note["note"]
+    assert started == []                                                      # nor does looking at the page start one
     state["fail"] = False
     assert wm.maybe_refresh(MON_1100) is False and started == []              # read: a day old, nothing to do
     assert wm._state["unread"] is False and wm.load()["through"] == "2026-12-07"
+
+
+def test_a_store_that_stays_down_still_gets_a_build_at_a_quiet_time(monkeypatch):
+    """Never due while unread, the page had nothing for as long as the store was down after a restart."""
+    from src.data import redis_store
+    started = []
+    monkeypatch.setattr(wm, "refresh_in_background", lambda now=None: started.append(now) or True)
+
+    def broken():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_store, "_get_redis", broken)
+    assert wm.maybe_refresh(MON_1100) is False                                 # market hours: still not
+    assert wm.maybe_refresh(MON_0800) is True and started == [MON_0800]        # a quiet time: built, kept in memory
+    assert wm.maybe_refresh(SAT_1200) is True
 
 
 def test_nothing_stored_still_builds_at_any_hour(monkeypatch):

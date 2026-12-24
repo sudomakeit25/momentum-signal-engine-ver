@@ -339,6 +339,29 @@ class TestFailures:
         cw.scan_catalyst_watch(min_days_to_cover=3.2)
         assert len(cw._cache) == 2
 
+    @pytest.mark.parametrize("days_to_cover, asked, listed", [
+        (3.02, 3.04, True),      # asked 3.04 is used as 3.0: 3.02 passes (raw, it would not)
+        (2.98, 2.96, False),     # asked 2.96 is used as 3.0: 2.98 does not pass (raw, it would)
+        (3.02, 3.0, True), (3.02, 3.06, False),
+    ])
+    def test_the_threshold_used_is_the_rounded_one(self, world, days_to_cover, asked, listed):
+        """Keyed rounded but used raw, two callers sharing a key would get each other's lists."""
+        world["cal"]["2026-11-11"] = [cal("EDGE")]
+        world["si"] = {"EDGE": si(days_to_cover)}
+        world["bars"] = {"EDGE": bars(FLAT)}
+        assert ([x["symbol"] for x in run(min_days_to_cover=asked)["upcoming"]] == ["EDGE"]) is listed
+
+    def test_the_pages_own_entry_is_not_pushed_out_by_other_requests(self, world):
+        """Six requests with other thresholds pushed it out, and the page paid for a whole scan again."""
+        world["cal"][datetime.now(tz=ET).date().isoformat()] = []
+        world["si"] = {"ANY": si(1.0)}
+        cw.scan_catalyst_watch()                                              # the page and the loop: the defaults
+        default_key = cw._key()[0]
+        assert default_key in cw._cache and default_key in cw._cache.pinned
+        for n in range(20):
+            cw.scan_catalyst_watch(min_days_to_cover=float(n) + 0.5)
+        assert default_key in cw._cache and len(cw._cache) == 7                # the pinned one beside the six
+
     def test_the_cache_cannot_grow_without_limit(self, world):
         from src.data.cache import BoundedCache
         assert isinstance(cw._cache, BoundedCache) and cw._cache.max_entries == 6
@@ -346,7 +369,7 @@ class TestFailures:
         world["cal"][datetime.now(tz=ET).date().isoformat()] = []
         world["si"] = {"ANY": si(1.0)}
         for n in range(40):
-            cw.scan_catalyst_watch(min_days_to_cover=float(n))
+            cw.scan_catalyst_watch(min_days_to_cover=float(n) + 0.5)
         assert len(cw._cache) == 6
 
     def test_a_different_excess_threshold_is_a_different_result(self, world):

@@ -6,7 +6,7 @@ signal accuracy by setup type, time period, and symbol.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -23,20 +23,27 @@ logger = logging.getLogger("mse.leaderboard")
 
 ET = ZoneInfo("America/New_York")
 RECENT = 20     # signals listed on the page, newest first
+SESSION_OPEN = dtime(9, 30)
 
 
 def bars_after(df: pd.DataFrame, recorded_dt: datetime) -> pd.DataFrame:
-    """The daily bars of the sessions after the signal's own day (New York).
+    """The daily bars of the sessions that came after the signal (New York).
 
     Every bar fetched used to be tested, and the fetch reaches back several
     days before the signal: a BUY at 110 with a stop at 106 that never traded
     under 109 afterwards was stored "loss at 106" from an earlier session's
-    low. The signal's own bar is left out too: its range is the whole day,
-    most of it from before the signal."""
+    low.
+
+    * A signal made before the open (the first scans of the day run from
+      06:00): that day's whole session comes after it, so its bar counts.
+    * A signal made during or after the session: its own day's bar is left
+      out. Its range is the whole day, some or all of it from before the
+      signal."""
     if recorded_dt.tzinfo is None:
         recorded_dt = recorded_dt.replace(tzinfo=timezone.utc)
-    day = recorded_dt.astimezone(ET).date()
-    return df[pd.to_datetime(df.index).date > day]
+    when = recorded_dt.astimezone(ET)
+    days = pd.to_datetime(df.index).date
+    return df[days >= when.date()] if when.time() < SESSION_OPEN else df[days > when.date()]
 
 
 def track_signals(signals: list) -> int:
@@ -113,10 +120,15 @@ def check_outcomes(lookback_days: int = 10) -> int:
             stop = s["stop_loss"]
             is_buy = s["action"] == "BUY"
 
-            # Only the sessions after the signal's own day (bars_after).
+            # Only the sessions that came after the signal (bars_after).
             after = bars_after(df, recorded_dt)
             if after.empty:
-                continue        # no session since: nothing to judge yet
+                if days_elapsed < lookback_days:
+                    continue    # no session since: nothing to judge yet
+                # Ten days on and still no session after it: the stock
+                # stopped trading. It is closed on the last price there is,
+                # or it would stay pending (and be priced on every view) for good.
+                after = df.iloc[-1:]
 
             outcome = None
             exit_price = None

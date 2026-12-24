@@ -162,13 +162,19 @@ def _check_exit(bar: pd.Series, position: dict) -> float | None:
     """
     open_ = _open_of(bar)
 
+    # Opened beyond a level: the order fills at the open, whatever the bar
+    # does afterwards (an open over the target that later trades under the
+    # stop sold at the open, it was not stopped).
+    if open_ is not None and (open_ <= position["stop_loss"] or open_ >= position["target"]):
+        return open_
+
     # Stop loss hit
     if bar["low"] <= position["stop_loss"]:
-        return min(open_, position["stop_loss"]) if open_ is not None else position["stop_loss"]
+        return position["stop_loss"]
 
     # Target hit
     if bar["high"] >= position["target"]:
-        return max(open_, position["target"]) if open_ is not None else position["target"]
+        return position["target"]
 
     return None
 

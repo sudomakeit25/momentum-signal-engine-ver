@@ -46,12 +46,34 @@ _MAX_HISTORY = 160        # companies whose past earnings reactions are looked u
 # first (_rounded), so 3.0 and 3.0001 are one scan and one entry: each
 # uncached call prices up to 1,900 symbols.
 from src.data.cache import BoundedCache
-_cache: dict[str, tuple[float, dict]] = BoundedCache(max_entries=6, max_age=_CACHE_TTL)
 
 
 def _rounded(value: float, digits: int = 1) -> float:
     """A threshold as it is used and keyed: to one decimal by default."""
     return round(float(value), digits)
+
+
+def _key(days_ahead: int = 5, days_back: int = 5, min_days_to_cover: float = 3.0, min_price: float = 5.0,
+         min_avg_volume: int = 500_000, min_market_cap: float = 300_000_000, min_reaction_pct: float = 5.0,
+         min_reaction_rvol: float = 2.0, min_excess_pct: float = 4.0) -> tuple[str, dict]:
+    """(cache key, the thresholds as used). Rounded, so near-equal values
+    share one scan and one entry. The defaults are scan_catalyst_watch's."""
+    used = {
+        "min_days_to_cover": _rounded(min_days_to_cover), "min_price": _rounded(min_price, 2),
+        "min_reaction_pct": _rounded(min_reaction_pct), "min_reaction_rvol": _rounded(min_reaction_rvol),
+        "min_excess_pct": _rounded(min_excess_pct),
+        "min_market_cap": float(round(min_market_cap, -6)),          # to the million
+        "min_avg_volume": int(round(min_avg_volume, -3)),            # to the thousand
+    }
+    key = (f"{days_ahead}_{days_back}_{used['min_days_to_cover']}_{used['min_price']}_{used['min_avg_volume']}_"
+           f"{used['min_market_cap']}_{used['min_reaction_rvol']}_{used['min_reaction_pct']}_{used['min_excess_pct']}")
+    return key, used
+
+
+# The page and the loop ask with the defaults. That entry is pinned: six
+# requests with other thresholds used to push it out, and the page then paid
+# for a whole scan again. (The reader checks its age itself.)
+_cache: dict[str, tuple[float, dict]] = BoundedCache(max_entries=6, max_age=_CACHE_TTL, pinned=(_key()[0],))
 
 
 def _trading_days(start: date, count: int, step: int) -> list[date]:
@@ -239,13 +261,12 @@ def scan_catalyst_watch(
 ) -> dict:
     """Build both lists. Returns {upcoming, reacting, data_ok, notes, ...}."""
     # the thresholds as used: rounded, so near-equal values share one scan
-    min_days_to_cover, min_price = _rounded(min_days_to_cover), _rounded(min_price, 2)
-    min_reaction_pct, min_reaction_rvol = _rounded(min_reaction_pct), _rounded(min_reaction_rvol)
-    min_excess_pct = _rounded(min_excess_pct)
-    min_market_cap = float(round(min_market_cap, -6))                 # to the million
-    min_avg_volume = int(round(min_avg_volume, -3))                   # to the thousand
-    cache_key = (f"{days_ahead}_{days_back}_{min_days_to_cover}_{min_price}_"
-                 f"{min_avg_volume}_{min_market_cap}_{min_reaction_pct}_{min_reaction_rvol}_{min_excess_pct}")
+    cache_key, used = _key(days_ahead, days_back, min_days_to_cover, min_price, min_avg_volume,
+                           min_market_cap, min_reaction_pct, min_reaction_rvol, min_excess_pct)
+    min_days_to_cover, min_price = used["min_days_to_cover"], used["min_price"]
+    min_reaction_pct, min_reaction_rvol = used["min_reaction_pct"], used["min_reaction_rvol"]
+    min_excess_pct, min_market_cap = used["min_excess_pct"], used["min_market_cap"]
+    min_avg_volume = used["min_avg_volume"]
     cached = _cache.get(cache_key)
     if now is None and cached and time.time() - cached[0] < _CACHE_TTL:
         return cached[1]
