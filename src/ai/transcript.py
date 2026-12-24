@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 
-from src.ai.agent import answer_text, model_client
+from src.ai.agent import answer_text, ask, model_client
 from src.data import fmp_client
 
 logger = logging.getLogger("mse.transcript")
@@ -70,8 +70,8 @@ def summarize_transcript(symbol: str, quarter: int, year: int) -> dict:
         # No cache_control: this prompt is sent once (the route keeps the
         # summary for a week), so writing the transcript to the model's
         # prompt cache only added the cache-write premium to its input cost.
-        client = model_client(api_key)
-        response = client.messages.create(
+        response = ask(
+            model_client(api_key),
             model="claude-opus-4-7",
             max_tokens=16000,
             thinking={"type": "adaptive"},

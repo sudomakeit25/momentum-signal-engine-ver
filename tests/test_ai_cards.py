@@ -7,11 +7,20 @@ wait. No network: the Anthropic SDK is replaced by a fake module.
   "error", so the route kept the empty card for 24 hours (a week for a
   transcript).
 * The client used the SDK's defaults, a 10-minute timeout tried three times:
-  one stalled call could hold the app's one request thread for half an hour.
+  one stalled call could hold a request thread for half an hour. The call is
+  now streamed and silence is what times out (a plain short timeout would cut
+  long healthy answers: nothing arrives until a non-streamed answer is done).
+
+The last class runs the real installed SDK against a local stand-in for the
+API on 127.0.0.1: the request it really sends, a streamed answer, a stall.
 """
 
+import json
 import sys
+import threading
+import time
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -48,12 +57,26 @@ def model(monkeypatch):
     what was sent, and answers with world['response'] (or raises it)."""
     world = {"clients": [], "requests": [], "response": Response([Block("text", "A fine answer.")])}
 
-    class Messages:
-        def create(self, **kwargs):
-            world["requests"].append(kwargs)
+    class Stream:
+        def __init__(self, kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            world["requests"].append(self.kwargs)
             if isinstance(world["response"], Exception):
                 raise world["response"]
+            return self
+
+        def __exit__(self, *exc):
+            world["closed"] = world.get("closed", 0) + 1
+            return False
+
+        def get_final_message(self):
             return world["response"]
+
+    class Messages:                     # no create(): a call that is not streamed fails these tests
+        def stream(self, **kwargs):
+            return Stream(kwargs)
 
     class Anthropic:
         def __init__(self, **kwargs):
@@ -62,6 +85,7 @@ def model(monkeypatch):
 
     fake = types.ModuleType("anthropic")
     fake.Anthropic = Anthropic
+    fake.Timeout = lambda total, read=None, connect=None: {"total": total, "read": read, "connect": connect}
     monkeypatch.setitem(sys.modules, "anthropic", fake)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     return world
@@ -102,6 +126,19 @@ class TestAnswerText:
         r = Response(None)
         assert agent.answer_text(r)[1] is not None
 
+    @pytest.mark.parametrize("reason", ["pause_turn", "tool_use"])
+    def test_a_turn_that_did_not_finish_is_not_an_answer(self, reason):
+        text, problem = agent.answer_text(Response([Block("text", "half")], stop_reason=reason))
+        assert text == "" and "did not finish" in problem
+
+    def test_a_text_block_whose_text_is_not_text_is_skipped(self):
+        r = Response([Block("text", 12345), Block("text", "The answer.")])
+        assert agent.answer_text(r) == ("The answer.", None)
+
+    @pytest.mark.parametrize("reason", [None, "end_turn", "stop_sequence"])
+    def test_a_finished_answer_is_returned_as_it_is(self, reason):
+        assert agent.answer_text(Response([Block("text", "Done.")], stop_reason=reason)) == ("Done.", None)
+
 
 class TestAgent:
     def test_a_good_answer(self, model):
@@ -119,9 +156,18 @@ class TestAgent:
         got = agent.run_agent("AAPL", TOPIC)
         assert "error" in got and "markdown" not in got
 
-    def test_the_wait_is_bounded(self, model):
+    def test_silence_is_what_times_out(self, model):
+        """Two minutes with no byte is a stall; the answer itself may take longer."""
         agent.run_agent("AAPL", TOPIC)
-        assert model["clients"] == [{"api_key": "test-key", "timeout": 60.0, "max_retries": 1}]
+        assert model["clients"] == [{"api_key": "test-key", "max_retries": 1,
+                                     "timeout": {"total": 600.0, "read": 120.0, "connect": 10.0}}]
+
+    def test_the_answer_is_streamed_and_the_stream_is_closed(self, model):
+        agent.run_agent("AAPL", TOPIC)
+        assert len(model["requests"]) == 1 and model["closed"] == 1
+        sent = model["requests"][0]
+        assert sent["max_tokens"] == 16000 and sent["thinking"] == {"type": "adaptive"}
+        assert sent["output_config"] == {"effort": "medium"} and sent["messages"][0]["role"] == "user"
 
     def test_nothing_is_written_to_the_models_prompt_cache(self, model):
         agent.run_agent("AAPL", TOPIC)
@@ -152,8 +198,9 @@ class TestTranscript:
 
     def test_the_wait_is_bounded_and_the_transcript_is_not_cached_on_the_models_side(self, with_transcript):
         transcript.summarize_transcript("AAPL", 4, 2026)
-        assert with_transcript["clients"][0]["timeout"] == 60.0 and with_transcript["clients"][0]["max_retries"] == 1
-        assert "cache_control" not in with_transcript["requests"][0]
+        client = with_transcript["clients"][0]
+        assert client["timeout"]["read"] == 120.0 and client["max_retries"] == 1
+        assert "cache_control" not in with_transcript["requests"][0] and with_transcript["closed"] == 1
 
 
 class TestTheRouteKeepsOnlyRealAnswers:
@@ -178,3 +225,120 @@ class TestTheRouteKeepsOnlyRealAnswers:
         assert second["markdown"] == "A fine answer." and len(model["requests"]) == 2      # the empty one was not kept
         third = client.get(f"/instrument/AAPL/agent/{TOPIC}").json()
         assert third == second and len(model["requests"]) == 2                              # the real one is
+
+
+# ---------------------------------------------------------------- the real SDK, a local stand-in for the API
+
+def sse(event: str, data: dict) -> bytes:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
+
+
+def answer_events(text_parts, stop_reason="end_turn"):
+    start = {"type": "message_start", "message": {
+        "id": "msg_local", "type": "message", "role": "assistant", "model": "claude-opus-4-7", "content": [],
+        "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 12, "output_tokens": 1}}}
+    out = [sse("message_start", start)]
+    if text_parts:
+        out.append(sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                               "content_block": {"type": "text", "text": ""}}))
+        for part in text_parts:
+            out.append(sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                                   "delta": {"type": "text_delta", "text": part}}))
+        out.append(sse("content_block_stop", {"type": "content_block_stop", "index": 0}))
+    out.append(sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                                     "usage": {"output_tokens": 7}}))
+    out.append(sse("message_stop", {"type": "message_stop"}))
+    return out
+
+
+@pytest.fixture
+def local_api(monkeypatch):
+    """A stand-in for the Messages API on 127.0.0.1. world["events"] is what
+    it streams back; world["stall"] makes it go silent after the first event."""
+    world = {"events": answer_events(["Hello ", "world."]), "stall": False, "bodies": [], "headers": []}
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("content-length", 0)))
+            world["bodies"].append(json.loads(body))
+            world["headers"].append(dict(self.headers))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            try:
+                for i, event in enumerate(world["events"]):
+                    self.wfile.write(event)
+                    self.wfile.flush()
+                    if world["stall"] and i == 0:
+                        release.wait(20)            # silence, until the test is over
+                        return
+            except OSError:
+                pass                                # the client hung up
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def server_bind(self):
+            # http.server's own bind looks the host's name up, which can take half a minute
+            import socketserver
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    try:
+        yield world
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+class TestTheRealSdkAgainstALocalServer:
+    def test_a_streamed_answer_comes_back_whole(self, local_api):
+        got = agent.run_agent("AAPL", TOPIC, company_name="Apple")
+        assert got.get("markdown") == "Hello world.", got
+        assert got["usage"]["input_tokens"] == 12 and got["usage"]["output_tokens"] == 7
+
+    def test_the_request_the_sdk_really_sends(self, local_api):
+        agent.run_agent("AAPL", TOPIC, company_name="Apple")
+        (body,) = local_api["bodies"]
+        assert body["stream"] is True and body["model"] == "claude-opus-4-7" and body["max_tokens"] == 16000
+        assert body["thinking"] == {"type": "adaptive"} and body["output_config"] == {"effort": "medium"}
+        assert "cache_control" not in body and isinstance(body["system"], str)
+        assert "AAPL" in body["messages"][0]["content"]
+
+    def test_a_streamed_answer_with_no_text_is_an_error(self, local_api):
+        local_api["events"] = answer_events([])
+        assert "no text" in agent.run_agent("AAPL", TOPIC)["error"]
+
+    def test_a_streamed_refusal_is_an_error(self, local_api):
+        local_api["events"] = answer_events(["I can"], stop_reason="refusal")
+        assert "declined" in agent.run_agent("AAPL", TOPIC)["error"]
+
+    def test_an_api_that_goes_silent_is_given_up_on(self, local_api, monkeypatch):
+        """With the SDK's defaults this waited ten minutes, three times."""
+        monkeypatch.setattr(agent, "MODEL_SILENCE_SECONDS", 0.5)
+        local_api["stall"] = True
+        began = time.monotonic()
+        got = agent.run_agent("AAPL", TOPIC)
+        took = time.monotonic() - began
+        assert got.get("error", "").startswith("API call failed"), got
+        assert took < 10, took
+        assert len(local_api["bodies"]) == 1                # a stream that began is not sent again
+
+    def test_the_transcript_summary_goes_the_same_way(self, local_api, monkeypatch):
+        monkeypatch.setattr(transcript.fmp_client, "get_earnings_transcript",
+                            lambda s, q, y: {"content": "Good afternoon. " * 50, "date": "2026-10-29 17:00:00"})
+        got = transcript.summarize_transcript("AAPL", 4, 2026)
+        assert got.get("markdown") == "Hello world.", got
+        assert local_api["bodies"][0]["stream"] is True and "cache_control" not in local_api["bodies"][0]

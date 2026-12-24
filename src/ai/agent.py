@@ -17,18 +17,35 @@ import os
 
 logger = logging.getLogger("mse.ai_agent")
 
-# The whole app is served by one worker. The SDK's own defaults are a
-# 10-minute timeout tried three times: one stalled call could hold a request
-# thread for half an hour.
-MODEL_TIMEOUT_SECONDS = 60.0
+# The SDK's own defaults are a 10-minute timeout tried three times: one
+# stalled call could hold one of the server's request threads for half an
+# hour. A plain shorter timeout would not do either: a request that is not
+# streamed sends nothing until the whole answer is written, and a long card
+# takes minutes, so it would cut healthy answers. The answer is streamed
+# instead (ask), and what is bounded is silence: this long with no byte from
+# the API is a stall.
+MODEL_SILENCE_SECONDS = 120.0
+MODEL_CONNECT_SECONDS = 10.0
 MODEL_RETRIES = 1
 CUT_OFF_NOTE = "[The answer was cut off at the length limit.]"
 
 
 def model_client(api_key: str):
-    """The Anthropic client every model call here uses: a bounded wait."""
+    """The Anthropic client every model call here uses."""
     import anthropic
-    return anthropic.Anthropic(api_key=api_key, timeout=MODEL_TIMEOUT_SECONDS, max_retries=MODEL_RETRIES)
+    return anthropic.Anthropic(
+        api_key=api_key,
+        timeout=anthropic.Timeout(600.0, read=MODEL_SILENCE_SECONDS, connect=MODEL_CONNECT_SECONDS),
+        max_retries=MODEL_RETRIES,
+    )
+
+
+def ask(client, **request):
+    """Send one request and return the finished message. Streamed, so a long
+    answer keeps the connection alive while it is written and only silence
+    times out."""
+    with client.messages.stream(**request) as stream:
+        return stream.get_final_message()
 
 
 def answer_text(response) -> tuple[str, str | None]:
@@ -40,8 +57,10 @@ def answer_text(response) -> tuple[str, str | None]:
     reason = getattr(response, "stop_reason", None)
     if reason == "refusal":
         return "", "The model declined to answer this."
+    if reason in ("pause_turn", "tool_use"):        # not possible with these requests; never a finished answer
+        return "", "The model did not finish its answer. Try again."
     parts = [block.text for block in (response.content or [])
-             if getattr(block, "type", None) == "text" and getattr(block, "text", None)]
+             if getattr(block, "type", None) == "text" and isinstance(getattr(block, "text", None), str)]
     text = "\n\n".join(parts).strip()
     if not text:
         if reason == "max_tokens":
@@ -180,8 +199,8 @@ def run_agent(symbol: str, topic: str, company_name: str | None = None) -> dict:
     )
 
     try:
-        client = model_client(api_key)
-        response = client.messages.create(
+        response = ask(
+            model_client(api_key),
             model="claude-opus-4-7",
             max_tokens=16000,
             thinking={"type": "adaptive"},
