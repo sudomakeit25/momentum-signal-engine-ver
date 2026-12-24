@@ -27,13 +27,15 @@ import {
 } from "recharts";
 import type { BacktestTrade } from "@/types/api";
 
+// The day part. The server sends "2025-01-02 05:00:00+00:00" (a space, not a
+// "T"), so splitting on "T" showed the whole stamp.
 function formatDate(iso: string): string {
-  return iso.split("T")[0];
+  return (iso || "").slice(0, 10);
 }
 
 function computeEquityCurve(trades: BacktestTrade[], capital: number) {
   let equity = capital;
-  const points = [{ date: trades[0]?.entry_date?.split("T")[0] || "", value: equity }];
+  const points = [{ date: formatDate(trades[0]?.entry_date ?? ""), value: equity }];
   for (const t of trades) {
     equity += t.pnl;
     points.push({ date: formatDate(t.exit_date), value: Math.round(equity) });
@@ -63,12 +65,15 @@ export default function BacktestPage() {
   const [page, setPage] = useState(0);
   const perPage = 10;
 
-  const { data, isLoading } = useBacktest(
+  const { data, isLoading, error, refetch } = useBacktest(
     { symbol, days, capital, risk_pct: riskPct },
     enabled
   );
 
   const handleRun = () => {
+    // After a run that failed the request is already switched on, so
+    // switching it on again did nothing: the button looked dead.
+    if (enabled) refetch();
     setEnabled(true);
     setPage(0);
   };
@@ -315,7 +320,15 @@ export default function BacktestPage() {
         </>
       )}
 
-      {!data && !isLoading && (
+      {!data && !isLoading && enabled && error && (
+        // a refused number (fewer than 30 days, capital under 1,000, risk
+        // outside 0.1 to 10) or a server error used to leave the prompt below
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-8 text-center text-sm text-red-300">
+          The backtest could not be run: {error.message}
+        </div>
+      )}
+
+      {!data && !isLoading && !(enabled && error) && (
         <div className="flex h-48 items-center justify-center rounded-lg border border-zinc-800 text-zinc-500">
           Configure parameters and click Run Backtest
         </div>

@@ -36,7 +36,7 @@ export default function CorrelationPage() {
   const [days, setDays] = useState(90);
   const [querySymbols, setQuerySymbols] = useState(symbols);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ["correlation", querySymbols, days],
     queryFn: () => apiFetch<CorrData>("/correlation", { symbols: querySymbols, days }),
   });
@@ -122,6 +122,15 @@ export default function CorrelationPage() {
               ))}
             </tbody>
           </table>
+        </div>
+      ) : error ? (
+        // a failed request used to read "Enter symbols and click Compute"
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-8 text-center text-sm text-red-300">
+          The correlations could not be computed: {error.message}
+        </div>
+      ) : data ? (
+        <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-400">
+          Not enough price history for at least two of these symbols over {days} days. Check the tickers.
         </div>
       ) : (
         <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-500">

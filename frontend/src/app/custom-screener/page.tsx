@@ -12,9 +12,15 @@ import { cn } from "@/lib/utils";
 
 export default function CustomScreenerPage() {
   const [filters, setFilters] = useState({ min_price: 5, max_price: 500, min_volume: 500000, min_score: 40, min_rs: 0, setup_types: "", require_ema: false, top_n: 50 });
-  const [active, setActive] = useState(false);
+  // The filters as they were when Run Scan was last pressed. The request used
+  // to follow the form as typed (a full scan per keystroke once a scan had
+  // been run), and before any press it ran a scan with the server's own
+  // defaults and listed its rows under a form that said something else.
+  const [applied, setApplied] = useState<typeof filters | null>(null);
+  const active = applied !== null;
   const { data: filterOptions } = useScreenerFilters();
-  const { data: results, isLoading } = useCustomScan(active ? filters : {});
+  const { data: results, isLoading, error } = useCustomScan(applied ?? {}, active);
+  const chosen = filters.setup_types ? filters.setup_types.split(",").filter(Boolean) : [];
   const setupTypes = (filterOptions?.setup_types as string[]) || [];
 
   return (
@@ -40,14 +46,16 @@ export default function CustomScreenerPage() {
         {setupTypes.length > 0 && (
           <div className="space-y-1">
             <Label className="text-xs text-zinc-400">Setup Types</Label>
-            <div className="flex flex-wrap gap-1">{setupTypes.map((st) => (<Button key={st} size="sm" variant={filters.setup_types.includes(st) ? "default" : "outline"} className="h-6 px-2 text-[10px]" onClick={() => { const current = filters.setup_types ? filters.setup_types.split(",").filter(Boolean) : []; const next = current.includes(st) ? current.filter((s) => s !== st) : [...current, st]; setFilters({ ...filters, setup_types: next.join(",") }); }}>{st}</Button>))}</div>
+            <div className="flex flex-wrap gap-1">{setupTypes.map((st) => (<Button key={st} size="sm" variant={chosen.includes(st) ? "default" : "outline"} className="h-6 px-2 text-[10px]" onClick={() => { const current = filters.setup_types ? filters.setup_types.split(",").filter(Boolean) : []; const next = current.includes(st) ? current.filter((s) => s !== st) : [...current, st]; setFilters({ ...filters, setup_types: next.join(",") }); }}>{st}</Button>))}</div>
           </div>
         )}
-        <Button size="sm" onClick={() => setActive(true)} disabled={isLoading}>{isLoading ? "Scanning..." : "Run Scan"}</Button>
+        <Button size="sm" onClick={() => setApplied({ ...filters })} disabled={isLoading}>{isLoading ? "Scanning..." : "Run Scan"}</Button>
       </div>
 
       {isLoading ? <div className="space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-10 w-full bg-zinc-800" />)}</div>
-      : results && results.length > 0 ? (
+      : active && error ? (
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-8 text-center text-sm text-red-300">The scan could not be run: {error.message}</div>
+      ) : results && results.length > 0 ? (
         <div className="overflow-x-auto rounded-lg border border-zinc-800">
           <table className="w-full text-sm">
             <thead><tr className="border-b border-zinc-800 bg-zinc-900/50 text-left text-xs text-zinc-400"><th className="px-3 py-2">Symbol</th><th className="px-3 py-2 text-right">Price</th><th className="px-3 py-2 text-right">Change</th><th className="px-3 py-2 text-right">Score</th><th className="px-3 py-2 text-right">RS</th><th className="px-3 py-2">Setups</th></tr></thead>

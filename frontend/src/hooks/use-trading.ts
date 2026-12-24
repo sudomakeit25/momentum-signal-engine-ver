@@ -55,10 +55,11 @@ export function useClosePosition() {
 }
 
 // Custom Screener
-export function useCustomScan(filters: Record<string, unknown>) {
+export function useCustomScan(filters: Record<string, unknown>, enabled = true) {
   return useQuery({
     queryKey: ["custom-scan", filters],
     queryFn: () => apiFetch<Record<string, unknown>[]>("/screener/scan", filters as Record<string, string | number>),
+    enabled,
   });
 }
 

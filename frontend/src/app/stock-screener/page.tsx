@@ -75,7 +75,11 @@ export default function StockScreenerPage() {
 
   const [activeProfile, setActiveProfile] = useState("like_mu");
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [runCount, setRunCount] = useState(0);
+  // What the last press of Screen asked for. The request used to follow the
+  // form as typed once a screen had been run: every keystroke (in Custom
+  // Tickers too) started another load of live fundamentals, which holds the
+  // lock the server's background scans wait on.
+  const [applied, setApplied] = useState<Record<string, string | number | undefined> | null>(null);
 
   // When profiles load or user picks one, seed the filter inputs.
   useEffect(() => {
@@ -99,7 +103,14 @@ export default function StockScreenerPage() {
     return p;
   }, [filters]);
 
-  const { data: runData, isFetching } = useProfileScreenerRun(runParams, runCount > 0);
+  const { data: runData, isFetching, error, refetch } = useProfileScreenerRun(applied ?? {}, applied !== null);
+  const screen = () => {
+    // The same filters again (after "short of memory, try again", or a
+    // failure): the button used to do nothing, because nothing had changed.
+    const same = applied !== null && JSON.stringify(applied) === JSON.stringify(runParams);
+    setApplied(runParams);
+    if (same) refetch();
+  };
   const rows = (runData?.results as Row[] | undefined) ?? [];
   // The server says when its data source failed, so an empty table caused by
   // missing data is not presented as "no stocks match these filters".
@@ -201,7 +212,7 @@ export default function StockScreenerPage() {
         </div>
 
         <div className="flex justify-end">
-          <Button size="sm" onClick={() => setRunCount((c) => c + 1)} disabled={isFetching}>
+          <Button size="sm" onClick={screen} disabled={isFetching}>
             {isFetching ? "Scanning live data..." : "Screen"}
           </Button>
         </div>
@@ -215,13 +226,19 @@ export default function StockScreenerPage() {
         </div>
       )}
 
-      {!isFetching && runData && dataNote && (
+      {!isFetching && error && (
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-6 text-center text-sm text-red-300">
+          The screen could not be run: {error.message}
+        </div>
+      )}
+
+      {!isFetching && !error && runData && dataNote && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-400">
           {dataNote}
         </div>
       )}
 
-      {!isFetching && runData && rows.length === 0 && !dataFailed && (
+      {!isFetching && !error && runData && rows.length === 0 && !dataFailed && (
         <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-500">
           No stocks match these filters. Try relaxing a criterion.
         </div>

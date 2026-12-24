@@ -878,6 +878,9 @@ def position_size(
 
 
 
+_CORRELATION_MIN_BARS = 15      # sessions a symbol needs to be in the matrix
+
+
 @router.get("/correlation")
 def correlation_matrix(
     symbols: str = Query(default="AAPL,MSFT,GOOGL,AMZN,NVDA,META,TSLA,AMD,JPM,XOM", max_length=2000),
@@ -888,9 +891,12 @@ def correlation_matrix(
     bars_map = client.get_multi_bars(sym_list, days=days)
 
     # Build a DataFrame of daily closes
+    # `days` is calendar days: the shortest window, 30, holds 20 to 22
+    # sessions. The floor used to be "more than 20 bars", so on the days a
+    # month held exactly 20 the 30-day matrix came back empty.
     closes = {}
     for sym in sym_list:
-        if sym in bars_map and len(bars_map[sym]) > 20:
+        if sym in bars_map and len(bars_map[sym]) >= _CORRELATION_MIN_BARS:
             closes[sym] = bars_map[sym]["close"]
     if len(closes) < 2:
         return {"symbols": [], "matrix": []}

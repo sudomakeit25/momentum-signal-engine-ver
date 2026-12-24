@@ -29,17 +29,29 @@ function StatBox({
 
 export default function SignalBacktestPage() {
   const [symbol, setSymbol] = useState("");
-  const [activeSymbol, setActiveSymbol] = useState("");
   const [days, setDays] = useState(200);
   const [lookforward, setLookforward] = useState(10);
+  // What the last press of Backtest asked for. The two number boxes used to
+  // be part of the request as typed, so every keystroke in them started a
+  // new walk-forward on the server.
+  const [active, setActive] = useState<{ symbol: string; days: number; lookforward: number } | null>(null);
+  const activeSymbol = active?.symbol ?? "";
+  const run = () => {
+    if (symbol) setActive({ symbol, days, lookforward });
+  };
 
-  const { data, isLoading } = useSignalBacktest(
+  const { data, isLoading, error } = useSignalBacktest(
     activeSymbol,
-    days,
-    lookforward
+    active?.days ?? 200,
+    active?.lookforward ?? 10
   );
 
-  const stats = data?.stats as Record<string, unknown> | undefined;
+  // The server answers `stats: {}` when there is nothing to grade (too little
+  // history, an unknown symbol, or no signals in the window). An empty
+  // object is truthy: the tiles then read "undefined%" and "undefinedR".
+  const rawStats = data?.stats as Record<string, unknown> | undefined;
+  const stats = rawStats && typeof rawStats.total_signals === "number" ? rawStats : undefined;
+  const nothing = !isLoading && !error && !!activeSymbol && !!data && !stats;
   const signals = (data?.signals as Record<string, unknown>[]) || [];
   const bySetup = (stats?.by_setup as Record<string, { total: number; wins: number; win_rate: number; avg_pnl: number }>) || {};
 
@@ -62,7 +74,7 @@ export default function SignalBacktestPage() {
           <Input
             value={symbol}
             onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-            onKeyDown={(e) => e.key === "Enter" && setActiveSymbol(symbol)}
+            onKeyDown={(e) => e.key === "Enter" && run()}
             placeholder="AAPL"
             className="h-8 w-28 bg-zinc-900"
           />
@@ -87,7 +99,7 @@ export default function SignalBacktestPage() {
         </div>
         <Button
           size="sm"
-          onClick={() => setActiveSymbol(symbol)}
+          onClick={run}
           disabled={!symbol || isLoading}
         >
           {isLoading ? "Running..." : "Backtest"}
@@ -98,6 +110,20 @@ export default function SignalBacktestPage() {
         <div className="space-y-3">
           <Skeleton className="h-20 w-full bg-zinc-800" />
           <Skeleton className="h-40 w-full bg-zinc-800" />
+        </div>
+      )}
+
+      {error && !isLoading && (
+        <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-6 text-center text-sm text-red-300">
+          The backtest for {activeSymbol} could not be run: {error.message}
+        </div>
+      )}
+
+      {nothing && (
+        <div className="rounded-lg border border-zinc-800 p-8 text-center text-sm text-zinc-400">
+          {typeof data?.error === "string" && data.error
+            ? `Nothing to grade for ${activeSymbol}: ${data.error}.`
+            : `No signals were generated for ${activeSymbol} in this window, so there is nothing to grade.`}
         </div>
       )}
 
