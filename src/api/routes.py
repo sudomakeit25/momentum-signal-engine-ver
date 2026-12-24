@@ -281,11 +281,18 @@ def mobile_register_token(
     Tokens are stored in Redis; the dispatch loop reads them and sends
     alerts to every registered device.
     """
-    from src.data.redis_store import add_push_token, push_token_ok
+    from src.data.redis_store import MAX_PUSH_TOKENS, PushTokensFull, add_push_token, push_token_ok
+    # The app looks only at the HTTP status: a 200 with "error" in it read as
+    # registered, and its Settings screen said so.
     if not push_token_ok(token):
-        return {"status": "error", "message": "Not a valid Expo push token"}
-    ok = add_push_token(token, platform)
-    return {"status": "registered" if ok else "error"}
+        raise HTTPException(status_code=400, detail="Not a valid Expo push token")
+    try:
+        ok = add_push_token(token, platform)
+    except PushTokensFull:
+        raise HTTPException(status_code=409, detail=f"All {MAX_PUSH_TOKENS} devices are in use. Remove one first.")
+    if not ok:
+        raise HTTPException(status_code=503, detail="Not registered just now; try again.")
+    return {"status": "registered"}
 
 
 @router.post("/mobile/unregister-token")

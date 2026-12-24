@@ -102,13 +102,19 @@ _EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 _EXPO_BATCH = 100       # Expo refuses a request with more messages, all of it
 
 
+_proven_tokens: set[str] = set()     # tokens this process has already marked as delivered to
+
+
 def _post_expo(messages: list[dict]) -> bool:
     """Send push messages through Expo, at most _EXPO_BATCH a request. True
     when any request was accepted. A token Expo reports as no longer
-    registered (the app was removed) is deleted, so it stops being sent to."""
+    registered (the app was removed) is deleted, so it stops being sent to;
+    one it accepts a message for is marked, so a newer registration cannot
+    push it out (redis_store.confirm_push_tokens)."""
     if not messages:
         return False
     accepted = False
+    delivered: list[str] = []
     for i in range(0, len(messages), _EXPO_BATCH):
         batch = messages[i:i + _EXPO_BATCH]
         resp = http_requests.post(
@@ -125,14 +131,34 @@ def _post_expo(messages: list[dict]) -> bool:
             tickets = (resp.json() or {}).get("data") or []
         except Exception:
             tickets = []
-        for message, ticket in zip(batch, tickets if isinstance(tickets, list) else []):
-            if isinstance(ticket, dict) and (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
+        # One ticket per message, in order. Any other count cannot be paired
+        # with the tokens: nothing is removed or marked on a guess.
+        if not isinstance(tickets, list) or len(tickets) != len(batch):
+            if tickets:
+                logger.warning("Expo answered %d tickets for %d messages; none acted on",
+                               len(tickets) if isinstance(tickets, list) else 1, len(batch))
+            continue
+        for message, ticket in zip(batch, tickets):
+            if not isinstance(ticket, dict):
+                continue
+            to = str(message.get("to", ""))
+            if (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
+                _proven_tokens.discard(to)
                 try:
                     from src.data.redis_store import remove_push_token
-                    remove_push_token(message.get("to", ""))
+                    remove_push_token(to)
                     logger.info("Push token no longer registered with Expo: removed")
                 except Exception as e:
                     logger.debug("Dead push token not removed: %s", e)
+            elif ticket.get("status") == "ok" and to not in _proven_tokens:
+                delivered.append(to)
+    if delivered:
+        try:
+            from src.data.redis_store import confirm_push_tokens
+            if confirm_push_tokens(delivered):
+                _proven_tokens.update(delivered)
+        except Exception as e:
+            logger.debug("Push tokens not marked: %s", e)
     return accepted
 
 
@@ -1046,8 +1072,13 @@ def send_sms(to_phone: str, signals: list) -> bool:
         return False
 
 
-def dispatch_alerts(signals: list) -> dict:
-    """Send alerts through all enabled channels. Returns status per channel."""
+def dispatch_alerts(signals: list, floor: float | None = None) -> dict:
+    """Send alerts through all enabled channels. Returns status per channel.
+
+    `floor` is the minimum confidence the caller has already applied. Given,
+    it is used here in place of the setting, so the two cannot disagree when
+    the setting changes between the caller's read and this one: a signal the
+    caller had let through was then dropped here, yet recorded as sent."""
     config = load_config()
     results = {"webhook": False, "sms": False, "push": False, "telegram": False}
 
@@ -1065,9 +1096,10 @@ def dispatch_alerts(signals: list) -> dict:
         return results
 
     # Filter by minimum confidence
-    filtered = [s for s in signals if s.confidence >= config.min_confidence]
+    minimum = config.min_confidence if floor is None else floor
+    filtered = [s for s in signals if s.confidence >= minimum]
     logger.info("After confidence filter (>= %.0f%%): %d of %d signals",
-                config.min_confidence * 100, len(filtered), len(signals))
+                minimum * 100, len(filtered), len(signals))
     if not filtered:
         return results
 

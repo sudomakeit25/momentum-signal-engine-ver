@@ -59,9 +59,10 @@ class World:
         self.stored = (set(keys), day)
         return True
 
-    def _dispatch(self, signals):
+    def _dispatch(self, signals, floor=None):
         if self.dispatch_fails:
             raise RuntimeError("telegram down")
+        assert floor == FLOOR               # the floor the step used, not a second read of the setting
         self.sent.append(names(signals))
         return {"telegram": True, "webhook": False, "sms": False}
 

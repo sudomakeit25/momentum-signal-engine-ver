@@ -1308,6 +1308,11 @@ def handle_new_setups(
 
 _STALE_CHECK_SECONDS = 300.0
 _last_stale_check = float("-inf")
+# Ticks in a row, in the minutes before the close, on which the broker could
+# not be read. One failed read followed by a good one is not worth a notice
+# that stays for a week; three in a row (about a minute and a half) is.
+_UNREADABLE_TICKS_FOR_NOTICE = 3
+_unreadable_ticks = 0
 
 
 def _wait_cleared(
@@ -1371,11 +1376,12 @@ def maybe_flatten(
     if not broker.is_paper():
         return []
 
-    global _last_stale_check
+    global _last_stale_check, _unreadable_ticks
     since = n - timedelta(days=_LOOKBACK_DAYS)
     try:
         clock = broker.clock()
         if not clock.get("is_open"):
+            _unreadable_ticks = 0
             return []
         due = float(clock.get("minutes_to_close", 1e9)) <= cfg.flatten_lead_min
         # Away from the close the only job is catching a leftover from an
@@ -1384,6 +1390,7 @@ def maybe_flatten(
             return []
         positions = broker.positions()
         orders = broker.account_orders(since)
+        _unreadable_ticks = 0
         if not due:
             # Only a successful read uses up the throttle: after a failed one
             # the leftover check is retried on the next 30-second tick.
@@ -1392,13 +1399,20 @@ def maybe_flatten(
         logger.warning("Auto-trader flatten: broker unavailable: %s", e)
         left = _minutes_to_session_close(n)
         if left is not None and 0 <= left <= cfg.flatten_lead_min:
-            add_notice("", "The broker could not be read in the minutes before the close, so the bot could not "
-                           "check or close its positions. It tries again every 30 seconds until the bell. "
-                           "Check the account yourself.", n.date().isoformat())
+            _unreadable_ticks += 1
+            if _unreadable_ticks >= _UNREADABLE_TICKS_FOR_NOTICE:
+                add_notice("", "The broker could not be read in the minutes before the close, so the bot could not "
+                               "check or close its positions. It tries again every 30 seconds until the bell. "
+                               "Check the account yourself.", n.date().isoformat())
         return []
 
     today = n.date().isoformat()
     holdings = owned_holdings(orders, positions)
+    # Notices are written after the closing orders have gone: writing one
+    # reads and saves the store, which can take half a minute when it hangs,
+    # and the close has a short window.
+    notices: list[tuple[str, str]] = []
+    retry_soon = False          # a close that did not go through is tried again on the next tick
 
     # The bot gave up PART of its claim because the stock was also traded by
     # hand, and shares it does not claim are open. It will close only its
@@ -1410,13 +1424,12 @@ def maybe_flatten(
     for (sym, _side), group in by_side.items():
         claimed, position = sum(h.qty for h in group), group[0].position
         if claimed > 0 and sum(h.outside for h in group) > 0 and position - claimed > 1e-9:
-            add_notice(
+            notices.append((
                 sym,
                 f"{sym} was also traded by hand: the bot manages {claimed:g} of the {position:g} shares "
                 f"open and will close only those. The other {position - claimed:g} have no stop from the "
                 "bot once it has closed its own. Check this position yourself.",
-                today,
-            )
+            ))
 
     # Shares remain but the bot no longer claims them, because the symbol was
     # also traded by hand. Its bracket legs must not go on selling shares it
@@ -1436,13 +1449,12 @@ def maybe_flatten(
                 except Exception as e:
                     logger.debug("Auto-trader: cancel %s: %s", oid, e)
             logger.warning("Auto-trader: no longer managing %s (traded by hand)", h.symbol)
-            add_notice(
+            notices.append((
                 h.symbol,
                 f"{h.symbol} was also traded by hand, so the bot stopped managing it and "
                 f"cancelled its own stop and target. {h.position:g} shares are open with "
                 "no stop from the bot. Check this position yourself.",
-                today,
-            )
+            ))
 
     # Shares from an entry cancelled after a partial fill have no stop (its
     # bracket legs were cancelled with it). cancel_stale_entries closes them
@@ -1473,12 +1485,16 @@ def maybe_flatten(
                 logger.warning(
                     "Auto-trader flatten: %s legs still open, retrying next cycle", h.symbol
                 )
+                retry_soon = True
                 continue
             # The target or stop may have filled while the legs were being
             # cancelled. Recount from the broker now that no bot order can
             # fill any more, so the close can never oversell into a short.
             fresh = _recount(broker, h.entry_coid, since)
-            if fresh is None or fresh.qty <= 0:
+            if fresh is None:
+                retry_soon = True           # the recount could not be read
+                continue
+            if fresh.qty <= 0:
                 continue
             suffix = h.entry_coid[len(BOT_PREFIX):]
             broker.submit_market(
@@ -1489,25 +1505,31 @@ def maybe_flatten(
             )
             closed.append(h.symbol)
             if h.entry_date and h.entry_date < today:
-                add_notice(
+                notices.append((
                     h.symbol,
                     f"{h.symbol}: {fresh.qty:g} shares from {h.entry_date} were still open today (that day's "
                     "close did not happen, for example the server was down). A closing order has been sent.",
-                    today,
-                )
+                ))
         except Exception as e:
             logger.warning("Auto-trader flatten failed for %s: %s", h.symbol, e)
+            retry_soon = True
             # The stop and target were cancelled above to free the shares: if
             # the close does not go through, nothing protects the position.
             # (No error text in the notice: it would differ every 30 seconds.)
-            add_notice(
+            notices.append((
                 h.symbol,
                 f"{h.symbol}: the closing order could not be sent. The bot tries again every 30 seconds "
                 "until the bell. If the position is still open after the close it has no stop from the "
                 "bot: check it yourself.",
-                today,
-            )
+            ))
 
+    if retry_soon:
+        # Away from the close the leftover check runs every five minutes. A
+        # close that did not go through must not wait that long: its stop and
+        # target are already cancelled, and its notice says 30 seconds.
+        _last_stale_check = float("-inf")
+    for sym, text in notices:
+        add_notice(sym, text, today)
     if closed:
         logger.info("Auto-trader sent closing orders: %s", ", ".join(closed))
     return closed

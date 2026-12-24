@@ -224,8 +224,8 @@ class TestWiring:
     def test_daily_signals_are_held_outside_market_hours_and_on_conflict(self):
         # the daily loop's record-and-send step (run for real in tests/test_daily_alerts.py)
         src = self._src("_daily_alerts")
-        assert src.index("alert_rules.market_open()") < src.index("dispatch_alerts(to_send)")
-        assert src.index("alert_rules.claim(to_send)") < src.index("dispatch_alerts(to_send)")
+        assert src.index("alert_rules.market_open()") < src.index("dispatch_alerts(to_send, floor)")
+        assert src.index("alert_rules.claim(to_send)") < src.index("dispatch_alerts(to_send, floor)")
         assert "track_signals(to_track)" in src                     # still recorded (once each: test_confidence_floor.py)
         assert "_daily_alerts(all_signals, seen, today_str)" in self._src("_refresh_loop")
 
@@ -233,8 +233,7 @@ class TestWiring:
         src = self._src("_intraday_scan_loop")
         assert src.index("alert_rules.claim(new_patterns)") < src.index("dispatch_intraday_patterns(new_patterns)")
         # setups: Choppy tapes are dropped first, then the conflict rule, then the send
-        assert (src.index("_drop_choppy(\n                        new_setups") < src.index("alert_rules.claim(to_alert)")
-                < src.index("dispatch_alerts(to_alert)"))
+        # (main._movers_alerts, run for real in tests/test_movers_alerts.py)
         assert src.index("_drop_choppy(\n                new_patterns") < src.index("alert_rules.claim(new_patterns)")
 
     def test_the_paper_trader_still_sees_every_setup(self):

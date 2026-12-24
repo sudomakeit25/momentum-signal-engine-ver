@@ -181,9 +181,8 @@ def test_muted_alerts_are_dropped_before_they_claim_the_hour():
     pat_mute = loop.index("new_patterns, _ = alert_mute.split(")
     assert loop.index("new_patterns, choppy_patterns = _drop_choppy(") < pat_mute < loop.index(
         "new_patterns, held = alert_rules.claim(new_patterns)")
-    mov_mute = loop.index("to_alert, _ = alert_mute.split(")
-    assert loop.index("to_alert, _ = _drop_choppy(") < mov_mute < loop.index(
-        "to_alert, held = alert_rules.claim(to_alert)")
+    # movers setups: main._movers_alerts, run for real in tests/test_movers_alerts.py
+    mov_mute = loop.index("_movers_alerts(new_setups, row_chop, v_only, delay_suffix)")
     # scored and marked seen whether or not they are sent
     assert loop.index("_score(scorecard, [") < pat_mute
     assert "seen_keys.update(f\"{p.symbol}:{p.pattern_type}\" for p in patterns)" in loop

@@ -125,9 +125,13 @@ def build_trades(orders: list[dict], positions: dict[str, float] | None = None) 
         left = round(qty_in - qty_out, 6)
         sym_key = sym or e.get("symbol", "")
         held = positions.get(sym_key, 0.0) * sign
+        # A closing order of the bot's that is still working: owned_holdings
+        # counts its shares as already sold (so the close is not sent twice),
+        # but they are held until it fills. The trade is still open.
+        closing = any(at._is_open(f) for f in flats_by_owner.get(coid, []))
         if left <= 0:
             outcome = "closed"
-        elif (coid in still_owned) if still_owned is not None else held > 0:
+        elif closing or ((coid in still_owned) if still_owned is not None else held > 0):
             outcome = "open"
         else:
             outcome = "closed outside the bot"   # sold by hand, or by another feature

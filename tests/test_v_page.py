@@ -86,9 +86,9 @@ def test_the_loop_filters_before_sending_and_holds_movers():
         "new_patterns, held = alert_rules.claim(new_patterns)") < loop.index(
         "result = dispatch_intraday_patterns(new_patterns)")
     assert loop.index("_score(scorecard, [") < only                       # scored first
-    # movers setups: dropped before claim, so an unsent one cannot hold back a V (review)
-    held = loop.index("if v_only and to_alert:")
-    assert held < loop.index("to_alert, held = alert_rules.claim(to_alert)")
+    # movers setups: dropped before claim, so an unsent one cannot hold back a V
+    # (main._movers_alerts, run for real in tests/test_movers_alerts.py)
+    assert "_movers_alerts(new_setups, row_chop, v_only, delay_suffix)" in loop
     # setup watches: held, still marked seen
     watches = loop.index("if new_watches and v_only:")
     assert watches < loop.index("result = dispatch_intraday_watches(new_watches)") < loop.index(
@@ -101,7 +101,7 @@ def test_the_daily_scan_holds_its_signals_too():
     scan = inspect.getsource(main)
     held = scan.index("if to_send and _v_only():")
     assert held < scan.index("to_send, held = alert_rules.claim(to_send)") < scan.index(
-        "dispatch_results = dispatch_alerts(to_send)")
+        "dispatch_results = dispatch_alerts(to_send, floor)")
 
 
 # ---- the page

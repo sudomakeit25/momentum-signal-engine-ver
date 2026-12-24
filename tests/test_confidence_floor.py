@@ -40,8 +40,7 @@ class TestDailyKeys:
         """dispatch_alerts keeps `confidence >= min_confidence`."""
         assert main._sendable(Sig("X", confidence=0.55), 0.55) is True
         assert main._sendable(Sig("X", confidence=0.5499), 0.55) is False
-        src = inspect.getsource(__import__("src.notifications.dispatcher", fromlist=["x"]).dispatch_alerts)
-        assert "s.confidence >= config.min_confidence" in src
+        # the dispatcher's own comparison is run in tests/test_movers_alerts.py (TestTheDispatchersFloor)
 
     def test_both_a_weak_and_a_strong_signal_on_one_stock(self):
         got = main._daily_keys([Sig("AMD", confidence=0.45), Sig("AMD", confidence=0.80)], FLOOR)
@@ -164,10 +163,7 @@ class TestTheLoopsUseIt:
         track = src.index("to_track = [s for s in new_signals if WEAK_KEY + signal_key(s) not in seen.keys]")
         assert track < src.index("seen.keys = set(current_keys)")
 
-    def test_the_movers_alerts(self):
-        src = inspect.getsource(main._intraday_scan_loop)
-        split = src.index("to_alert, _ = _above_floor(to_alert, _min_confidence())")
-        assert split < src.index("to_alert, held = alert_rules.claim(to_alert)")
+    # The movers alerts are run for real in tests/test_movers_alerts.py.
 
 
 class TestADayOfScans:

@@ -26,6 +26,7 @@ def _isolated(monkeypatch):
     at._MEM.clear()
     at._UNSYNCED.clear()
     at._last_stale_check = float("-inf")
+    monkeypatch.setattr(at, "_unreadable_ticks", 0)
     yield
     at._MEM.clear()
     at._UNSYNCED.clear()
@@ -73,28 +74,58 @@ class TestAFailedClose:
 
 
 class TestBrokerUnreadableNearTheClose:
+    def _ticks(self, b, n, now=MON_1546):
+        for _ in range(n):
+            assert at.maybe_flatten(broker=b, cfg=_cfg(), now=now) == []
+
     @pytest.mark.parametrize("method", ["clock", "positions", "account_orders"])
-    def test_the_owner_is_told(self, method):
+    def test_the_owner_is_told_after_three_ticks_in_a_row(self, method):
         b = FakeBroker(quotes=Q)
         _run(b)
         b.fail.add(method)
         b.minutes_to_close = 14.0
-        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=MON_1546) == []
+        self._ticks(b, 2)
+        assert notices() == []                                              # a minute of it: not yet
+        self._ticks(b, 1)
         (symbol, text), = notices()
         assert symbol == "" and "could not be read" in text and "Check the account yourself" in text
+        assert at._UNREADABLE_TICKS_FOR_NOTICE == 3
+
+    def test_one_failed_read_followed_by_a_good_one_says_nothing(self):
+        """It raised "check the account yourself" for a week, even with nothing held."""
+        b = FakeBroker(quotes=Q)
+        b.minutes_to_close = 14.0
+        for _ in range(4):                                                  # fail, work, fail, work ...
+            b.fail.add("positions")
+            self._ticks(b, 2)
+            b.fail.clear()
+            self._ticks(b, 1)
+        assert notices() == []
+
+    def test_a_good_read_starts_the_count_again(self):
+        b = FakeBroker(quotes=Q)
+        b.minutes_to_close = 14.0
+        b.fail.add("clock")
+        self._ticks(b, 2)
+        b.fail.clear()
+        self._ticks(b, 1)
+        b.fail.add("clock")
+        self._ticks(b, 2)
+        assert notices() == []
+        self._ticks(b, 1)
+        assert len(notices()) == 1
 
     def test_once_however_many_ticks(self):
         b = FakeBroker(quotes=Q)
         b.fail.add("clock")
-        for _ in range(5):
-            at.maybe_flatten(broker=b, cfg=_cfg(), now=MON_1546)
+        self._ticks(b, 8)
         assert len(notices()) == 1
 
     def test_not_in_the_middle_of_the_day(self):
         """Then the only job is the leftover check, and a failed read is retried quietly."""
         b = FakeBroker(quotes=Q)
         b.fail.add("clock")
-        at.maybe_flatten(broker=b, cfg=_cfg(), now=MON_11)
+        self._ticks(b, 5, now=MON_11)
         assert notices() == []
 
     def test_the_lead_follows_the_half_day_close(self, calendar):
@@ -102,11 +133,36 @@ class TestBrokerUnreadableNearTheClose:
         calendar({date(2026, 12, 24): dtime(13, 0)})
         b = FakeBroker(quotes=Q, today="2026-12-24")
         b.fail.add("clock")
-        at.maybe_flatten(broker=b, cfg=_cfg(), now=datetime(2026, 12, 24, 12, 50, tzinfo=MON_11.tzinfo))
-        assert len(notices("2026-12-24")) == 1                              # ten minutes before a 13:00 close
-        at._MEM.clear()
-        at.maybe_flatten(broker=b, cfg=_cfg(), now=datetime(2026, 12, 24, 11, 0, tzinfo=MON_11.tzinfo))
+        self._ticks(b, 5, now=datetime(2026, 12, 24, 11, 0, tzinfo=MON_11.tzinfo))
+        assert notices("2026-12-24") == []                                  # two hours before a 13:00 close
+        self._ticks(b, 3, now=datetime(2026, 12, 24, 12, 50, tzinfo=MON_11.tzinfo))
+        assert len(notices("2026-12-24")) == 1                              # ten minutes before it
+
+    @pytest.mark.parametrize("hour, minute, told", [(15, 44, False), (15, 45, True), (15, 59, True), (16, 0, False)])
+    def test_only_inside_the_last_fifteen_minutes(self, hour, minute, told):
+        """From the lead time before the close to the close itself, both ends in."""
+        from datetime import datetime
+        b = FakeBroker(quotes=Q)
+        b.fail.add("clock")
+        self._ticks(b, 3, now=datetime(2026, 11, 9, hour, minute, tzinfo=MON_11.tzinfo))
+        assert (len(notices()) == 1) is told
+
+    def test_after_a_half_days_close_nothing_is_said(self, calendar):
+        """13:30 on a day that closed at 13:00: the close is behind, not ahead."""
+        from datetime import date, datetime, time as dtime
+        calendar({date(2026, 12, 24): dtime(13, 0)})
+        b = FakeBroker(quotes=Q, today="2026-12-24")
+        b.fail.add("clock")
+        self._ticks(b, 3, now=datetime(2026, 12, 24, 13, 30, tzinfo=MON_11.tzinfo))
         assert notices("2026-12-24") == []
+
+    def test_on_a_day_with_no_session_nothing_is_said(self, calendar):
+        from datetime import date, datetime
+        calendar({date(2026, 11, 9): None})                                 # a weekday holiday
+        b = FakeBroker(quotes=Q)
+        b.fail.add("clock")
+        self._ticks(b, 3, now=datetime(2026, 11, 9, 15, 50, tzinfo=MON_11.tzinfo))
+        assert notices() == []
 
     def test_minutes_to_session_close(self, calendar):
         from datetime import date, datetime, time as dtime
@@ -134,6 +190,57 @@ class TestALeftoverFromAnEarlierDay:
         _due(b)
         assert notices() == []
 
+    def _leftover(self):
+        b = FakeBroker(quotes=Q)
+        _run(b)
+        b.expire_legs()                                # Monday's close did not happen
+        b.today = "2026-11-10"
+        return b
+
+    def test_a_refused_closing_order_is_tried_again_on_the_next_tick(self):
+        """A leftover has no stop. Its notice says "every 30 seconds", but away
+        from the close the check that sends it ran every five minutes: the
+        good read had already used up that wait."""
+        b = self._leftover()
+        b.fail.add("submit_market")
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == []
+        assert at._last_stale_check == float("-inf")
+        b.fail.clear()
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == ["NVDA"]      # the very next tick
+        assert b.positions() == {}
+
+    def test_a_leftover_whose_legs_are_still_open_is_tried_again_on_the_next_tick(self):
+        b = FakeBroker(quotes=Q)
+        _run(b)
+        b.today = "2026-11-10"                         # Monday's stop and target are still working
+        b.cancel_lag = True                            # and their cancels have not taken effect yet
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == []
+        assert at._last_stale_check == float("-inf")
+        b.cancel_lag = False
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == ["NVDA"]
+
+    def test_a_leftover_that_was_closed_waits_the_usual_five_minutes(self):
+        b = self._leftover()
+        assert at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10) == ["NVDA"]
+        assert at._last_stale_check != float("-inf")
+        calls = b.calls
+        at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10)
+        assert b.calls == calls + 1                    # throttled: only the clock
+
+    def test_notices_are_written_after_the_closing_orders_have_gone(self, monkeypatch):
+        """Writing a notice reads and saves the store, which can take half a
+        minute when it hangs; the close has a short window."""
+        b = FakeBroker(quotes={"NVDA": QUOTE, "AMD": QUOTE})
+        _run(b, [_sig(), _sig(symbol="AMD")])
+        b.expire_legs()
+        b.today = "2026-11-10"
+        order = []
+        real_notice, real_submit = at.add_notice, b.submit_market
+        monkeypatch.setattr(at, "add_notice", lambda *a, **k: order.append("notice") or real_notice(*a, **k))
+        b.submit_market = lambda *a, **k: order.append("close") or real_submit(*a, **k)
+        assert sorted(at.maybe_flatten(broker=b, cfg=_cfg(), now=TUE_10)) == ["AMD", "NVDA"]
+        assert order == ["close", "close", "notice", "notice"]
+
 
 # ------------------------------------------------------- traded by hand as well
 
@@ -157,6 +264,34 @@ class TestPartOfTheClaimGivenUp:
         b.cancel_all_legs("NVDA")
         assert _due(b) == ["NVDA"]
         assert b.market_orders[0]["qty"] == 39.0 and b.positions() == {"NVDA": 10.0}
+
+    def test_its_notice_is_written_after_the_closing_order_has_gone(self, monkeypatch):
+        """The notice is worked out before the close; written then, a store
+        that hangs held the closing order back by half a minute."""
+        b = FakeBroker(quotes=Q)
+        _run(b)
+        b.user_trade("NVDA", "buy", 10)
+        b.user_trade("NVDA", "sell", 10)
+        b.cancel_all_legs("NVDA")
+        order = []
+        real_notice, real_submit = at.add_notice, b.submit_market
+        monkeypatch.setattr(at, "add_notice", lambda *a, **k: order.append("notice") or real_notice(*a, **k))
+        b.submit_market = lambda *a, **k: order.append("close") or real_submit(*a, **k)
+        assert _due(b) == ["NVDA"]
+        assert order == ["close", "notice"]
+        assert "manages 39 of the 49 shares" in notices()[0][1]
+
+    def test_the_stopped_managing_notice_is_written_after_the_closes_too(self, monkeypatch):
+        b = FakeBroker(quotes={"NVDA": QUOTE, "AMD": QUOTE})
+        _run(b, [_sig(), _sig(symbol="AMD")])
+        b.user_trade("NVDA", "sell", 49)                # the bot's claim on NVDA is gone
+        b.user_trade("NVDA", "buy", 5)                  # and the owner holds a few of their own
+        order = []
+        real_notice, real_submit = at.add_notice, b.submit_market
+        monkeypatch.setattr(at, "add_notice", lambda *a, **k: order.append("notice") or real_notice(*a, **k))
+        b.submit_market = lambda *a, **k: order.append("close") or real_submit(*a, **k)
+        assert _due(b) == ["AMD"]
+        assert order == ["close", "notice"] and "stopped managing" in notices()[0][1]
 
     def test_a_plain_sale_by_hand_leaves_nothing_unclaimed(self):
         b = FakeBroker(quotes=Q)
@@ -345,15 +480,55 @@ class TestOpenMeansTheBotStillOwnsIt:
         trades, _ = th.build_trades(b.account_orders(MON_11), b.positions())
         assert [t["outcome"] for t in trades] == ["closed outside the bot"]
 
-    def test_before_the_fix_both_read_open(self):
-        """The control: the old rule looked only at whether the stock is held now."""
+    def test_when_the_orders_cannot_tell_it_goes_by_the_position(self, monkeypatch):
+        """The fallback (and the old rule): held now, so Monday's trade reads "open" too."""
         b = FakeBroker(quotes={"NVDA": QUOTE})
         _run(b)
         b.cancel_all_legs("NVDA")
         b.user_trade("NVDA", "sell", 49)
         b.today = "2026-11-10"
         _run(b, now=TUE_10)
-        assert b.positions() == {"NVDA": 49.0}          # held now, so Monday's trade read "open" too
+        assert b.positions() == {"NVDA": 49.0}
+        orders, positions = b.account_orders(MON_11), b.positions()
+        monkeypatch.setattr(at, "owned_holdings", lambda *a, **k: (_ for _ in ()).throw(KeyError("thin order")))
+        trades, _ = th.build_trades(orders, positions)
+        assert {t["date"]: t["outcome"] for t in trades} == {"2026-11-09": "open", "2026-11-10": "open"}
+        trades, _ = th.build_trades(orders, {})                 # and with nothing held, neither is open
+        assert {t["date"]: t["outcome"] for t in trades} == {"2026-11-09": "closed outside the bot",
+                                                             "2026-11-10": "closed outside the bot"}
+
+    def test_a_trade_whose_closing_order_is_still_working_is_open(self):
+        """The bot counts those shares as sold so that it does not send the
+        close twice; the history then read "closed outside the bot" until
+        the order filled."""
+        b = FakeBroker(quotes={"NVDA": QUOTE})
+        _run(b)
+        b.cancel_all_legs("NVDA")
+        coid = b.orders[0]["client_order_id"]
+        b.orders.append({"order_id": "flat-1", "client_order_id": f"{at.FLAT_PREFIX}{coid[len(at.BOT_PREFIX):]}-1",
+                         "symbol": "NVDA", "side": "sell", "status": "new", "qty": 49.0, "filled_qty": 0.0,
+                         "ts": 2000.0, "date": "2026-11-09", "order_type": "market", "legs": []})
+        orders, positions = b.account_orders(MON_11), b.positions()
+        assert positions == {"NVDA": 49.0}
+        assert [h.qty for h in at.owned_holdings(orders, positions)] in ([], [0.0])     # counted as sold
+        trades, _ = th.build_trades(orders, positions)
+        assert [t["outcome"] for t in trades] == ["open"]
+        b.orders[-1].update(status="filled", filled_qty=49.0, filled_avg_price=101.0, fill_ts=2001.0)
+        b._positions.pop("NVDA")
+        trades, _ = th.build_trades(b.account_orders(MON_11), b.positions())
+        assert [t["outcome"] for t in trades] == ["closed"]
+
+    def test_a_closing_order_that_was_cancelled_does_not_make_it_open(self):
+        b = FakeBroker(quotes={"NVDA": QUOTE})
+        _run(b)
+        b.cancel_all_legs("NVDA")
+        b.user_trade("NVDA", "sell", 49)                # sold by hand
+        coid = b.orders[0]["client_order_id"]
+        b.orders.append({"order_id": "flat-1", "client_order_id": f"{at.FLAT_PREFIX}{coid[len(at.BOT_PREFIX):]}-1",
+                         "symbol": "NVDA", "side": "sell", "status": "canceled", "qty": 49.0, "filled_qty": 0.0,
+                         "ts": 2000.0, "date": "2026-11-09", "order_type": "market", "legs": []})
+        trades, _ = th.build_trades(b.account_orders(MON_11), b.positions())
+        assert [t["outcome"] for t in trades] == ["closed outside the bot"]
 
     def test_a_trade_the_bot_still_holds_is_open_and_a_closed_one_closed(self):
         b = FakeBroker(quotes={"NVDA": QUOTE, "AMD": QUOTE})

@@ -133,12 +133,15 @@ def _token(n) -> str:
 
 class _Redis:
     def __init__(self):
-        self.store = {}
+        self.store, self.writes, self.fail_set = {}, 0, False
 
     def get(self, key):
         return self.store.get(key)
 
     def set(self, key, value, **kw):
+        if self.fail_set:
+            raise TimeoutError("write timed out")
+        self.writes += 1
         self.store[key] = value
 
 
@@ -149,6 +152,7 @@ import pytest
 def tokens(monkeypatch):
     fake = _Redis()
     monkeypatch.setattr(redis_store, "_get_redis", lambda: fake)
+    monkeypatch.setattr(dispatcher, "_proven_tokens", set())
     return fake
 
 
@@ -176,9 +180,28 @@ class TestTokenShape:
         app.include_router(router)
         api = TestClient(app)
         r = api.post("/mobile/register-token", params={"token": "ExponentPushTokenAnything", "platform": "ios"})
-        assert r.json()["status"] == "error" and tokens.store == {}
+        assert r.status_code == 400 and tokens.store == {}
         r = api.post("/mobile/register-token", params={"token": _token(1), "platform": "ios"})
-        assert r.json() == {"status": "registered"}
+        assert r.status_code == 200 and r.json() == {"status": "registered"}
+
+    def test_a_registration_that_did_not_happen_is_not_a_200(self, tokens):
+        """The app looks only at the HTTP status (mobile/src/lib/push.ts): a
+        200 with "error" in it read as registered, and Settings said so."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api.routes import router
+        app = FastAPI()
+        app.include_router(router)
+        api = TestClient(app)
+        tokens.fail_set = True
+        assert api.post("/mobile/register-token", params={"token": _token(1)}).status_code == 503
+        tokens.fail_set = False
+        for n in range(redis_store.MAX_PUSH_TOKENS):
+            assert api.post("/mobile/register-token", params={"token": _token(n)}).status_code == 200
+        redis_store.confirm_push_tokens([_token(n) for n in range(redis_store.MAX_PUSH_TOKENS)])
+        r = api.post("/mobile/register-token", params={"token": _token(99)})
+        assert r.status_code == 409 and "10" in r.json()["detail"]
+        assert _token(99) not in redis_store.get_push_tokens()
 
     def test_the_platform_text_is_cut(self, tokens):
         redis_store.add_push_token(_token(1), "p" * 500)
@@ -195,7 +218,80 @@ class TestTokenCap:
         assert len(kept) == redis_store.MAX_PUSH_TOKENS == 10
         assert kept == [_token(n) for n in range(25, 35)]
 
-    def test_opening_the_app_again_puts_a_phone_back_at_the_front(self, tokens):
+    def test_a_phone_expo_delivers_to_is_never_pushed_out(self, tokens):
+        """The reviewed case: ten made-up tokens of the right shape removed
+        the owner's phone, which registers only when the app starts, so its
+        pushes stopped without a word."""
+        owner = _token(999)
+        redis_store.add_push_token(owner, "ios")
+        assert redis_store.confirm_push_tokens([owner]) is True          # an alert went out to it
+        for n in range(200):
+            assert redis_store.add_push_token(_token(n), "ios") is True
+        kept = redis_store.get_push_tokens()
+        assert owner in kept and kept[owner]["ok"] is True
+        assert len(kept) == redis_store.MAX_PUSH_TOKENS
+        assert [t for t in kept if t != owner] == [_token(n) for n in range(191, 200)]   # the newest nine others
+
+    def test_the_oldest_unproven_registration_makes_room(self, tokens):
+        proven = [_token(n) for n in (0, 3, 6)]
+        for n in range(10):
+            redis_store.add_push_token(_token(n), "ios")
+        redis_store.confirm_push_tokens(proven)
+        redis_store.add_push_token(_token(50), "ios")
+        kept = list(redis_store.get_push_tokens())
+        assert _token(1) not in kept                                     # the oldest one Expo had not accepted
+        assert all(t in kept for t in proven) and _token(50) in kept and len(kept) == 10
+
+    def test_ten_phones_that_all_receive_alerts_leave_no_room(self, tokens):
+        ten = [_token(n) for n in range(10)]
+        for t in ten:
+            redis_store.add_push_token(t, "ios")
+        redis_store.confirm_push_tokens(ten)
+        with pytest.raises(redis_store.PushTokensFull):
+            redis_store.add_push_token(_token(99), "ios")
+        assert list(redis_store.get_push_tokens()) == ten
+        assert redis_store.add_push_token(ten[4], "android") is True     # one of the ten opening its app is fine
+        assert redis_store.remove_push_token(ten[0]) is True
+        assert redis_store.add_push_token(_token(99), "ios") is True     # room again
+
+    def test_opening_the_app_again_keeps_the_mark(self, tokens):
+        owner = _token(999)
+        redis_store.add_push_token(owner, "ios")
+        redis_store.confirm_push_tokens([owner])
+        redis_store.add_push_token(owner, "android")
+        info = redis_store.get_push_tokens()[owner]
+        assert info["ok"] is True and info["platform"] == "android"
+
+    def test_marking_is_one_write_and_only_for_stored_tokens(self, tokens):
+        for n in range(3):
+            redis_store.add_push_token(_token(n), "ios")
+        writes = tokens.writes
+        assert redis_store.confirm_push_tokens([_token(0), _token(2), _token(77)]) is True
+        assert tokens.writes == writes + 1
+        kept = redis_store.get_push_tokens()
+        assert kept[_token(0)].get("ok") is True and kept[_token(2)].get("ok") is True
+        assert "ok" not in kept[_token(1)] and _token(77) not in kept
+        assert redis_store.confirm_push_tokens([_token(0), _token(2)]) is True
+        assert tokens.writes == writes + 1                               # nothing new to mark: no write
+        assert redis_store.confirm_push_tokens([]) is False
+
+    def test_a_mark_that_is_not_true_does_not_count(self, tokens):
+        """Only the server's own mark: a stored "ok": "yes" protects nothing."""
+        stored = {_token(n): {"added_at": "x", "platform": "ios", "ok": "yes"} for n in range(10)}
+        tokens.store[redis_store._PUSH_TOKENS_KEY] = json.dumps(stored)
+        assert redis_store.add_push_token(_token(99), "ios") is True
+        assert _token(0) not in redis_store.get_push_tokens()
+
+    def test_tokens_stored_before_the_shape_was_checked_are_not_sent_to(self, tokens):
+        old = {"ExponentPushTokenAnything": {"platform": "ios"}, "junk": {}, _token(1): {"platform": "ios"},
+               _token(2): "not a record"}
+        tokens.store[redis_store._PUSH_TOKENS_KEY] = json.dumps(old)
+        assert redis_store.get_push_tokens() == {_token(1): {"platform": "ios"}, _token(2): {}}
+        redis_store.add_push_token(_token(3), "ios")                     # the next registration drops them for good
+        assert sorted(json.loads(tokens.store[redis_store._PUSH_TOKENS_KEY])) == [_token(1), _token(2), _token(3)]
+
+    def test_an_unproven_phone_is_only_kept_while_it_is_among_the_newest(self, tokens):
+        """Before its first alert a phone is one registration among others."""
         owner = _token(999)
         redis_store.add_push_token(owner, "ios")
         for n in range(9):
@@ -242,15 +338,12 @@ class TestSending:
 
     def test_at_most_a_hundred_a_request(self, monkeypatch):
         expo = _Expo()
+        assert expo("url", json=self._messages(122)).status_code == 400      # what one request of them all got back
+        expo.requests.clear()
         monkeypatch.setattr(dispatcher.http_requests, "post", expo)
         assert dispatcher._post_expo(self._messages(250)) is True
         assert [len(r) for r in expo.requests] == [100, 100, 50]
         assert [m["to"] for r in expo.requests for m in r] == [_token(i) for i in range(250)]
-
-    def test_in_one_request_expo_would_have_refused_them_all(self, monkeypatch):
-        """The control: what the old single request got back."""
-        expo = _Expo()
-        assert expo("url", json=self._messages(122)).status_code == 400
 
     def test_nothing_to_send(self, monkeypatch):
         expo = _Expo()
@@ -286,6 +379,76 @@ class TestSending:
         monkeypatch.setattr(dispatcher.http_requests, "post", expo)
         assert dispatcher._post_expo(self._messages(3)) is True
         assert list(redis_store.get_push_tokens()) == [_token(0), _token(2)]
+
+    def test_a_token_expo_accepts_a_message_for_is_marked_once(self, tokens, monkeypatch):
+        for n in range(3):
+            redis_store.add_push_token(_token(n), "ios")
+        expo = _Expo(dead={_token(1)})
+        monkeypatch.setattr(dispatcher.http_requests, "post", expo)
+        dispatcher._post_expo(self._messages(3))
+        kept = redis_store.get_push_tokens()
+        assert kept[_token(0)]["ok"] is True and kept[_token(2)]["ok"] is True
+        writes = tokens.writes
+        dispatcher._post_expo([m for m in self._messages(3) if m["to"] != _token(1)])
+        dispatcher._post_expo([m for m in self._messages(3) if m["to"] != _token(1)])
+        assert tokens.writes == writes                                   # already marked: the store is left alone
+
+    @pytest.mark.parametrize("ticket", [
+        {"status": "error", "details": {"error": "MessageRateExceeded"}},
+        {"status": "error", "message": "something else"},
+        {"id": "x"},
+    ])
+    def test_only_an_accepted_message_marks_its_token(self, tokens, monkeypatch, ticket):
+        """A refusal of another kind proves nothing about the token and removes nothing."""
+        redis_store.add_push_token(_token(0), "ios")
+
+        def post(url, json=None, headers=None, timeout=None):
+            return type("R", (), {"status_code": 200, "text": "", "json": lambda s: {"data": [ticket]}})()
+
+        monkeypatch.setattr(dispatcher.http_requests, "post", post)
+        dispatcher._post_expo(self._messages(1))
+        assert redis_store.get_push_tokens() == {_token(0): redis_store.get_push_tokens()[_token(0)]}
+        assert "ok" not in redis_store.get_push_tokens()[_token(0)]
+
+    def test_a_mark_that_could_not_be_stored_is_tried_again_at_the_next_alert(self, tokens, monkeypatch):
+        redis_store.add_push_token(_token(0), "ios")
+        monkeypatch.setattr(dispatcher.http_requests, "post", _Expo())
+        tokens.fail_set = True
+        assert dispatcher._post_expo(self._messages(1)) is True          # the push itself went
+        assert "ok" not in redis_store.get_push_tokens()[_token(0)]
+        tokens.fail_set = False
+        dispatcher._post_expo(self._messages(1))
+        assert redis_store.get_push_tokens()[_token(0)]["ok"] is True
+
+    def test_a_marked_token_expo_later_refuses_is_removed_and_can_be_marked_again(self, tokens, monkeypatch):
+        redis_store.add_push_token(_token(0), "ios")
+        monkeypatch.setattr(dispatcher.http_requests, "post", _Expo())
+        dispatcher._post_expo(self._messages(1))
+        monkeypatch.setattr(dispatcher.http_requests, "post", _Expo(dead={_token(0)}))
+        dispatcher._post_expo(self._messages(1))
+        assert redis_store.get_push_tokens() == {}                       # the app was removed
+        redis_store.add_push_token(_token(0), "ios")                     # installed again
+        monkeypatch.setattr(dispatcher.http_requests, "post", _Expo())
+        dispatcher._post_expo(self._messages(1))
+        assert redis_store.get_push_tokens()[_token(0)]["ok"] is True
+
+    @pytest.mark.parametrize("tickets", [
+        [{"status": "error", "details": {"error": "DeviceNotRegistered"}}],                      # one ticket, three messages
+        [{"status": "ok"}, {"status": "error", "details": {"error": "DeviceNotRegistered"}}],
+        [{"status": "ok"}] * 4,
+    ])
+    def test_tickets_that_do_not_pair_with_the_messages_are_not_acted_on(self, tokens, monkeypatch, tickets):
+        """A shorter list used to be paired from the front: the wrong token was removed."""
+        for n in range(3):
+            redis_store.add_push_token(_token(n), "ios")
+
+        def post(url, json=None, headers=None, timeout=None):
+            return type("R", (), {"status_code": 200, "text": "", "json": lambda s: {"data": tickets}})()
+
+        monkeypatch.setattr(dispatcher.http_requests, "post", post)
+        assert dispatcher._post_expo(self._messages(3)) is True
+        kept = redis_store.get_push_tokens()
+        assert len(kept) == 3 and not any(info.get("ok") for info in kept.values())
 
     @pytest.mark.parametrize("answer", [None, {}, {"data": None}, {"data": "oops"}, {"data": [None, 5, {"status": "error"}]}, []])
     def test_an_odd_answer_from_expo_removes_nothing(self, tokens, monkeypatch, answer):

@@ -483,7 +483,9 @@ def load_intraday_latest() -> list[dict]:
 # --- Expo push tokens (mobile app) ---
 
 def get_push_tokens() -> dict[str, dict]:
-    """Return a dict mapping Expo token -> metadata ({added_at, platform})."""
+    """Return a dict mapping Expo token -> metadata ({added_at, platform,
+    ok}). Only tokens of a real token's shape: ones stored before that was
+    checked are left out, so they are no longer sent to."""
     redis = _get_redis()
     if not redis:
         return {}
@@ -492,7 +494,9 @@ def get_push_tokens() -> dict[str, dict]:
         if not raw:
             return {}
         data = json.loads(raw) if isinstance(raw, str) else raw
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        return {t: (info if isinstance(info, dict) else {}) for t, info in data.items() if push_token_ok(t)}
     except Exception as e:
         logger.warning("Failed to load push tokens: %s", e)
         return {}
@@ -505,7 +509,18 @@ def get_push_tokens() -> dict[str, dict]:
 # the owner's phone. Only the shape of a real token is stored now, and only
 # the newest MAX_PUSH_TOKENS; a phone registers again each time the app
 # opens, which puts it back at the front.
+#
+# A token Expo has accepted a message for is marked "ok" (confirm_push_tokens)
+# and is never pushed out by a newer registration: with newest-wins alone,
+# ten made-up tokens removed the owner's phone, which registers only when the
+# app starts and so stayed out, silently. Made-up tokens are never marked:
+# Expo answers DeviceNotRegistered for them and they are removed at the next
+# alert (dispatcher._post_expo).
 MAX_PUSH_TOKENS = 10
+
+
+class PushTokensFull(Exception):
+    """Every slot holds a device Expo delivers to: a new one cannot register."""
 _PUSH_TOKEN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_\-]{10,80}\]\Z")
 
 
@@ -513,8 +528,15 @@ def push_token_ok(token) -> bool:
     return isinstance(token, str) and bool(_PUSH_TOKEN.match(token))
 
 
+def _proven(info) -> bool:
+    """Whether Expo has accepted a message for this token (confirm_push_tokens)."""
+    return isinstance(info, dict) and info.get("ok") is True
+
+
 def add_push_token(token: str, platform: str = "unknown") -> bool:
-    """Register (or refresh) an Expo push token."""
+    """Register (or refresh) an Expo push token. False when it is not a
+    token or the store failed; raises PushTokensFull when every slot holds a
+    device Expo delivers to."""
     if not push_token_ok(token):
         return False
     redis = _get_redis()
@@ -522,17 +544,46 @@ def add_push_token(token: str, platform: str = "unknown") -> bool:
         return False
     try:
         tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)    # devices register again at each launch
-        tokens.pop(token, None)                       # registering again makes it the newest
+        tokens = {t: info for t, info in tokens.items() if push_token_ok(t)}
+        before = tokens.pop(token, None)              # registering again makes it the newest
         tokens[token] = {
             "added_at": datetime.now().isoformat(),
             "platform": str(platform or "unknown")[:20],
+            **({"ok": True} if _proven(before) else {}),
         }
-        while len(tokens) > MAX_PUSH_TOKENS:          # the oldest registrations make room
-            tokens.pop(next(iter(tokens)))
+        while len(tokens) > MAX_PUSH_TOKENS:
+            # the oldest registration Expo has not accepted a message for makes room
+            unproven = [t for t, info in tokens.items() if t != token and not _proven(info)]
+            if not unproven:
+                raise PushTokensFull()
+            tokens.pop(unproven[0])
         redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
         return True
+    except PushTokensFull:
+        logger.warning("Push token not registered: all %d slots hold devices that receive alerts", MAX_PUSH_TOKENS)
+        raise
     except Exception as e:
         logger.warning("Failed to add push token: %s", e)
+        return False
+
+
+def confirm_push_tokens(accepted: list[str]) -> bool:
+    """Mark tokens Expo has just accepted a message for, so a newer
+    registration cannot push them out (see MAX_PUSH_TOKENS). One write, and
+    only when a mark is new. True when the marks are stored (or were already)."""
+    redis = _get_redis()
+    if not redis or not accepted:
+        return False
+    try:
+        tokens = _read_for_update(redis, _PUSH_TOKENS_KEY, {}, heal=True)
+        new = [t for t in accepted if isinstance(tokens.get(t), dict) and not _proven(tokens[t])]
+        for t in new:
+            tokens[t]["ok"] = True
+        if new:
+            redis.set(_PUSH_TOKENS_KEY, json.dumps(tokens))
+        return True
+    except Exception as e:
+        logger.debug("Push tokens not marked as delivered to: %s", e)
         return False
 
 

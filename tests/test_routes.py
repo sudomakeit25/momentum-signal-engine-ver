@@ -69,8 +69,8 @@ class TestMobileTokenEndpoints:
             "/mobile/register-token",
             params={"token": "not-an-expo-token"},
         )
-        assert r.status_code == 200
-        assert r.json()["status"] == "error"
+        # the app looks only at the HTTP status (mobile/src/lib/push.ts)
+        assert r.status_code == 400
 
     def test_register_missing_token_is_422(self, client):
         r = client.post("/mobile/register-token")

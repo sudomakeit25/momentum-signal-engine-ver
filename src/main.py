@@ -326,7 +326,7 @@ def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
     if to_send:
         logger.info("Dispatching %d new signals...", len(to_send))
         try:
-            dispatch_results = dispatch_alerts(to_send)
+            dispatch_results = dispatch_alerts(to_send, floor)
             logger.info(
                 "Auto-dispatch result: telegram=%s, webhook=%s, sms=%s",
                 dispatch_results.get("telegram"),
@@ -344,6 +344,50 @@ def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
         seen.keys.update(current_keys)
         save_seen_signals(seen.keys, today)
     return to_send
+
+
+def _movers_alerts(new_setups: list, row_chop: dict, v_only: bool, delay_suffix: str = "") -> list:
+    """Send the alerts for the movers screen's new setups. Returns the setups
+    handed to the dispatcher.
+
+    The alert, not the paper trade, is held back when it contradicts an alert
+    on the same stock within the hour. Setups on a Choppy tape, of a muted
+    kind, under "Only V alerts" or under the minimum confidence are dropped
+    first, before alert_rules.claim: an alert that is not sent must not hold
+    back another one."""
+    from src.notifications import alert_mute, alert_rules
+    from src.notifications.dispatcher import alert_label, dispatch_alerts
+
+    to_alert, _ = _drop_choppy(
+        new_setups, lambda s: row_chop.get(s.symbol),
+        lambda s: {"symbol": s.symbol, "setup": s.setup_type.value,
+                   "direction": "up" if s.action.value == "BUY" else "down"})
+    to_alert, _ = alert_mute.split(
+        to_alert, lambda s: (s.setup_type.value, "up" if s.action.value == "BUY" else "down"))
+    # "Only V alerts": movers setups are not Vs (scored by the caller, not sent)
+    if v_only and to_alert:
+        logger.info("Only V alerts: %d movers setups not sent", len(to_alert))
+        to_alert = []
+    # under the minimum confidence the dispatcher sends nothing
+    floor = _min_confidence()
+    to_alert, _ = _above_floor(to_alert, floor)
+    to_alert, held = alert_rules.claim(to_alert)
+    if held:
+        logger.info(
+            "Held back %d setups that contradict an alert within the hour: %s",
+            len(held), alert_rules.describe(held),
+        )
+    try:
+        if to_alert:
+            with alert_label(delay_suffix):
+                result = dispatch_alerts(to_alert, floor)
+            logger.info(
+                "Movers dispatch result: telegram=%s webhook=%s sms=%s",
+                result.get("telegram"), result.get("webhook"), result.get("sms"),
+            )
+    except Exception as e:
+        logger.warning("Movers dispatch failed: %s", e)
+    return to_alert
 
 
 def _above_floor(signals: list, floor: float) -> tuple[list, list]:
@@ -927,38 +971,8 @@ def _intraday_scan_loop():
                             )
                     except Exception as e:
                         logger.warning("Auto-trader failed: %s", e)
-                    # The alert, not the paper trade, is held back when it
-                    # contradicts an alert on the same stock within the hour.
-                    to_alert, _ = _drop_choppy(
-                        new_setups, lambda s: row_chop.get(s.symbol),
-                        lambda s: {"symbol": s.symbol, "setup": s.setup_type.value,
-                                   "direction": "up" if s.action.value == "BUY" else "down"})
-                    to_alert, _ = alert_mute.split(
-                        to_alert, lambda s: (s.setup_type.value, "up" if s.action.value == "BUY" else "down"))
-                    # "Only V alerts": movers setups are not Vs (scored above, not sent),
-                    # dropped before claim so an unsent one cannot hold back a V
-                    if v_only and to_alert:
-                        logger.info("Only V alerts: %d movers setups not sent", len(to_alert))
-                        to_alert = []
-                    # under the minimum confidence the dispatcher sends nothing:
-                    # out before the claim, so they hold back no other alert
-                    to_alert, _ = _above_floor(to_alert, _min_confidence())
-                    to_alert, held = alert_rules.claim(to_alert)
-                    if held:
-                        logger.info(
-                            "Held back %d setups that contradict an alert within the hour: %s",
-                            len(held), alert_rules.describe(held),
-                        )
-                    try:
-                        if to_alert:
-                            with alert_label(delay_suffix):
-                                result = dispatch_alerts(to_alert)
-                            logger.info(
-                                "Movers dispatch result: telegram=%s webhook=%s sms=%s",
-                                result.get("telegram"), result.get("webhook"), result.get("sms"),
-                            )
-                    except Exception as e:
-                        logger.warning("Movers dispatch failed: %s", e)
+                    # The alerts for them (_movers_alerts).
+                    _movers_alerts(new_setups, row_chop, v_only, delay_suffix)
                 seen_keys.update(
                     f"M:{s.symbol}:{s.setup_type.value}:{s.action.value}"
                     for s in mover_signals
