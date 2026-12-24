@@ -147,8 +147,8 @@ class TestMissingData:
         assert world["calls"] == 2                                               # now it is kept
 
 
-class TestStaleMembers:
-    """A stock whose bars stopped some time ago (delisted, renamed, halted)."""
+class TestOneSessionForEveryMember:
+    """Every member is measured on the day most members' bars end on."""
 
     def test_the_reviewed_case_a_stale_gain_does_not_turn_a_red_sector_green(self, api):
         """Every live member down 1% today; one member's bars ended 30
@@ -161,43 +161,79 @@ class TestStaleMembers:
         assert tech["avg_change_pct"] == -1.0 and tech["count"] == 3 and tech["of"] == 4
         assert tech["top_stock"] != "DDD"
 
-    def test_a_member_one_session_behind_is_left_out_too(self, api):
+    def test_a_member_one_session_behind_is_left_out(self, api):
         """Halted today: it has no change today to average."""
         client, world = api
-        world["bars"] = {"AAA": bars(2.0), "BBB": bars(-9.0, end="2026-12-22")}
+        world["bars"] = {"AAA": bars(2.0), "CCC": bars(4.0), "BBB": bars(-9.0, end="2026-12-22")}
         tech = by_sector(client.get("/sectors").json())["Tech"]
-        assert tech["count"] == 1 and tech["avg_change_pct"] == 2.0
+        assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0
 
     def test_spy_being_a_session_ahead_does_not_empty_the_page(self, api):
         """SPY is fetched and cached on its own. In the morning it can have
         today's bar while the members' cached bars still end yesterday: the
-        members' own newest session is what counts."""
+        page was empty until the members were fetched again."""
         client, world = api
         world["spy"] = bars(0.1, 0.0005, end="2026-12-23")
-        world["bars"] = {"AAA": bars(2.0, end="2026-12-22"), "BBB": bars(4.0, end="2026-12-22"),
+        world["bars"] = {"AAA": bars(2.0, 0.001, end="2026-12-22"), "BBB": bars(4.0, 0.001, end="2026-12-22"),
                          "CCC": bars(40.0, end="2026-11-10")}
         tech = by_sector(client.get("/sectors").json())["Tech"]
         assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0
+        assert tech["avg_rs"] != 0.0                                # strength on the days both have
 
-    def test_spy_being_a_session_behind_changes_nothing(self, api):
+    def test_spy_being_a_session_behind_still_gives_a_strength(self, api):
         client, world = api
         world["spy"] = bars(0.1, 0.0005, end="2026-12-22")
-        world["bars"] = {"AAA": bars(2.0), "BBB": bars(4.0), "CCC": bars(40.0, end="2026-12-22")}
+        world["bars"] = {"AAA": bars(2.0, 0.001), "BBB": bars(4.0, 0.001), "CCC": bars(40.0, end="2026-11-10")}
+        tech = by_sector(client.get("/sectors").json())["Tech"]
+        assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0 and tech["avg_rs"] != 0.0
+
+    def test_when_a_few_members_already_have_todays_bar_everyone_is_measured_on_yesterday(self, api):
+        """The first bars of a session arrive stock by stock. With the newest
+        day as the session, one early member was the whole sector."""
+        client, world = api
+        early = bars(5.0)                                            # has today's bar: +5% today, flat yesterday
+        world["bars"] = {"AAA": early, "BBB": bars(2.0, end="2026-12-22"), "CCC": bars(2.0, end="2026-12-22"),
+                         "DDD": bars(2.0, end="2026-12-22"), "EEE": bars(1.0, end="2026-12-22"),
+                         "FFF": bars(3.0, end="2026-12-22")}
+        got = by_sector(client.get("/sectors").json())
+        assert got["Tech"]["count"] == 4 and got["Tech"]["avg_change_pct"] == 1.5      # AAA counts with its flat yesterday
+        assert got["Energy"]["count"] == 2 and got["Energy"]["avg_change_pct"] == 2.0
+
+    def test_one_bar_dated_after_everyone_elses_does_not_become_the_session(self, api):
+        client, world = api
+        world["bars"] = {"AAA": bars(2.0), "BBB": bars(4.0), "CCC": bars(9.0, end="2026-12-24"),
+                         "EEE": bars(1.0), "FFF": bars(3.0)}
+        got = by_sector(client.get("/sectors").json())
+        assert got["Energy"]["count"] == 2 and got["Tech"]["count"] == 3
+        assert got["Tech"]["avg_change_pct"] == 2.0                  # CCC measured on the 23rd (flat), not its +9%
+
+    def test_on_an_even_split_the_newer_session_wins(self, api):
+        client, world = api
+        # the older day comes first in the map, so "first seen" would pick it
+        world["bars"] = {"AAA": bars(-7.0, end="2026-12-22"), "BBB": bars(-7.0, end="2026-12-22"),
+                         "CCC": bars(2.0), "DDD": bars(4.0)}
         tech = by_sector(client.get("/sectors").json())["Tech"]
         assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0
 
     def test_without_spy_it_works_the_same(self, api):
         client, world = api
         world["spy"] = pd.DataFrame()
-        world["bars"] = {"AAA": bars(2.0), "BBB": bars(40.0, end="2026-11-10")}
+        world["bars"] = {"AAA": bars(2.0), "CCC": bars(4.0), "BBB": bars(40.0, end="2026-11-10")}
         tech = by_sector(client.get("/sectors").json())["Tech"]
-        assert tech["count"] == 1 and tech["avg_change_pct"] == 2.0
+        assert tech["count"] == 2 and tech["avg_change_pct"] == 3.0
 
     def test_on_a_weekend_the_last_session_counts_for_everyone(self, api):
         client, world = api
         world["spy"] = bars(0.1, 0.0005, end="2026-12-18")
         world["bars"] = {"AAA": bars(2.0, end="2026-12-18"), "BBB": bars(4.0, end="2026-12-18")}
         assert by_sector(client.get("/sectors").json())["Tech"]["avg_change_pct"] == 3.0
+
+    def test_an_empty_answer_is_not_kept(self, api):
+        """A failed fetch: the next request must ask again, not show "no data" for two minutes."""
+        client, world = api
+        assert client.get("/sectors").json() == []
+        world["bars"] = {"AAA": bars(2.0)}
+        assert by_sector(client.get("/sectors").json())["Tech"]["count"] == 1 and world["calls"] == 2
 
 
 class TestTheRealMap:

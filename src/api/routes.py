@@ -616,9 +616,13 @@ def _sector_member(df, spy_df) -> dict | None:
         return None
     rs = score = None
     spy_ok = spy_df is not None and not spy_df.empty
-    if spy_ok and len(df) >= 64 and len(spy_df) >= 64:
-        value = relative_strength_vs_spy(df["close"], spy_df["close"], 63).iloc[-1]
-        rs = float(value) if pd.notna(value) else None
+    if spy_ok:
+        # on the days both have: SPY is fetched and cached apart from the
+        # members, so one of the two can be a session ahead of the other
+        own, spy = df["close"].align(spy_df["close"], join="inner")
+        if len(own) >= 64:
+            value = relative_strength_vs_spy(own, spy, 63).iloc[-1]
+            rs = float(value) if pd.notna(value) else None
     if spy_ok and len(df) >= 50:
         try:
             from src.scanner.momentum import compute_momentum_score
@@ -663,18 +667,24 @@ def sector_performance():
         bars_future = pool.submit(client.get_multi_bars, every, days=200)
         spy_df, bars_map = spy_future.result(), bars_future.result()
 
-    # Only members whose last bar is the newest session's count. A stock
-    # whose bars stopped some time ago (delisted, renamed, halted) would
-    # otherwise be shown with its last move as if it happened today: one such
-    # member, up 40% on its last day, turned a sector that was down 1% green
-    # and was named its leader.
-    # The newest session is the newest among the members, which come from one
-    # request. Not SPY's: it is fetched and cached on its own, so in the
-    # morning it can be a session ahead of the members' cached bars, and
-    # every member would be left out until those are fetched again.
+    # Every member is measured on ONE session: the day most members' bars
+    # end on (the newer day on a tie).
+    # * A stock whose bars stopped some time ago (delisted, renamed, halted)
+    #   is left out. It used to be shown with its last move as if it happened
+    #   today: one such member, up 40% on its last day, turned a sector that
+    #   was down 1% green and was named its leader.
+    # * A member that is ahead (the first bars of a new session arrive stock
+    #   by stock) is measured on that same session, not left out and not
+    #   mixed in a day early.
+    # * SPY has no say: it is fetched and cached apart from the members, so
+    #   in the morning it can be a session ahead of their cached bars.
     spy_ok = spy_df is not None and not spy_df.empty
-    days = [d for d in (_bar_day(bars_map.get(s)) for s in every) if d]
-    latest = max(days) if days else None
+    counts: dict = {}
+    for s in every:
+        day = _bar_day(bars_map.get(s))
+        if day:
+            counts[day] = counts.get(day, 0) + 1
+    session = max(counts, key=lambda d: (counts[d], d)) if counts else None
 
     sectors = []
     for sector, symbols in SECTOR_MAP.items():
@@ -682,7 +692,9 @@ def sector_performance():
         for s in symbols:
             try:
                 df = bars_map.get(s)
-                part = _sector_member(df, spy_df) if _bar_day(df) == latest else None
+                if df is not None and not df.empty and session is not None:
+                    df = df[pd.to_datetime(df.index).date <= session]
+                part = _sector_member(df, spy_df) if _bar_day(df) == session else None
             except Exception:
                 part = None
             if part:
@@ -700,8 +712,9 @@ def sector_performance():
         })
 
     sectors.sort(key=lambda s: s["avg_change_pct"], reverse=True)
-    if spy_ok:
-        # without SPY every strength and score reads 0: not kept, so the next request asks again
+    if spy_ok and sectors:
+        # Without SPY every strength and score reads 0, and an empty answer
+        # is a failed fetch: neither is kept, so the next request asks again.
         _scan_cache[cache_key] = (time.time(), sectors)
     return sectors
 
