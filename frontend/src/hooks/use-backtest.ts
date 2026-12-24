@@ -22,5 +22,6 @@ export function useBacktest(params: BacktestParams, enabled = false) {
         risk_pct: params.risk_pct,
       }),
     enabled,
+    retry: false,       // a refused number is refused again
   });
 }

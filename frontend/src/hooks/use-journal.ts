@@ -102,5 +102,6 @@ export function useSignalBacktest(symbol: string, days = 200, lookforward = 10) 
     queryFn: () =>
       apiFetch<Record<string, unknown>>(`/backtest/signals/${symbol}`, { days, lookforward }),
     enabled: !!symbol,
+    retry: false,       // a refused number is refused again
   });
 }

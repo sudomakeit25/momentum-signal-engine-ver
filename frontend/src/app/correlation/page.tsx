@@ -10,7 +10,8 @@ import { cn } from "@/lib/utils";
 
 interface CorrData {
   symbols: string[];
-  matrix: number[][];
+  matrix: (number | null)[][];    // null: a pair that cannot be correlated (a stock that did not move)
+  sessions?: number;              // how many shared sessions the matrix was worked out on
 }
 
 const PRESET_GROUPS: Record<string, string> = {
@@ -21,7 +22,8 @@ const PRESET_GROUPS: Record<string, string> = {
   "Energy": "XOM,CVX,COP,SLB,OXY,DVN,MPC,PSX",
 };
 
-function getCorrColor(val: number): string {
+function getCorrColor(val: number | null): string {
+  if (val === null) return "bg-zinc-900 text-zinc-600";
   if (val >= 0.8) return "bg-emerald-600 text-white";
   if (val >= 0.5) return "bg-emerald-800/60 text-emerald-200";
   if (val >= 0.2) return "bg-emerald-900/30 text-emerald-300";
@@ -36,10 +38,16 @@ export default function CorrelationPage() {
   const [days, setDays] = useState(90);
   const [querySymbols, setQuerySymbols] = useState(symbols);
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["correlation", querySymbols, days],
     queryFn: () => apiFetch<CorrData>("/correlation", { symbols: querySymbols, days }),
+    retry: false,       // a refused request is refused again
   });
+  // Compute with the same symbols (after a failure) used to do nothing: nothing had changed.
+  const compute = () => {
+    if (symbols === querySymbols) refetch();
+    setQuerySymbols(symbols);
+  };
 
   return (
     <div className="space-y-4">
@@ -83,7 +91,7 @@ export default function CorrelationPage() {
               </Button>
             ))}
           </div>
-          <Button size="sm" onClick={() => setQuerySymbols(symbols)} className="bg-cyan-600 hover:bg-cyan-700">
+          <Button size="sm" onClick={compute} className="bg-cyan-600 hover:bg-cyan-700">
             Compute
           </Button>
         </div>
@@ -113,9 +121,9 @@ export default function CorrelationPage() {
                     <td
                       key={j}
                       className={cn("px-2 py-2 text-center font-mono", getCorrColor(val))}
-                      title={`${s1} vs ${data.symbols[j]}: ${val.toFixed(3)}`}
+                      title={`${s1} vs ${data.symbols[j]}: ${val === null ? "cannot be computed" : val.toFixed(3)}`}
                     >
-                      {val.toFixed(2)}
+                      {val === null ? "-" : val.toFixed(2)}
                     </td>
                   ))}
                 </tr>

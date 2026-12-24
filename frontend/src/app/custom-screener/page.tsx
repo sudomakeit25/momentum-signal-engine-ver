@@ -19,7 +19,12 @@ export default function CustomScreenerPage() {
   const [applied, setApplied] = useState<typeof filters | null>(null);
   const active = applied !== null;
   const { data: filterOptions } = useScreenerFilters();
-  const { data: results, isLoading, error } = useCustomScan(applied ?? {}, active);
+  const { data: results, isLoading, error, refetch } = useCustomScan(applied ?? {}, active);
+  const edited = active && JSON.stringify(applied) !== JSON.stringify(filters);
+  const runScan = () => {
+    if (active && !edited) refetch();        // the same filters again (after a failure): the button used to do nothing
+    setApplied({ ...filters });
+  };
   const chosen = filters.setup_types ? filters.setup_types.split(",").filter(Boolean) : [];
   const setupTypes = (filterOptions?.setup_types as string[]) || [];
 
@@ -49,7 +54,8 @@ export default function CustomScreenerPage() {
             <div className="flex flex-wrap gap-1">{setupTypes.map((st) => (<Button key={st} size="sm" variant={chosen.includes(st) ? "default" : "outline"} className="h-6 px-2 text-[10px]" onClick={() => { const current = filters.setup_types ? filters.setup_types.split(",").filter(Boolean) : []; const next = current.includes(st) ? current.filter((s) => s !== st) : [...current, st]; setFilters({ ...filters, setup_types: next.join(",") }); }}>{st}</Button>))}</div>
           </div>
         )}
-        <Button size="sm" onClick={() => setApplied({ ...filters })} disabled={isLoading}>{isLoading ? "Scanning..." : "Run Scan"}</Button>
+        <Button size="sm" onClick={runScan} disabled={isLoading}>{isLoading ? "Scanning..." : "Run Scan"}</Button>
+        {edited && <span className="ml-3 text-xs text-amber-400">Filters changed: press Run Scan. The rows below are for the earlier filters.</span>}
       </div>
 
       {isLoading ? <div className="space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-10 w-full bg-zinc-800" />)}</div>

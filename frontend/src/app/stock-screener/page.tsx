@@ -62,6 +62,23 @@ function fmtCap(cap: number) {
   return `$${cap.toLocaleString()}`;
 }
 
+// The request for a set of filter boxes.
+function paramsOf(filters: Filters): Record<string, string | number | undefined> {
+  const p: Record<string, string | number | undefined> = { sector: filters.sector };
+  // Text that is not a number ("10%", "$5") leaves the filter out. It used to
+  // be sent as NaN, which the server now refuses.
+  const num = (text: string, scale = 1) => {
+    const n = Number(text);
+    return Number.isFinite(n) ? n * scale : undefined;
+  };
+  if (filters.pe) p.max_fwd_pe = num(filters.pe);
+  if (filters.mom) p.min_momentum = num(filters.mom);
+  if (filters.rev) p.min_rev_growth = num(filters.rev);
+  if (filters.cap) p.min_cap = num(filters.cap, 1e9);
+  if (filters.custom) p.custom = filters.custom;
+  return p;
+}
+
 export default function StockScreenerPage() {
   const { data: meta } = useProfileScreenerMeta();
   const profiles = useMemo(
@@ -87,23 +104,16 @@ export default function StockScreenerPage() {
     if (p) setFilters(profileToFilters(p));
   }, [profiles, activeProfile]);
 
-  const runParams = useMemo(() => {
-    const p: Record<string, string | number | undefined> = { sector: filters.sector };
-    // Text that is not a number ("10%", "$5") leaves the filter out. It used to
-    // be sent as NaN, which the server now refuses.
-    const num = (text: string, scale = 1) => {
-      const n = Number(text);
-      return Number.isFinite(n) ? n * scale : undefined;
-    };
-    if (filters.pe) p.max_fwd_pe = num(filters.pe);
-    if (filters.mom) p.min_momentum = num(filters.mom);
-    if (filters.rev) p.min_rev_growth = num(filters.rev);
-    if (filters.cap) p.min_cap = num(filters.cap, 1e9);
-    if (filters.custom) p.custom = filters.custom;
-    return p;
-  }, [filters]);
+  const runParams = useMemo(() => paramsOf(filters), [filters]);
 
   const { data: runData, isFetching, error, refetch } = useProfileScreenerRun(applied ?? {}, applied !== null);
+  // Picking a profile is one deliberate press, not typing: once a screen has
+  // been run it runs the profile, as it always did. (Left as "fill the form
+  // only", the earlier profile's stocks stayed listed under the new one.)
+  const pickProfile = (p: (typeof profiles)[number]) => {
+    setActiveProfile(p.key);
+    if (applied !== null) setApplied(paramsOf(profileToFilters(p)));
+  };
   const screen = () => {
     // The same filters again (after "short of memory, try again", or a
     // failure): the button used to do nothing, because nothing had changed.
@@ -132,7 +142,7 @@ export default function StockScreenerPage() {
           {profiles.map((p) => (
             <button
               key={p.key}
-              onClick={() => setActiveProfile(p.key)}
+              onClick={() => pickProfile(p)}
               className={cn(
                 "rounded-md border px-3 py-1.5 text-xs font-medium transition",
                 activeProfile === p.key

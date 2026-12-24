@@ -36,15 +36,18 @@ export default function SignalBacktestPage() {
   // new walk-forward on the server.
   const [active, setActive] = useState<{ symbol: string; days: number; lookforward: number } | null>(null);
   const activeSymbol = active?.symbol ?? "";
-  const run = () => {
-    if (symbol) setActive({ symbol, days, lookforward });
-  };
-
-  const { data, isLoading, error } = useSignalBacktest(
+  const { data, isLoading, error, refetch } = useSignalBacktest(
     activeSymbol,
     active?.days ?? 200,
     active?.lookforward ?? 10
   );
+
+  const run = () => {
+    if (!symbol) return;
+    // the same values again (after a failure): the button used to do nothing
+    if (active && active.symbol === symbol && active.days === days && active.lookforward === lookforward) refetch();
+    setActive({ symbol, days, lookforward });
+  };
 
   // The server answers `stats: {}` when there is nothing to grade (too little
   // history, an unknown symbol, or no signals in the window). An empty

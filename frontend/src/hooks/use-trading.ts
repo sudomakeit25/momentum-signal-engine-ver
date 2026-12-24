@@ -60,6 +60,7 @@ export function useCustomScan(filters: Record<string, unknown>, enabled = true) 
     queryKey: ["custom-scan", filters],
     queryFn: () => apiFetch<Record<string, unknown>[]>("/screener/scan", filters as Record<string, string | number>),
     enabled,
+    retry: false,       // a refused number is refused again: the error took three tries to show
   });
 }
 

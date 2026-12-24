@@ -1,6 +1,7 @@
 """FastAPI routes for the Momentum Signal Engine."""
 
 import logging
+import math
 import re
 import threading
 import time
@@ -885,7 +886,16 @@ def position_size(
 
 
 
-_CORRELATION_MIN_BARS = 15      # sessions a symbol needs to be in the matrix
+_CORRELATION_MIN_BARS = 15      # the fewest sessions a symbol needs to be in the matrix, whatever the window
+
+
+def _correlation_floor(days: int) -> int:
+    """Sessions a symbol needs for a window of `days` calendar days: half of
+    the sessions the window holds, and never under 15. The matrix is worked
+    out on the days every symbol has, so with one floor for every window a
+    stock listed three weeks ago turned a one-year matrix into a 15-session
+    one for every pair, and nothing said so."""
+    return max(_CORRELATION_MIN_BARS, (days * 5 // 7) // 2)
 
 
 @router.get("/correlation")
@@ -901,15 +911,25 @@ def correlation_matrix(
     # `days` is calendar days: the shortest window, 30, holds 20 to 22
     # sessions. The floor used to be "more than 20 bars", so on the days a
     # month held exactly 20 the 30-day matrix came back empty.
+    floor = _correlation_floor(days)
     closes = {}
     for sym in sym_list:
-        if sym in bars_map and len(bars_map[sym]) >= _CORRELATION_MIN_BARS:
+        if sym in bars_map and len(bars_map[sym]) >= floor:
             closes[sym] = bars_map[sym]["close"]
     if len(closes) < 2:
         return {"symbols": [], "matrix": []}
 
-    df = pd.DataFrame(closes).dropna()
+    # The days every symbol has. Bars stamped at different hours (two data
+    # sources) are matched by day, not by the exact stamp.
+    by_day = {}
+    for sym, series in closes.items():
+        series = series.copy()
+        series.index = pd.to_datetime(series.index).normalize()
+        by_day[sym] = series[~series.index.duplicated(keep="last")]
+    df = pd.DataFrame(by_day).dropna()
     returns = df.pct_change().dropna()
+    if len(returns) < 3:
+        return {"symbols": [], "matrix": []}       # too few shared sessions to correlate (it used to be a 500)
     corr = returns.corr()
 
     syms = list(corr.columns)
@@ -917,10 +937,12 @@ def correlation_matrix(
     for s1 in syms:
         row = []
         for s2 in syms:
-            row.append(round(float(corr.loc[s1, s2]), 3))
+            value = float(corr.loc[s1, s2])
+            # a stock that did not move has no correlation: null, not NaN (which cannot be sent)
+            row.append(round(value, 3) if math.isfinite(value) else None)
         matrix.append(row)
 
-    return {"symbols": syms, "matrix": matrix}
+    return {"symbols": syms, "matrix": matrix, "sessions": int(len(returns))}
 
 
 @router.get("/risk-report")
