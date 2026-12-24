@@ -158,7 +158,7 @@ def delete_trade(trade_id: str) -> bool:
         return False
     try:
         trades = _read_for_update(redis, _TRADES_KEY, [])      # never get_trades(): see _read_for_update
-        trades = [t for t in trades if t.get("id") != trade_id]
+        trades = [t for t in trades if not (isinstance(t, dict) and t.get("id") == trade_id)]
         redis.set(_TRADES_KEY, json.dumps(trades))
         return True
     except Exception as e:
@@ -174,7 +174,9 @@ def update_trade(trade_id: str, updates: dict) -> bool:
     try:
         trades = _read_for_update(redis, _TRADES_KEY, [])
         for t in trades:
-            if t.get("id") == trade_id:
+            # (an entry that is not a trade, from a corrupt write, used to
+            # raise here and make every close answer "could not be saved")
+            if isinstance(t, dict) and t.get("id") == trade_id:
                 t.update(updates)
                 break
         redis.set(_TRADES_KEY, json.dumps(trades))

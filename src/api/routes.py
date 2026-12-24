@@ -355,7 +355,7 @@ def mobile_test_push():
     # test that worked. The phone shows this answer as it is.
     return {"status": "error", "token_count": len(tokens),
             "message": "Not sent. The same test push is held back for 30 minutes after it was last sent; "
-                       "if none was sent in that time, the push service refused it."}
+                       "if none was sent in that time, the push service refused it or could not be reached."}
 
 
 @router.get("/scan", response_model=list[ScanResult])

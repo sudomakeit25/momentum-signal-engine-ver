@@ -87,6 +87,12 @@ export default function TechnicalPage() {
       )}
 
       {/* Ichimoku */}
+      {tool === "ichimoku" && ich.data && !!ich.data.error && (
+        // an error answer (too little history for the cloud) used to show nothing at all
+        <div className="rounded-lg border border-zinc-800 p-6 text-center text-sm text-zinc-400">
+          No Ichimoku cloud for {active}: {String(ich.data.error).toLowerCase()} (it needs about four months of daily bars).
+        </div>
+      )}
       {tool === "ichimoku" && ich.data && !ich.data.error && (
         <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
           <div className="flex items-center gap-3 mb-3">

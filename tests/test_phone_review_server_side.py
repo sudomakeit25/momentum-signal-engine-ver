@@ -135,6 +135,21 @@ class TestClosingATrade:
         store.data.clear()
         assert client.post("/journal/trades/t1/close", params={"exit_price": "1"}).status_code == 404
 
+    def test_an_entry_that_is_not_a_trade_does_not_block_the_close(self, api):
+        """A corrupt entry ahead of the trade made every close answer 503."""
+        client, store = api
+        store.data[redis_store._TRADES_KEY] = json.dumps([5, dict(OPEN), "junk"])
+        r = client.post("/journal/trades/t1/close", params={"exit_price": "152.5"})
+        assert r.status_code == 200 and r.json()["status"] == "closed"
+        kept = json.loads(store.data[redis_store._TRADES_KEY])
+        assert kept[0] == 5 and kept[2] == "junk" and kept[1]["status"] == "closed"
+
+    def test_nor_a_delete(self, api):
+        client, store = api
+        store.data[redis_store._TRADES_KEY] = json.dumps([5, dict(OPEN), "junk"])
+        assert client.delete("/journal/trades/t1").status_code == 200
+        assert json.loads(store.data[redis_store._TRADES_KEY]) == [5, "junk"]
+
     def test_no_store_at_all_is_a_503(self, api, monkeypatch):
         client, _ = api
         monkeypatch.setattr(redis_store, "_get_redis", lambda: None)
