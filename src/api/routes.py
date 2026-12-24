@@ -406,6 +406,31 @@ def scan(
     return results[:top] if shared else results
 
 
+def _has_data(result) -> bool:
+    """Whether an answer is worth keeping. A failed or empty answer (an
+    {"error": ...}, an empty list, a dict whose lists are all empty) used to
+    be kept like a good one, so a retry could not help until it aged out:
+    Global Markets stayed blank for 5 minutes after one failed fetch, the
+    sector map kept its error for 10, a symbol's "fetch failed" for 10."""
+    if result is None:
+        return False
+    if isinstance(result, dict):
+        if not result or result.get("error"):
+            return False
+        holders = [v for v in result.values() if isinstance(v, (list, dict))]
+        return not holders or any(len(v) for v in holders)
+    if isinstance(result, (list, tuple)):
+        return len(result) > 0
+    return True
+
+
+def _keep(cache_key: str, result, ok: bool | None = None):
+    """Store `result` under `cache_key` when it has data (or when `ok` says so); return it either way."""
+    if _has_data(result) if ok is None else ok:
+        _scan_cache[cache_key] = (time.time(), result)
+    return result
+
+
 _LEGACY_SCAN_KEY = "scan_20_5.0_500.0_500000"   # the Scanner page's request; the daily loop writes this slot too
 _SCAN_SHARED_TOP = 100                          # the most a caller may ask for
 
@@ -2179,8 +2204,7 @@ def news_feed():
     articles = fetch_news(symbols)
     market = get_market_sentiment(articles)
     result = {"market_sentiment": market, "articles": articles[:50]}
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, result, ok=bool(articles))      # no articles is a failed fetch, not "neutral 0 0 0"
 
 
 @router.get("/news/{symbol}")
@@ -2241,9 +2265,7 @@ def correlation_scan(
     if cached and time.time() - cached[0] < 300:
         return cached[1]
 
-    result = scan_pairs(days=days)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, scan_pairs(days=days))
 
 
 @router.get("/correlation/{sym_a}/{sym_b}")
@@ -2273,8 +2295,8 @@ def market_regime():
         return cached[1]
 
     result = detect_regime()
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    # "unknown" is what it answers when SPY could not be read: all zeros, shown as "UNKNOWN, SPY: $0"
+    return _keep(cache_key, result, ok=_has_data(result) and result.get("regime") != "unknown")
 
 
 # --- Paper Trading Endpoints ---
@@ -2763,9 +2785,7 @@ def market_breadth():
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_MED:
         return cached[1]
-    result = compute_market_breadth()
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, compute_market_breadth())
 
 
 @router.get("/market/economic-calendar")
@@ -3056,9 +3076,7 @@ def global_markets():
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_MED:
         return cached[1]
-    result = get_global_markets()
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, get_global_markets())
 
 
 @router.get("/analytics/usage")
@@ -3527,9 +3545,7 @@ def analyzer(symbol: str):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
         return cached[1]
-    result = analyze_symbol(symbol)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, analyze_symbol(symbol))
 
 
 @router.get("/trends/{symbol}")
@@ -3539,9 +3555,7 @@ def multi_year_trends(symbol: str):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_LONG:
         return cached[1]
-    result = analyze_long_term(symbol)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, analyze_long_term(symbol))
 
 
 # --- Portfolio paste parser (shared by /watchlist import and /holdings page) ---
@@ -3834,9 +3848,7 @@ def sector_map(days: int = Query(default=365, ge=90, le=1825)):
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL_LONG:
         return cached[1]
-    result = get_sector_map(days=days)
-    _scan_cache[cache_key] = (time.time(), result)
-    return result
+    return _keep(cache_key, get_sector_map(days=days))
 
 
 # --- AI Agent ---
