@@ -169,7 +169,8 @@ class TestTooLittleHistory:
             "2026-11-26", "2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
             "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"])
         fewest = min(
-            len(pd.bdate_range(end - pd.Timedelta(days=engine.MIN_CALENDAR_DAYS), end - pd.Timedelta(days=1)).difference(holidays))
+            # the request asks from "now minus N days", so the start day's own bar is not in it
+            len(pd.bdate_range(end - pd.Timedelta(days=engine.MIN_CALENDAR_DAYS - 1), end - pd.Timedelta(days=1)).difference(holidays))
             for end in pd.date_range("2026-07-01", "2027-12-31"))
         assert fewest >= engine.MIN_BARS
 

@@ -116,7 +116,7 @@ class TestALateFailureDoesNotReplaceAFreshAnswer:
         monkeypatch.setattr(routes, "_scan_cache", {})
         good, failed = {"markets": [{"symbol": "^N225"}]}, {"markets": []}
         assert routes._keep("global_markets", good, 300) == good
-        assert routes._keep("global_markets", failed, 300) == failed          # this caller still gets its own answer
+        assert routes._keep("global_markets", failed, 300) == good            # the late caller gets the answer that is kept
         assert routes._scan_cache["global_markets"][1] == good
 
     def test_a_good_answer_past_its_keep_time_is_replaced_by_the_failure(self, monkeypatch):

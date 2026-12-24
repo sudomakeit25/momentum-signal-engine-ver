@@ -444,7 +444,7 @@ def _keep(cache_key: str, result, ttl: float, ok: bool | None = None):
     if not good:
         kept = _scan_cache.get(cache_key)
         if kept and now - kept[0] < ttl:
-            return result
+            return kept[1]          # the answer every other caller is getting, not this request's own failure
     stamp = now if good else now - max(0.0, ttl - _FAILED_HOLD_SECONDS)
     _scan_cache[cache_key] = (stamp, result)
     return result
