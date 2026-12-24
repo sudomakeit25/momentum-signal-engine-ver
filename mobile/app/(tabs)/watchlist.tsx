@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "expo-router";
+import { useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -21,11 +22,18 @@ export default function WatchlistScreen() {
     queryFn: api.watchlist,
   });
 
+  // Symbols whose removal the server has not answered yet. They are left out
+  // of what is drawn whatever the list in memory says: a pull during that
+  // wait brings back the server's list, which still has the symbol, and the
+  // row reappeared until the removal was answered (a minute on a cold server).
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
+
   const remove = useMutation({
     // The server removes the name from its stored list (see api.watchlistRemove).
     mutationFn: async (symbol: string) =>
       (await api.watchlistRemove(symbol)).symbols,
     onMutate: async (symbol) => {
+      setRemoving((cur) => new Set(cur).add(symbol));
       await qc.cancelQueries({ queryKey: ["watchlist"] });
       const prev = qc.getQueryData<string[]>(["watchlist"]);
       const prevSafe = Array.isArray(prev) ? prev : [];
@@ -38,10 +46,20 @@ export default function WatchlistScreen() {
     onError: (_err, _sym, ctx) => {
       if (ctx?.prev) qc.setQueryData(["watchlist"], ctx.prev);
     },
-    onSettled: () => {
+    onSuccess: (symbols) => {
+      // the server's list after the removal, so a pull's older answer does not outlive it
+      if (Array.isArray(symbols)) qc.setQueryData(["watchlist"], symbols);
+    },
+    onSettled: (_data, _err, symbol) => {
+      setRemoving((cur) => {
+        const next = new Set(cur);
+        next.delete(symbol);
+        return next;
+      });
       qc.invalidateQueries({ queryKey: ["watchlist"] });
     },
   });
+  const shown = Array.isArray(data) ? data.filter((s) => !removing.has(s)) : data;
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
@@ -63,7 +81,7 @@ export default function WatchlistScreen() {
             <Text style={{ color: colors.primary, fontWeight: "600" }}>Try again</Text>
           </Pressable>
         </View>
-      ) : !data || data.length === 0 ? (
+      ) : !shown || shown.length === 0 ? (
         // pullable: an empty list is the case where a pull matters (a symbol added on the web)
         <ScrollView
           contentContainerStyle={styles.center}
@@ -85,7 +103,7 @@ export default function WatchlistScreen() {
               </Text>
             ) : null
           }
-          data={data}
+          data={shown}
           refreshControl={
             <RefreshControl refreshing={isRefetching} onRefresh={() => refetch()} tintColor={colors.primary} />
           }

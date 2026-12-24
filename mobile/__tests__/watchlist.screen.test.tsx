@@ -1,5 +1,6 @@
 import React from "react";
-import { fireEvent, waitFor } from "@testing-library/react-native";
+import { FlatList, ScrollView } from "react-native";
+import { act, fireEvent, waitFor } from "@testing-library/react-native";
 import { mockFetchJson, renderWithProviders } from "./_helpers";
 import WatchlistScreen from "../app/(tabs)/watchlist";
 
@@ -69,5 +70,134 @@ describe("WatchlistScreen", () => {
       .mockResolvedValue({ ok: false, status: 500, json: () => ({}) });
     const { findByText } = renderWithProviders(<WatchlistScreen />);
     expect(await findByText(/API error 500/i)).toBeTruthy();
+  });
+});
+
+// Pulls, and a removal against a pull (from the phone review: none of these had a test).
+describe("WatchlistScreen: pulls and removals", () => {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  type UI = ReturnType<typeof renderWithProviders>;
+  type Init = { method?: string } | undefined;
+  const control = (ui: UI) => {
+    const list = ui.UNSAFE_queryAllByType(FlatList)[0];
+    if (list) return list.props.refreshControl;
+    return ui.UNSAFE_queryAllByType(ScrollView).find((s) => s.props.refreshControl)!.props.refreshControl;
+  };
+  const ok = (body: unknown) => ({ ok: true, status: 200, json: () => Promise.resolve(body) });
+  const setFetch = (impl: (url: string, init?: Init) => unknown) => {
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn(impl);
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it("the empty state can be pulled, and the pull finds a symbol added elsewhere", async () => {
+    let list: string[] = [];
+    setFetch(() => Promise.resolve(ok(list)));
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText(/No symbols watched yet/);
+    list = ["AMD"];
+    await act(async () => { await control(ui).props.onRefresh(); });
+    expect(await ui.findByText("AMD")).toBeTruthy();
+    expect(ui.queryByText(/No symbols watched yet/)).toBeNull();
+  });
+
+  it("a failed pull keeps the list and says so, and the next good pull clears the line", async () => {
+    let fail = false;
+    setFetch(() => Promise.resolve(fail
+      ? { ok: false, status: 503, json: () => Promise.resolve({ detail: "Waking up." }) }
+      : ok(["AAPL", "NVDA"])));
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText("NVDA");
+    fail = true;
+    await act(async () => { await control(ui).props.onRefresh(); });
+    const said = await ui.findByText(/^Not refreshed: /);
+    expect([said.props.children].flat().join("")).toBe("Not refreshed: Waking up. (API error 503)");
+    expect(ui.getByText("AAPL")).toBeTruthy();
+    expect(ui.getByText("NVDA")).toBeTruthy();
+    fail = false;
+    await act(async () => { await control(ui).props.onRefresh(); });
+    await waitFor(() => expect(ui.queryByText(/Not refreshed/)).toBeNull());
+    expect(ui.getByText("NVDA")).toBeTruthy();
+  });
+
+  it("a removal during a pull: the pull's older answer does not bring the row back", async () => {
+    let state = ["AAPL", "NVDA", "RKLB"];
+    const held: (() => void)[] = [];
+    let holdGets = false;
+    setFetch((_url, init) => {
+      if (init?.method === "POST") {
+        state = state.filter((s) => s !== "NVDA");
+        return Promise.resolve(ok({ status: "saved", symbols: state }));
+      }
+      if (holdGets) {
+        const snapshot = [...state];                           // what the server had when this request was made
+        return new Promise((res) => held.push(() => res(ok(snapshot))));
+      }
+      return Promise.resolve(ok([...state]));
+    });
+    const errors = jest.spyOn(console, "error").mockImplementation(() => {});
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText("NVDA");
+    holdGets = true;
+    await act(async () => { void control(ui).props.onRefresh(); await pause(30); });
+    fireEvent.press(ui.getAllByText("✕")[1]);
+    await waitFor(() => expect(ui.queryByText("NVDA")).toBeNull(), { timeout: 5000 });
+    holdGets = false;
+    await act(async () => { held.forEach((release) => release()); await pause(100); });   // the old answer still has NVDA
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.getByText("AAPL")).toBeTruthy();
+    expect(ui.getByText("RKLB")).toBeTruthy();
+    expect(control(ui).props.refreshing).toBe(false);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("a pull while the removal is unanswered does not bring the row back, then or after", async () => {
+    let state = ["AAPL", "NVDA", "RKLB"];
+    let releasePost: () => void = () => {};
+    let holdGets = false;
+    setFetch((_url, init) => {
+      if (init?.method === "POST") {
+        return new Promise((res) => {
+          releasePost = () => {
+            state = state.filter((s) => s !== "NVDA");
+            res(ok({ status: "saved", symbols: state }));
+          };
+        });
+      }
+      if (holdGets) return new Promise(() => {});
+      return Promise.resolve(ok([...state]));
+    });
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText("NVDA");
+    fireEvent.press(ui.getAllByText("✕")[1]);
+    await waitFor(() => expect(ui.queryByText("NVDA")).toBeNull(), { timeout: 5000 });
+    // the server has not answered the removal: its list still has NVDA, and the pull reads it
+    await act(async () => { await control(ui).props.onRefresh(); await pause(30); });
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.getByText("AAPL")).toBeTruthy();
+    // the removal is answered, and the request that follows it is slow: the server's answer is what shows
+    holdGets = true;
+    await act(async () => { releasePost(); await pause(100); });
+    expect(ui.queryByText("NVDA")).toBeNull();
+    expect(ui.getByText("AAPL")).toBeTruthy();
+    expect(ui.getByText("RKLB")).toBeTruthy();
+  });
+
+  it("a removal the server refuses puts the row back", async () => {
+    let posts = 0;
+    setFetch((_url, init) => {
+      if (init?.method === "POST") {
+        posts += 1;
+        return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({ detail: "The watchlist is not available." }) });
+      }
+      return Promise.resolve(ok(["AAPL", "NVDA", "RKLB"]));
+    });
+    const ui = renderWithProviders(<WatchlistScreen />);
+    await ui.findByText("NVDA");
+    fireEvent.press(ui.getAllByText("✕")[1]);
+    await waitFor(() => expect(posts).toBe(1), { timeout: 5000 });
+    await act(async () => { await pause(150); });
+    expect(ui.getByText("NVDA")).toBeTruthy();
+    expect(ui.getAllByText("✕")).toHaveLength(3);
   });
 });

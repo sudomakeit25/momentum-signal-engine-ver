@@ -147,7 +147,8 @@ export default function MarketScreen() {
         {(() => {
           // A card whose request failed draws nothing, so with the server
           // down this tab was a few lines and no word of why.
-          const all = [breadth, regime, sectors, signals, darkPool, optionsFlow, intraday, cyclicals, squeeze];
+          // (the IPO request was left out: with only it down, its card read as no IPOs and nothing said why)
+          const all = [breadth, regime, sectors, signals, darkPool, optionsFlow, ipos, intraday, cyclicals, squeeze];
           const failed = all.filter((q) => q.isError && q.data === undefined).length;
           return failed > 0 ? (
             <View style={[styles.card, { borderColor: colors.amber, borderWidth: 1 }]}>

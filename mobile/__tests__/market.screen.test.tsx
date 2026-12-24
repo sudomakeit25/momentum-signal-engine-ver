@@ -1,7 +1,9 @@
 import React from "react";
-import { fireEvent, waitFor } from "@testing-library/react-native";
+import { ScrollView } from "react-native";
+import { act, fireEvent, waitFor } from "@testing-library/react-native";
 import { renderWithProviders } from "./_helpers";
 import MarketScreen from "../app/(tabs)/market";
+import ScannerScreen from "../app/(tabs)/index";
 
 const BREADTH = {
   total: 100,
@@ -234,7 +236,7 @@ describe("MarketScreen", () => {
     (global as unknown as { fetch: jest.Mock }).fetch = jest.fn(() =>
       Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }));
     const { findByText } = renderWithProviders(<MarketScreen />);
-    expect(await findByText(/^9 of 9 cards could not be loaded\. Pull down to try again\.$/, {}, { timeout: 4000 })).toBeTruthy();
+    expect(await findByText(/^10 of 10 cards could not be loaded\. Pull down to try again\.$/, {}, { timeout: 4000 })).toBeTruthy();
   });
 
   it("says nothing of the kind when everything loaded", async () => {
@@ -319,5 +321,100 @@ describe("MarketScreen", () => {
       expect(now.some((u) => u.includes("sort=up_night_down_day"))).toBe(true);
     });
     expect(calls.some((u) => u.includes("/overnight-screen") && u.includes("sort=opened_higher"))).toBe(true);
+  });
+});
+
+// The pull and the count of cards that could not be loaded (from the phone review: neither had a test).
+describe("MarketScreen: the pull and the failed-card line", () => {
+  const SCAN = [{
+    symbol: "ZZZZ", price: 201.68, change_pct: 3.2, volume: 42000000, avg_volume: 40000000,
+    relative_strength: 1.12, score: 88, setup_types: ["breakout"], signals: [],
+  }];
+  const OWN_REQUEST_CARDS = ["/overnight-picks", "/overnight-screen", "/btc-open", "/whole-market"];
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  type UI = ReturnType<typeof renderWithProviders>;
+  // the tab's own scroll view (the Scanner's list has a refresh control too)
+  const control = (ui: UI) =>
+    ui.UNSAFE_getAllByType(ScrollView)
+      .find((s) => s.props.refreshControl && !("data" in s.props))!.props.refreshControl;
+  const line = (ui: UI) => {
+    const found = ui.queryByText(/could not be loaded/);
+    return found ? [found.props.children].flat().join("") : "none";
+  };
+
+  let failing: (path: string) => boolean = () => false;
+  let hang: (path: string) => boolean = () => false;
+  let paths: string[] = [];
+  beforeEach(() => {
+    failing = () => false;
+    hang = () => false;
+    paths = [];
+    spaceRows = [];
+    reversals = REVERSALS;
+    (global as unknown as { fetch: jest.Mock }).fetch = jest.fn((url: string) => {
+      const path = new URL(String(url)).pathname;
+      paths.push(path);
+      if (hang(path)) return new Promise(() => {});
+      if (failing(path)) return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) });
+      return Promise.resolve({
+        ok: true, status: 200,
+        json: () => Promise.resolve(path === "/scan" ? SCAN : routeFetch(String(url))),
+      });
+    });
+  });
+
+  it("a pull repeats this tab's requests and none of the Scanner's, and does not wait for the Scanner", async () => {
+    const ui = renderWithProviders(<><ScannerScreen /><MarketScreen /></>);
+    await ui.findByText("ZZZZ");
+    await ui.findByText(/UP OVERNIGHT · LAST 100 NIGHTS/);
+    await act(async () => { await pause(60); });
+    const first = paths.filter((p) => p !== "/scan").sort();
+    expect(paths).toContain("/scan");
+    expect(first.length).toBeGreaterThanOrEqual(14);          // one request or more for each of the tab's 14 keys
+    paths.length = 0;
+    hang = (p) => p === "/scan";                              // were the Scanner asked, the pull would never settle
+    let settled = false;
+    await act(async () => {
+      control(ui).props.onRefresh().then(() => { settled = true; });
+      await pause(300);
+    });
+    expect([...paths].sort()).toEqual(first);                 // every card again, nothing else
+    expect(settled).toBe(true);
+    expect(control(ui).props.refreshing).toBe(false);
+  });
+
+  it("says when one card could not be loaded", async () => {
+    failing = (p) => p === "/breadth";
+    const ui = renderWithProviders(<MarketScreen />);
+    await ui.findByText(/could not be loaded/, {}, { timeout: 4000 });
+    expect(line(ui)).toBe("1 of 10 cards could not be loaded. Pull down to try again.");
+  });
+
+  it("counts the IPO card, which reads as no IPOs when its request fails", async () => {
+    failing = (p) => p === "/market/ipos";
+    const ui = renderWithProviders(<MarketScreen />);
+    await ui.findByText(/could not be loaded/, {}, { timeout: 4000 });
+    expect(line(ui)).toBe("1 of 10 cards could not be loaded. Pull down to try again.");
+  });
+
+  it("drops the line after a good pull, and a later failed pull with the cards still showing says nothing", async () => {
+    failing = () => true;
+    const ui = renderWithProviders(<MarketScreen />);
+    await ui.findByText(/could not be loaded/, {}, { timeout: 4000 });
+    expect(line(ui)).toBe("10 of 10 cards could not be loaded. Pull down to try again.");
+    failing = () => false;
+    await act(async () => { await control(ui).props.onRefresh(); await pause(50); });
+    expect(line(ui)).toBe("none");
+    failing = () => true;
+    await act(async () => { await control(ui).props.onRefresh(); await pause(50); });
+    expect(line(ui)).toBe("none");                            // each card still shows what it had
+  });
+
+  it("leaves out the cards that make their own request and say so themselves", async () => {
+    failing = (p) => OWN_REQUEST_CARDS.includes(p);
+    const ui = renderWithProviders(<MarketScreen />);
+    await ui.findByText(/TOP SIGNALS|Top signals/i, {}, { timeout: 4000 });
+    await act(async () => { await pause(200); });
+    expect(line(ui)).toBe("none");
   });
 });
