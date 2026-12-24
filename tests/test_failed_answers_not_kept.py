@@ -136,6 +136,15 @@ class TestALateFailureDoesNotReplaceAFreshAnswer:
         routes._keep("global_markets", failed, 300)
         assert routes._scan_cache["global_markets"][0] == first
 
+    def test_a_good_answer_replaces_a_held_failure_at_once(self, monkeypatch):
+        """The rule protects a fresh answer from a failure, never the other way round."""
+        monkeypatch.setattr(routes, "_scan_cache", {})
+        good, failed = {"markets": [{"symbol": "^N225"}]}, {"markets": []}
+        routes._keep("global_markets", failed, 300)
+        later(monkeypatch, 10)                                   # well inside the failure's hold
+        assert routes._keep("global_markets", good, 300) == good
+        assert routes._scan_cache["global_markets"][1] == good
+
     def test_the_hold_outlasts_the_fastest_poll(self):
         assert routes._FAILED_HOLD_SECONDS > 60
 
