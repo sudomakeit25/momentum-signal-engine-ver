@@ -13,6 +13,7 @@ import pandas as pd
 
 from src.scanner.screener import get_default_universe, scan_universe
 from src.signals.indicators import atr, ema, rsi, volume_sma
+from src.data.sessions import YEAR_OF_BARS_DAYS
 
 logger = logging.getLogger("mse.preset_screener")
 
@@ -126,11 +127,23 @@ def run_preset(
         return_bars=True,
     )
     result_by_sym = {r.symbol: r for r in base_results}
+    # The scan's bars are about 138 sessions. The strategies look at a
+    # 200-day average and a one-year return, so "Trend Follow" (which needs
+    # 252 bars) could never match and the "200-day" average was the 50. The
+    # checks get a year of bars; the scan's score and strength are as before.
+    try:
+        from src.data import client
+        year_bars = client.get_multi_bars(list(bars_map), days=YEAR_OF_BARS_DAYS) if bars_map else {}
+    except Exception as e:
+        logger.warning("preset screener: the year of bars could not be fetched: %s", str(e)[:120])
+        year_bars = {}
 
     matches: list[dict] = []
 
     def _check(sym: str) -> dict | None:
-        df = bars_map.get(sym)
+        df = year_bars.get(sym)
+        if df is None or len(df) < len(bars_map.get(sym, ())):
+            df = bars_map.get(sym)
         base = result_by_sym.get(sym)
         score = base.score if base else 0.0
         rs = base.relative_strength if base else 0.0

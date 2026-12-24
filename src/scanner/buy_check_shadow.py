@@ -27,6 +27,7 @@ import logging
 import threading
 import time
 from datetime import datetime
+from src.scanner.analyzer import ANALYZER_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ EVERY_SECONDS = 1800
 MAX_RECORDS = 7000                   # about 200 a day (one per stock and verdict) for 30 days; about 2 MB
 KEEP_DAYS = 35
 REFRESH_SECONDS = 7200               # scoring fetches bars: every two hours is enough for a record
-DAILY_DAYS = 260                     # the analyzer's history
+DAILY_DAYS = ANALYZER_DAYS           # the analyzer's history, so the record rates a stock as the page does
 
 _lock = threading.Lock()
 _state: dict = {"last_tick": 0.0, "day": None, "daily": {}}

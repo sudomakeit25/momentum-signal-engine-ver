@@ -13,6 +13,7 @@ import requests
 from src.data import client as alpaca_client
 from src.data.cache import Cache
 from src.data.redis_store import _get_redis
+from src.data.sessions import YEAR_OF_BARS_DAYS
 
 logger = logging.getLogger("mse.comparison")
 _cache = Cache()
@@ -27,7 +28,7 @@ def compare_stocks(symbols: list[str]) -> dict:
     results = []
     for sym in symbols[:6]:  # max 6
         try:
-            df = alpaca_client.get_bars(sym.upper(), days=200)
+            df = alpaca_client.get_bars(sym.upper(), days=YEAR_OF_BARS_DAYS)    # "52w" high and low need a year
             if df is None or len(df) < 20:
                 continue
 
@@ -38,8 +39,8 @@ def compare_stocks(symbols: list[str]) -> dict:
             change_20d = (current - float(close.iloc[-20])) / float(close.iloc[-20]) * 100 if len(close) >= 20 else 0
             change_60d = (current - float(close.iloc[-60])) / float(close.iloc[-60]) * 100 if len(close) >= 60 else 0
 
-            high_52w = float(close.max())
-            low_52w = float(close.min())
+            high_52w = float(close.iloc[-252:].max())
+            low_52w = float(close.iloc[-252:].min())
             avg_vol = int(df["volume"].iloc[-20:].mean())
 
             ema9 = float(close.ewm(span=9).mean().iloc[-1])

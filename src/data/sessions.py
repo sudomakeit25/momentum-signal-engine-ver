@@ -25,6 +25,13 @@ logger = logging.getLogger("mse.sessions")
 ET = ZoneInfo("America/New_York")
 REGULAR_OPEN = dtime(9, 30)
 REGULAR_CLOSE = dtime(16, 0)
+
+# Calendar days to ask for to be sure of a year of daily bars (252 sessions):
+# 380 days hold about 261. Several pages asked for 200 to 260 calendar days
+# (138 to 179 bars) and then looked for a 200-day average or a 52-week high
+# in them, so "above the 200-day average" was always 0%, the "200" average
+# was the 50, and a year's return could never be worked out.
+YEAR_OF_BARS_DAYS = 380
 BACK_DAYS = 100          # the scorecard grades alerts up to 40 days back and reads 90 days
 AHEAD_DAYS = 14
 RETRY_SECONDS = 300

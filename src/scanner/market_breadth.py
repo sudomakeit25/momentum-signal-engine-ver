@@ -12,6 +12,7 @@ import requests
 from src.data import client as alpaca_client
 from src.data.cache import Cache
 from src.scanner.screener import get_default_universe
+from src.data.sessions import YEAR_OF_BARS_DAYS
 
 logger = logging.getLogger("mse.breadth")
 _cache = Cache()
@@ -38,7 +39,7 @@ def compute_market_breadth() -> dict:
 
     for sym in symbols:
         try:
-            df = alpaca_client.get_bars(sym, days=250)
+            df = alpaca_client.get_bars(sym, days=YEAR_OF_BARS_DAYS)     # the 200-day average and 52-week highs need a year
             if df is None or len(df) < 50:
                 continue
 

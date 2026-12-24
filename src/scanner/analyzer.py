@@ -11,6 +11,7 @@ import pandas as pd
 
 from src.data import client
 from src.signals.indicators import atr, ema, macd, relative_strength_vs_spy, rsi, volume_sma
+from src.data.sessions import YEAR_OF_BARS_DAYS
 
 logger = logging.getLogger("mse.analyzer")
 
@@ -49,7 +50,10 @@ def _trend_label(ema9: float, ema21: float, ema50: float) -> str:
     return "neutral"
 
 
-def analyze_symbol(symbol: str, days: int = 260, df: pd.DataFrame | None = None,
+ANALYZER_DAYS = YEAR_OF_BARS_DAYS   # 260 calendar days were about 179 bars: the "200" average was always the 50
+
+
+def analyze_symbol(symbol: str, days: int = ANALYZER_DAYS, df: pd.DataFrame | None = None,
                    spy_df: pd.DataFrame | None = None) -> dict:
     """Produce a consolidated analysis report for a symbol. `df` and `spy_df`
     (daily bars) skip the fetches, for a caller that fetched many at once."""
