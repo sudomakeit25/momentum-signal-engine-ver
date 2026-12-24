@@ -924,12 +924,17 @@ def correlation_matrix(
     by_day = {}
     for sym, series in closes.items():
         series = series.copy()
-        series.index = pd.to_datetime(series.index).normalize()
+        # one clock for every source: stock bars carry a zone, index, forex
+        # and commodity bars do not, and pandas refuses to join the two
+        # ("AAPL,^GSPC" answered HTTP 500)
+        series.index = pd.to_datetime(series.index, utc=True).tz_localize(None).normalize()
         by_day[sym] = series[~series.index.duplicated(keep="last")]
     df = pd.DataFrame(by_day).dropna()
+    # The floor holds for the days they share too: two long histories that
+    # overlap for a week gave a "one-year" matrix worked out on five sessions.
+    if len(df) < floor:
+        return {"symbols": [], "matrix": []}
     returns = df.pct_change().dropna()
-    if len(returns) < 3:
-        return {"symbols": [], "matrix": []}       # too few shared sessions to correlate (it used to be a 500)
     corr = returns.corr()
 
     syms = list(corr.columns)

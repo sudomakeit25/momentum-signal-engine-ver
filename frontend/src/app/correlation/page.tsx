@@ -131,7 +131,13 @@ export default function CorrelationPage() {
             </tbody>
           </table>
         </div>
-      ) : error ? (
+      ) : null}
+      {!isLoading && data && data.symbols.length > 0 && typeof data.sessions === "number" && (
+        <p className="text-xs text-zinc-500">
+          Worked out on the {data.sessions} sessions all of these symbols share in the last {days} days.
+        </p>
+      )}
+      {isLoading || (data && data.symbols.length > 0) ? null : error ? (
         // a failed request used to read "Enter symbols and click Compute"
         <div role="alert" className="rounded-lg border border-red-900 bg-red-950/40 p-8 text-center text-sm text-red-300">
           The correlations could not be computed: {error.message}

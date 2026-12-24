@@ -111,8 +111,12 @@ export default function StockScreenerPage() {
   // been run it runs the profile, as it always did. (Left as "fill the form
   // only", the earlier profile's stocks stayed listed under the new one.)
   const pickProfile = (p: (typeof profiles)[number]) => {
+    const seeded = profileToFilters(p);
     setActiveProfile(p.key);
-    if (applied !== null) setApplied(paramsOf(profileToFilters(p)));
+    // fill the form here too: picking the profile that is already active
+    // does not run the effect, and edits in the form stayed above its rows
+    setFilters(seeded);
+    if (applied !== null) setApplied(paramsOf(seeded));
   };
   const screen = () => {
     // The same filters again (after "short of memory, try again", or a
