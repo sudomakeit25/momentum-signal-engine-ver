@@ -9,6 +9,7 @@ import logging
 import pandas as pd
 
 from src.data import client
+from src.risk.rr_calculator import has_levels
 from src.signals.generator import generate_signals
 
 logger = logging.getLogger("mse.signal_tester")
@@ -25,6 +26,8 @@ def backtest_signals(
     - Target was hit (win)
     - Stop loss was hit (loss)
     - Neither was hit (open/expired)
+    A signal with no stop and target (every SELL: it says "get out") is a win
+    or a loss by where the price is at the end of the window.
 
     Returns performance summary with individual signal results.
     """
@@ -71,13 +74,21 @@ def backtest_signals(
 
 
 def _evaluate_signal(signal, future_bars: pd.DataFrame) -> dict:
-    """Check if a signal's target or stop was hit in future bars."""
+    """Check if a signal's target or stop was hit in future bars.
+
+    Only for a signal that has both (has_levels). SELL signals carry 0 and 0:
+    tested as levels, "the high reached the stop" was true on the first bar,
+    so every SELL was a loss at an exit price of 0 with a result of +100%
+    (118 of 207 signals in one run: average result shown 57.8% where the
+    BUYs alone made 1.9%). Without levels the result is the move to the
+    close at the end of the window: a win if it went the signal's way."""
     entry = signal.entry
     target = signal.target
     stop = signal.stop_loss
     is_buy = signal.action.value == "BUY"
+    levels = has_levels(entry, stop, target, is_buy)
 
-    for i, (_, bar) in enumerate(future_bars.iterrows()):
+    for i, (_, bar) in enumerate(future_bars.iterrows() if levels else ()):
         high = bar["high"]
         low = bar["low"]
 
@@ -100,14 +111,15 @@ def _evaluate_signal(signal, future_bars: pd.DataFrame) -> dict:
                 pnl_pct = ((entry - stop) / entry) * 100
                 return {"outcome": "loss", "exit_price": stop, "bars_to_exit": i + 1, "pnl_pct": round(pnl_pct, 2), "r_multiple": -1.0}
 
-    # Neither hit - expired
+    # Neither hit (expired), or no levels to hit: the move to the last close
     last_close = future_bars["close"].iloc[-1] if len(future_bars) > 0 else entry
     if is_buy:
         pnl_pct = ((last_close - entry) / entry) * 100
     else:
         pnl_pct = ((entry - last_close) / entry) * 100
+    outcome = "expired" if levels else ("win" if pnl_pct > 0 else "loss")
 
-    return {"outcome": "expired", "exit_price": round(last_close, 2), "bars_to_exit": len(future_bars), "pnl_pct": round(pnl_pct, 2), "r_multiple": 0}
+    return {"outcome": outcome, "exit_price": round(last_close, 2), "bars_to_exit": len(future_bars), "pnl_pct": round(pnl_pct, 2), "r_multiple": 0}
 
 
 def _compute_signal_stats(results: list[dict]) -> dict:
