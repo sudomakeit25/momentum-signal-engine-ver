@@ -290,9 +290,12 @@ describe("MarketScreen", () => {
   });
 
   it("renders the overnight card and switches its ranking", async () => {
-    const { findByText, getByText, findAllByText } = renderWithProviders(<MarketScreen />);
+    const { findByText, getByText, getAllByText } = renderWithProviders(<MarketScreen />);
     expect(await findByText(/UP OVERNIGHT · LAST 100 NIGHTS/)).toBeTruthy();
-    expect(await findAllByText("GE")).toHaveLength(2); // tonight's picks and the ranking
+    // Tonight's picks and the ranking are two cards with their own requests:
+    // wait for both. (findAllByText answers as soon as the first row is
+    // there, so this failed about one run in fourteen on a busy machine.)
+    await waitFor(() => expect(getAllByText("GE")).toHaveLength(2));
     expect(getByText("up 63% (63/100)")).toBeTruthy();
     expect(getByText(/avg up night \+0\.78%, avg down night -0\.87% · overnight \+18\.6% vs day -14\.3% · up\s+then down 30x/)).toBeTruthy();
     expect(getByText("Yardstick: SPY went up 56% (56/100) of nights.")).toBeTruthy();
