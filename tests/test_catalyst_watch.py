@@ -359,22 +359,61 @@ class TestFailures:
                         "min_market_cap": 300_000_000.0, "min_avg_volume": 500_000}
         assert key == cw._key()[0]                                            # all of these round to the defaults
 
-    def test_the_scan_uses_the_rounded_excess_and_reaction_thresholds(self, world, monkeypatch):
-        """Whatever _key says was used is what the scan compares with."""
-        seen = {}
+    def _pop(self, world):
+        """One stock that reacted: +20% on four times its volume, priced 24.5."""
+        world["fail"].add("finra")
+        world["cal"]["2026-11-05"] = [cal("POP")]
+        world["bars"] = {"POP": bars([20.0] * 68 + [24.0, 24.5], [1_000_000] * 68 + [4_000_000, 1_500_000])}
+
+    def _with(self, monkeypatch, **swapped):
+        """Make _key hand the scan other thresholds than the caller asked for."""
         real = cw._key
 
         def spy(*a, **k):
             key, used = real(*a, **k)
-            seen.update(used)
-            return key, {**used, "min_excess_pct": 99.0, "min_reaction_pct": 98.0, "min_reaction_rvol": 97.0}
+            return key, {**used, **swapped}
 
         monkeypatch.setattr(cw, "_key", spy)
-        world["cal"]["2026-11-09"] = [cal("RIOT")]
-        world["si"] = {"ANY": si(1.0)}
-        big_day = FLAT[:-1] + [26.0]                                          # +30% on the last day
-        world["bars"] = {"RIOT": bars(big_day, volumes=[1_000_000] * 69 + [9_000_000])}
-        assert run()["reacting"] == []                                        # the scan asked for 98% and 97x: nothing passes
+
+    def test_the_stock_is_listed_with_the_thresholds_as_they_are(self, world, monkeypatch):
+        self._pop(world)
+        self._with(monkeypatch)                                               # nothing swapped
+        assert [x["symbol"] for x in run()["reacting"]] == ["POP"]
+
+    @pytest.mark.parametrize("name, value", [
+        ("min_reaction_pct", 98.0), ("min_reaction_rvol", 97.0),
+        ("min_price", 9_999.0), ("min_avg_volume", 10**12),
+    ])
+    def test_each_threshold_the_scan_compares_with_is_the_one_key_hands_it(self, world, monkeypatch, name, value):
+        """One at a time: whatever _key says was used is what the scan uses,
+        so the entry kept under a key is the list for that key's thresholds."""
+        self._pop(world)
+        self._with(monkeypatch, **{name: value})
+        assert run()["reacting"] == []
+
+    def _early(self, world):
+        """One stock with earnings ahead that jumped 15% on 2.5 times its volume."""
+        world["cal"]["2026-11-11"] = [cal("EARLY")]
+        world["si"] = {"EARLY": si(5.0)}
+        world["bars"] = {"EARLY": bars([20.0] * 69 + [23.0], [1_000_000] * 69 + [2_500_000])}
+
+    def test_the_early_move_flag_with_the_thresholds_as_they_are(self, world, monkeypatch):
+        self._early(world)
+        self._with(monkeypatch)
+        assert [(x["symbol"], x["early_move"]) for x in run()["upcoming"]] == [("EARLY", True)]
+
+    @pytest.mark.parametrize("name, value", [("min_excess_pct", 99.0), ("min_reaction_pct", 98.0),
+                                             ("min_reaction_rvol", 97.0)])
+    def test_the_early_move_flag_uses_the_thresholds_key_hands_it(self, world, monkeypatch, name, value):
+        """The excess over the market is only used for this flag."""
+        self._early(world)
+        self._with(monkeypatch, **{name: value})
+        assert [(x["symbol"], x["early_move"]) for x in run()["upcoming"]] == [("EARLY", False)]
+
+    def test_the_days_to_cover_threshold_too(self, world, monkeypatch):
+        self._early(world)
+        self._with(monkeypatch, min_days_to_cover=50.0)
+        assert run()["upcoming"] == []
 
     def test_the_pages_own_entry_is_not_pushed_out_by_other_requests(self, world):
         """Six requests with other thresholds pushed it out, and the page paid for a whole scan again."""

@@ -51,8 +51,10 @@ export default function PositionSizerPage() {
     : 0;
   const span = riskPerShare + rewardPerShare;
   const riskWidth = span > 0 ? (riskPerShare / span) * 100 : 50;
-  const noRisk = !!data && riskPerShare === 0;
-  const wrongSide = !!data && !noRisk && rewardPerShare === 0;
+  // (the server sizes from the prices as typed and answers with them rounded
+  // to cents: a risk that rounds to nothing can still have shares)
+  const noRisk = !!data && riskPerShare === 0 && data.shares === 0;
+  const wrongSide = !!data && riskPerShare > 0 && rewardPerShare === 0;
   const pctOfEntry = (v: number) =>
     data && data.entry_price > 0 ? ((v / data.entry_price) * 100).toFixed(1) : "0.0";
 
@@ -161,7 +163,7 @@ export default function PositionSizerPage() {
               )}
               {wrongSide && (
                 <div role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-300">
-                  The target is on the wrong side of the entry for a {short ? "short" : "long"}: there is no reward to draw.
+                  The target is not {short ? "below" : "above"} the entry, so this {short ? "short" : "long"} has no reward to draw.
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3">
