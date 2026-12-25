@@ -18,14 +18,17 @@ logger = logging.getLogger("mse.recent_performance")
 
 ET = ZoneInfo("America/New_York")
 MARKET = "SPY"
-MIN_SESSIONS, MAX_SESSIONS = 2, 30
+MIN_SESSIONS, MAX_SESSIONS = 2, 40      # the page offers 10, 20, 30 and 40
 MAX_PEERS = 6
 _DEFAULT_PEERS = 4
 _TYPICAL_LOOKBACK = 60      # sessions before the window used for "a normal day"
 _BIG_DAY_MULT = 2.0         # a big day moves at least this many normal days
 _MAX_BIG_DAYS = 5
 _VOLUME_LOOKBACK = 20
-_HISTORY_DAYS = 170         # calendar days: 30 sessions + 60 before them, with room for holidays
+# Calendar days of bars asked for. The longest table needs MAX_SESSIONS rows,
+# the session before them and _TYPICAL_LOOKBACK sessions before that (101);
+# 170 calendar days hold at least 114 sessions, holidays counted.
+_HISTORY_DAYS = 170
 _TTL = 5 * 60
 _CACHE_MAX = 300            # served by a public endpoint, so the cache must be bounded
 _cache: dict[tuple, tuple[float, dict]] = {}

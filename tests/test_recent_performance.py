@@ -93,9 +93,45 @@ class TestSummarize:
         assert s["base_close"] == 10.0 and s["change_pct"] == pytest.approx(21.0, abs=0.01)
         assert s["typical_move"] is None and not any(r["big"] for r in s["rows"])
 
-    @pytest.mark.parametrize("asked,used", [(0, 2), (-5, 2), (1, 2), (10, 10), (500, 30)])
+    @pytest.mark.parametrize("asked,used", [(0, 2), (-5, 2), (1, 2), (10, 10), (30, 30), (40, 40), (41, 40), (500, 40)])
     def test_session_count_is_clamped(self, asked, used):
-        assert rp.summarize(bars(flat_then([1] * 40)), asked)["sessions"] == used
+        assert rp.summarize(bars(flat_then([1] * 45)), asked)["sessions"] == used
+
+    @pytest.mark.parametrize("sessions", [10, 20, 30, 40])
+    def test_each_size_the_page_offers_gives_that_many_rows_newest_last(self, sessions):
+        moves = [1, -1] * 20                                          # 40 sessions after 70 quiet ones
+        df = bars(flat_then(moves))
+        s = rp.summarize(df, sessions)
+        assert len(s["rows"]) == s["sessions"] == s["sessions_requested"] == sessions
+        dates = [r["date"] for r in s["rows"]]
+        assert dates == sorted(dates) and dates[-1] == "2026-11-10"
+        # the window's change is measured from the close of the session before its first row
+        assert s["base_close"] == pytest.approx(float(df["close"].iloc[-sessions - 1]), abs=0.01)
+        assert s["rows"][-1]["cum_pct"] == s["change_pct"]
+
+    def test_the_longest_table_still_has_a_normal_day_to_compare_with(self):
+        """40 rows leave 60 earlier sessions for "a normal day" and 20 for the usual volume."""
+        s = rp.summarize(bars(flat_then([1, -1] * 20, lead=62)), 40)   # 102 bars: 40 rows, 1 before, 61 earlier
+        assert s["sessions"] == 40 and s["typical_move"] == pytest.approx(0.5, abs=0.01)
+        assert all(r["rvol"] is not None for r in s["rows"])
+
+    def test_a_stock_with_less_history_than_asked_for_says_so(self):
+        s = rp.summarize(bars(flat_then([1] * 5, lead=20)), 40)       # 25 bars
+        assert s["sessions"] == 24 and s["sessions_requested"] == 40 and len(s["rows"]) == 24
+
+    def test_the_bars_asked_for_always_cover_the_longest_table(self):
+        """The fetch is in calendar days; the fewest sessions it can hold (asked
+        before the open, over a stretch with holidays) must cover 40 rows, the
+        session before them and the 60 before that."""
+        holidays = pd.to_datetime([
+            "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15",
+            "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
+        ])
+        fewest = min(
+            len(pd.bdate_range(end - pd.Timedelta(days=rp._HISTORY_DAYS - 1), end - pd.Timedelta(days=1)).difference(holidays))
+            for end in pd.date_range("2026-07-01", "2027-12-31") if end.dayofweek < 5 and end not in holidays
+        )
+        assert fewest >= rp.MAX_SESSIONS + 1 + rp._TYPICAL_LOOKBACK
 
     def test_bad_rows_are_dropped_not_fatal(self):
         df = bars(flat_then([1, 2, 3]))
@@ -406,7 +442,10 @@ class TestFullAnswer:
         assert body["symbol"] == "CLSK" and body["sessions"] == 5
         assert [x["symbol"] for x in body["compared"]] == ["MARA", "SPY"]
         assert c.get("/recent-performance/CLSK?sessions=0").status_code == 422
-        assert c.get("/recent-performance/CLSK?sessions=31").status_code == 422
+        # the route's limit is the module's: the largest size is taken, one more is refused
+        assert rp.MAX_SESSIONS == 40
+        assert c.get(f"/recent-performance/CLSK?sessions={rp.MAX_SESSIONS}").status_code == 200
+        assert c.get(f"/recent-performance/CLSK?sessions={rp.MAX_SESSIONS + 1}").status_code == 422
 
 
 class TestHeadlinesBetween:

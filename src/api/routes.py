@@ -88,7 +88,7 @@ def health_memory():
 @router.get("/recent-performance/{symbol}")
 def recent_performance_route(
     symbol: str,
-    sessions: int = Query(default=10, ge=2, le=30),
+    sessions: int = Query(default=10, ge=2, le=40),      # recent_performance.MAX_SESSIONS (a test keeps the two equal)
     peers: str = Query(default="", max_length=80, description="Comma-separated tickers; blank uses the symbol's peer group"),
 ):
     """Day-by-day table for the last N sessions, the change against peers

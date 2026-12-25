@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRecentPerformance, type RecentPerformance } from "@/hooks/use-recent-performance";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,21 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
-const WINDOWS = [5, 10, 20];
+// How many sessions the table shows. The server takes up to 40
+// (recent_performance.MAX_SESSIONS).
+const WINDOWS = [10, 20, 30, 40];
+const DEFAULT_WINDOW = 10;
+const STORED_WINDOW = "mse-recent-performance-sessions";
+
+/** The size chosen last time in this browser, or null. */
+function storedWindow(): number | null {
+  try {
+    const n = Number(window.localStorage.getItem(STORED_WINDOW));
+    return WINDOWS.includes(n) ? n : null;
+  } catch {
+    return null;                                  // storage blocked: the default is used
+  }
+}
 
 function pct(v: number | null, digits = 2): string {
   if (v == null) return "--";
@@ -84,7 +98,21 @@ function Summary({ d }: { d: RecentPerformance }) {
 }
 
 export function RecentPerformancePanel({ symbol }: { symbol: string }) {
-  const [sessions, setSessions] = useState(10);
+  const [sessions, setSessions] = useState(DEFAULT_WINDOW);
+  // The size chosen last time, read once the page is in the browser (the
+  // server draws the default, so reading it while drawing would not match).
+  useEffect(() => {
+    const kept = storedWindow();
+    if (kept != null) setSessions(kept);
+  }, []);
+  const choose = (n: number) => {
+    setSessions(n);
+    try {
+      window.localStorage.setItem(STORED_WINDOW, String(n));
+    } catch {
+      /* storage blocked: the choice lasts for this visit */
+    }
+  };
   const { data, isLoading, isError } = useRecentPerformance(symbol, sessions);
 
   return (
@@ -99,7 +127,7 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
               variant={sessions === n ? "default" : "outline"}
               size="sm"
               className="h-7 text-xs"
-              onClick={() => setSessions(n)}
+              onClick={() => choose(n)}
             >
               {n}
             </Button>
