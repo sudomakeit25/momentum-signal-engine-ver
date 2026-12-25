@@ -39,6 +39,7 @@ on each of its days), and none of it knows about news or earnings.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
@@ -66,19 +67,29 @@ MIN_GROUP_CHECK = 20                    # checked sessions a group needs before 
 HISTORY_DAYS = 1830                     # calendar days of daily bars asked for: five years
 COIN_CHUNK_DAYS = 365                   # the coin's hourly bars are read a year at a time (about 8,800 bars)
 COIN_TIMEOUT = 30                       # seconds for one request for them: the library sets no limit of its own
-_TTL = 30 * 60                          # a good answer is kept this long (it changes once a session)
-_FAILED_TTL = 90                        # a failed one this long, so a retry can help soon
+CALENDAR_TIMEOUT = 20                   # and for the exchange calendar
+RETRY_GAP_DAYS = 7                      # a session with no coin price is asked for again for this many days, then left
+KEEP_WINDOWS = 3                        # windows kept in memory: stocks whose last session differs do not push each other out
+STORE_KEY = "mse:what_followed:coin:"   # + the coin: its price at each close, kept in Redis
+_TTL = 30 * 60                          # a card is looked at again this often; it is rebuilt only if a newer session has finished
+_FAILED_TTL = 90                        # a failed one is kept this long, so a retry can help soon
 BUILD_WAIT = 25                         # seconds a request waits for another request's build, or another heavy step
+BACKGROUND_WAIT = 600                   # the same for the background warm-up, which nobody is waiting on
+WARM_RETRY = 1800                       # after a warm-up that built nothing, no other for this long
 BUSY = "Still being worked out; try again in a moment."
 
 _cache: dict[str, tuple[float, dict]] = {}
 _build_lock = threading.Lock()
-# What every stock of one coin shares, read once per completed session: the
-# exchange's closes, and the coin's price at each of them. (Read per stock,
-# five years of hourly bars were downloaded again for each of the fourteen
-# bitcoin stocks.)
-_calendar: dict = {}                    # {"last": date, "closes": {date: close}}
-_coin_prices: dict[str, tuple[date, dict[date, float]]] = {}
+# What every stock of one coin shares. The exchange's closes, by the window's
+# last session; the coin's price at each close of a window, by coin and last
+# session; and every price read so far (None: asked for, and the coin had no
+# bar at that hour), loaded once from Redis and added to as sessions finish.
+# Read per stock and per restart, five years of hourly bars were downloaded
+# for each of the fourteen bitcoin stocks: about two minutes on this server.
+_calendar: dict[date, dict[date, datetime]] = {}
+_coin_prices: dict[tuple[str, date], dict[date, float]] = {}
+_known: dict[str, dict[date, float | None]] = {}
+_warm: dict = {"session": None, "failed_at": 0.0, "running": False}
 
 
 # --- the arithmetic (no network) --------------------------------------------
@@ -355,7 +366,7 @@ def build(closes, coin_at_close) -> dict:
     }
 
 
-# --- the data (Alpaca) ------------------------------------------------------
+# --- the data (Alpaca, Redis) -----------------------------------------------
 
 def driver_of(symbol: str) -> str | None:
     """The coin a stock follows on the crypto-open page, or None: the card is
@@ -365,10 +376,9 @@ def driver_of(symbol: str) -> str | None:
     return coin if coin in btc_open.COINS else None
 
 
-def _session_closes(start: date, end: date) -> dict[date, datetime]:
-    """Each session's close, New York time, from the exchange calendar (13:00 on an early close)."""
+def covered_symbols() -> list[str]:
     from src.scanner import btc_open
-    return {day: close for day, _open, close in btc_open._sessions(start, end)}
+    return [s for s in btc_open.SYMBOLS if driver_of(s) is not None]
 
 
 def _limited(client, seconds: float):
@@ -380,6 +390,21 @@ def _limited(client, seconds: float):
         send = session.request
         session.request = lambda method, url, **opts: send(method, url, **{"timeout": seconds, **opts})
     return client
+
+
+def _session_closes(start: date, end: date) -> dict[date, datetime]:
+    """Each session's close, New York time, from the exchange calendar (13:00
+    on an early close). Alpaca gives naive New York times."""
+    from alpaca.trading.requests import GetCalendarRequest
+    from src.data.client import _get_trading_client
+    from src.scanner import btc_open
+    et = btc_open._et()
+    client = _limited(_get_trading_client(), CALENDAR_TIMEOUT)
+    out = {}
+    for d in client.get_calendar(GetCalendarRequest(start=start, end=end)):
+        close = d.close
+        out[d.date] = close.replace(tzinfo=et) if close.tzinfo is None else close.astimezone(et)
+    return out
 
 
 def _coin_raw(coin: str, start: datetime, end: datetime) -> list[dict]:
@@ -444,56 +469,168 @@ def _usable(v) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _newest(cache: dict, session_of) -> None:
+    """Keep only the entries of the newest KEEP_WINDOWS sessions."""
+    sessions = sorted({session_of(k) for k in cache}, reverse=True)[:KEEP_WINDOWS]
+    for key in [k for k in cache if session_of(k) not in sessions]:
+        cache.pop(key, None)
+
+
 def _closes_until(last: date) -> dict[date, datetime]:
-    """Every session's close in the window that ends at `last`; read once per session."""
-    if _calendar.get("last") == last:
-        return _calendar["closes"]
+    """Every session's close in the window that ends at `last`; read once per window."""
+    hit = _calendar.get(last)
+    if hit is not None:
+        return hit
     closes = _session_closes(last - timedelta(days=HISTORY_DAYS + 10), last)
     if not closes:
         raise ValueError("the exchange calendar gave no sessions")
-    _calendar.update(last=last, closes=closes)
+    _calendar[last] = closes
+    _newest(_calendar, lambda k: k)
     return closes
 
 
+def _load_known(coin: str) -> dict[date, float | None]:
+    """Every price of the coin read so far: from memory, the first time from
+    Redis. Nothing stored, or a store that cannot be read, is an empty start:
+    the prices are then read from the bars again, which only costs time."""
+    if coin in _known:
+        return _known[coin]
+    known: dict[date, float | None] = {}
+    try:
+        from src.scanner import btc_open
+        raw = btc_open._redis_call(lambda r: r.get(STORE_KEY + coin))
+        stored = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        if isinstance(stored, dict):
+            for day, price in stored.items():
+                try:
+                    known[date.fromisoformat(day)] = None if price is None else _usable(price)
+                except (TypeError, ValueError):
+                    continue
+    except Exception as e:
+        logger.warning("What followed: the stored prices of %s could not be read: %s", coin, str(e)[:120])
+        known = {}
+    _known[coin] = known
+    return known
+
+
+def _save_known(coin: str, known: dict[date, float | None], oldest: date) -> None:
+    """Store what has been read, without the days older than the window. Best
+    effort: unsaved, it is read from the bars again after a restart."""
+    try:
+        from src.scanner import btc_open
+        raw = json.dumps({d.isoformat(): p for d, p in sorted(known.items()) if d >= oldest}, separators=(",", ":"))
+        btc_open._redis_call(lambda r: r.set(STORE_KEY + coin, raw))
+    except Exception as e:
+        logger.warning("What followed: the prices of %s could not be stored: %s", coin, str(e)[:120])
+
+
 def _coin_closes(coin: str, last: date, closes_at: dict[date, datetime]) -> dict[date, float]:
-    """The coin's price at every close in the window, read once per coin and
-    session and shared by all its stocks. A year of hourly bars at a time,
-    each reduced to the prices wanted before the next is read."""
-    hit = _coin_prices.get(coin)
-    if hit and hit[0] == last:
-        return hit[1]
-    days = sorted(closes_at)
-    prices: dict[date, float] = {}
+    """The coin's price at every close of the window that ends at `last`.
+
+    Only the sessions not read before are asked for: once the five years are
+    in the store, a new session costs a few days of hourly bars. They are
+    read a year at a time, each year reduced to the prices wanted before the
+    next. A session the coin had no bar for is remembered as such and asked
+    for again only while it is recent."""
+    key = (coin, last)
+    hit = _coin_prices.get(key)
+    if hit is not None:
+        return hit
+    known = _load_known(coin)
+    wanted = [d for d in sorted(closes_at)
+              if d not in known or (known[d] is None and (last - d).days <= RETRY_GAP_DAYS)]
     i = 0
-    while i < len(days):
+    while i < len(wanted):
         j = i
-        while j + 1 < len(days) and (days[j + 1] - days[i]).days < COIN_CHUNK_DAYS:
+        while j + 1 < len(wanted) and (wanted[j + 1] - wanted[i]).days < COIN_CHUNK_DAYS:
             j += 1
-        chunk = {day: closes_at[day] for day in days[i:j + 1]}
+        chunk = {day: closes_at[day] for day in wanted[i:j + 1]}
         raw = _coin_raw(coin, min(chunk.values()) - timedelta(hours=2), max(chunk.values()) + timedelta(hours=1))
-        prices.update(coin_prices_at(raw, chunk))
+        found = coin_prices_at(raw, chunk)
+        for day in chunk:
+            known[day] = found.get(day)
         i = j + 1
-    _coin_prices[coin] = (last, prices)
+    if wanted:
+        _save_known(coin, known, min(closes_at))
+    prices = {d: known[d] for d in closes_at if known.get(d) is not None}
+    _coin_prices[key] = prices
+    _newest(_coin_prices, lambda k: k[1])
     return prices
 
 
-def _fetch(symbol: str, coin: str, now: datetime | None) -> tuple[pd.Series, dict[date, float]]:
+def _shared(coin: str, last: date, wait: float | None) -> dict[date, float]:
+    """The coin's prices for the window ending at `last`: from memory, else
+    read as a heavy step (one at a time on this server: stacked peaks have
+    had the process killed). A request waits `wait` seconds for the guard and
+    then gives up (heavy.Busy); the background warm-up (`wait` None) takes
+    its turn."""
+    hit = _coin_prices.get((coin, last))
+    if hit is not None:
+        return hit
+    from src import heavy
+
+    def read():
+        return _coin_closes(coin, last, _closes_until(last))
+
+    if wait is None:
+        return heavy.run("what followed", read)
+    return heavy.try_run("what followed", wait, read)
+
+
+def _fetch(symbol: str, coin: str, now: datetime | None, wait: float | None = BUILD_WAIT):
     """The stock's completed sessions' closes and the coin's price at each close."""
     from src.data import client
     from src.scanner import recent_performance as rp
+    # outside the heavy-step guard: the same light, cached read every chart panel makes
     d = rp._clean(client.get_bars(symbol, days=HISTORY_DAYS))
     if len(d) and rp._in_progress(d.index[-1], now):
         d = d.iloc[:-1]                          # a session still under way has no close yet
     if d.empty:
         raise ValueError(f"no daily bars for {symbol}")
-    last = d.index[-1]
-    prices = _coin_closes(coin, last, _closes_until(last))
+    prices = _shared(coin, d.index[-1], wait)
     return d["close"], {day: prices[day] for day in d.index if day in prices}
 
 
-def what_followed(symbol: str, now: datetime | None = None) -> dict:
+def _newer_session_finished(last: date, now_et: datetime) -> bool:
+    """Whether a session after `last` has finished (its daily bar is final),
+    which is the only thing that changes a card. When it cannot be told, yes:
+    the card is then built again, which is only slower."""
+    from src.data import sessions
+    from src.scanner import recent_performance as rp
+    if (now_et.date() - last).days > 10:
+        return True
+    day = last + timedelta(days=1)
+    while day <= now_et.date():
+        if day.weekday() < 5:
+            try:
+                if sessions.close_of(day) is not None and now_et >= rp.close_is_final_at(day):
+                    return True
+            except Exception:
+                return True
+        day += timedelta(days=1)
+    return False
+
+
+def _still_current(out: dict, now: datetime | None) -> bool:
+    """A good card whose last session is still the latest finished one."""
+    if not out.get("ok") or not out.get("last_date"):
+        return False
+    try:
+        from src.scanner import btc_open
+        now_et = (now or datetime.now(tz=btc_open._et())).astimezone(btc_open._et())
+        return not _newer_session_finished(date.fromisoformat(out["last_date"]), now_et)
+    except Exception:
+        return False
+
+
+def what_followed(symbol: str, now: datetime | None = None, wait: float | None = BUILD_WAIT) -> dict:
     """The card for one symbol. Never raises. A symbol the card does not cover
-    answers `covered: False` at once, without a request to anyone."""
+    answers `covered: False` at once, without a request to anyone.
+
+    A card changes once a session, so it is kept until a newer session has
+    finished (it used to be built again every 30 minutes). `wait` None is the
+    background warm-up: it takes its turn for the locks and the answer is not
+    for a person."""
     sym = (symbol or "").strip().upper()
     coin = driver_of(sym)
     if coin is None:
@@ -501,20 +638,29 @@ def what_followed(symbol: str, now: datetime | None = None) -> dict:
     from src.scanner import btc_open
     base = {"symbol": sym, "covered": True, "coin": coin, "coin_name": btc_open.COIN_NAMES.get(coin, coin)}
 
-    hit = _cache.get(sym)
-    if hit and time.time() < hit[0]:
-        return hit[1]
-    if not _build_lock.acquire(timeout=BUILD_WAIT):
+    def kept() -> dict | None:
+        hit = _cache.get(sym)
+        if not hit:
+            return None
+        if time.time() < hit[0]:
+            return hit[1]
+        if _still_current(hit[1], now):
+            _cache[sym] = (time.time() + _TTL, hit[1])
+            return hit[1]
+        return None
+
+    out = kept()
+    if out is not None:
+        return out
+    if not _build_lock.acquire(timeout=BUILD_WAIT if wait is not None else BACKGROUND_WAIT):
         return {**base, "ok": False, "retry": True, "note": BUSY}
     try:
-        hit = _cache.get(sym)                    # another request may have built it while this one waited
-        if hit and time.time() < hit[0]:
-            return hit[1]
+        out = kept()                             # another request may have built it while this one waited
+        if out is not None:
+            return out
         from src import heavy
         try:
-            # One heavy step at a time on this server: the read peaks at tens
-            # of megabytes, and stacked peaks have had the process killed.
-            closes, coin_px = heavy.try_run("what followed", BUILD_WAIT, _fetch, sym, coin, now)
+            closes, coin_px = _fetch(sym, coin, now, wait)
             out = {**base, **build(closes, coin_px)}
             ttl = _TTL
         except heavy.Busy:
@@ -527,3 +673,54 @@ def what_followed(symbol: str, now: datetime | None = None) -> dict:
         return out
     finally:
         _build_lock.release()
+
+
+# --- from the background loop -------------------------------------------------
+
+def maybe_warm(now: datetime | None = None) -> bool:
+    """Once a session's daily bars are final, at a quiet time, prepare every
+    covered stock's card in a thread, so a page view is answered from memory
+    (on this server a first build took from ten seconds to two minutes).
+    Never raises; True when a warm-up was started."""
+    try:
+        from src.scanner import btc_open, v_bottoms
+        now_et = (now or datetime.now(tz=btc_open._et())).astimezone(btc_open._et())
+        if _warm["running"] or time.time() - _warm["failed_at"] < WARM_RETRY or v_bottoms.is_busy(now_et):
+            return False
+        session = v_bottoms.last_session(now_et)
+        if session is None or _warm["session"] == session:
+            return False
+        _warm["running"] = True
+        try:
+            threading.Thread(target=_warm_all, args=(session, now), name="what-followed", daemon=True).start()
+        except Exception:
+            _warm["running"] = False
+            raise
+        return True
+    except Exception as e:
+        logger.warning("What followed: warm-up check failed: %s", str(e)[:120])
+        return False
+
+
+def _warm_all(session: date, now: datetime | None) -> None:
+    built = 0
+    try:
+        from src import heavy
+        if heavy.should_skip("what followed"):
+            return                               # memory is high: looked at again on the next cycle
+        for sym in covered_symbols():
+            try:
+                if what_followed(sym, now, wait=None).get("ok"):
+                    built += 1
+            except Exception as e:               # one stock going wrong does not stop the rest
+                logger.warning("What followed: warm-up of %s failed: %s", sym, str(e)[:120])
+        if built:
+            _warm["session"] = session
+            logger.info("What followed: %d cards ready for %s", built, session)
+        else:
+            _warm["failed_at"] = time.time()
+    except Exception as e:
+        _warm["failed_at"] = time.time()
+        logger.warning("What followed: warm-up failed: %s", str(e)[:160])
+    finally:
+        _warm["running"] = False

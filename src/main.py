@@ -758,6 +758,15 @@ def _intraday_scan_loop():
             except Exception as e:
                 logger.warning("V bottoms check failed: %s", e)
 
+            # "What followed" cards (src/scanner/what_followed.py): prepared in the
+            # background once a session's bars are final, so a chart page gets
+            # them from memory.
+            try:
+                from src.scanner import what_followed
+                what_followed.maybe_warm()
+            except Exception as e:
+                logger.warning("What followed warm-up check failed: %s", e)
+
             # CLSK alerts for a possible 5% or 10% move (src/scanner/stock_alerts.py):
             # bitcoin's overnight move before the open, a wild-days heads-up in
             # the morning, the live move in the session. Runs at any hour.

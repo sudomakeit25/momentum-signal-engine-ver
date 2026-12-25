@@ -17,6 +17,41 @@ from src.scanner import what_followed as wf
 ET = ZoneInfo("America/New_York")
 
 
+class FakeRedis:
+    """What btc_open._redis_call hands the code: get and set on a dict."""
+
+    def __init__(self):
+        self.data, self.gets, self.sets, self.fail_get, self.fail_set = {}, 0, 0, False, False
+
+    def get(self, key):
+        self.gets += 1
+        if self.fail_get:
+            raise ConnectionError("redis down: read")
+        return self.data.get(key)
+
+    def set(self, key, value, **kw):
+        if self.fail_set:
+            raise ConnectionError("redis down: write")
+        self.sets += 1
+        self.data[key] = value
+        return True
+
+
+@pytest.fixture(autouse=True)
+def store(monkeypatch):
+    """Every test here gets its own store and empty memory. (The shared setup
+    already blanks the real store's address; this gives the code one to use.)"""
+    from src.scanner import btc_open
+    redis = FakeRedis()
+    monkeypatch.setattr(btc_open, "_redis_call", lambda fn: fn(redis))
+    monkeypatch.setattr(wf, "_cache", {})
+    monkeypatch.setattr(wf, "_calendar", {})
+    monkeypatch.setattr(wf, "_coin_prices", {})
+    monkeypatch.setattr(wf, "_known", {})
+    monkeypatch.setattr(wf, "_warm", {"session": None, "failed_at": 0.0, "running": False})
+    return redis
+
+
 def days(n, end=date(2026, 12, 18)):
     """The last n weekdays ending at `end`, oldest first."""
     out, d = [], end
@@ -334,6 +369,23 @@ class TestWalkForward:
         assert deep["green_low"] > deep["usual_pct"] and deep["against_usual"] == "above"
         assert by["middle"]["against_usual"] in ("within", "below")      # the middle has no rule planted
 
+    def test_a_group_is_judged_against_the_plain_share_known_at_the_time(self):
+        """Not against the share of green days in the checked window itself, which was not known then.
+        A stock that went up most days for years and then mostly down has a plain share well above
+        what the checked days turned out to be."""
+        rng = np.random.default_rng(41)
+        moves = [abs(m) if rng.random() < 0.75 else -abs(m) for m in rng.normal(0, 3, 700)]
+        moves += [abs(m) if rng.random() < 0.30 else -abs(m) for m in rng.normal(0, 3, 500)]
+        f = wf.study_frame(closes_from(moves), {})
+        c, w = wf.check(f), wf.walk(f)
+        usual = np.array(w["usual"][-wf.CHECK_SESSIONS:])
+        buckets = np.array(w["bucket"][-wf.CHECK_SESSIONS:], dtype=object)
+        assert c["green_pct"] < 40 and usual.mean() * 100 > 50          # the two are far apart here
+        for g in c["by_group"]:
+            if g["sessions"]:
+                assert g["usual_pct"] == round(float(usual[buckets == g["bucket"]].mean()) * 100, 1)
+                assert g["usual_pct"] > c["green_pct"] + 10
+
     def test_a_group_is_counted_as_it_was_cut_at_the_time(self):
         f = wf.study_frame(closes_from(noise(900, seed=8)), {})
         c, w = wf.check(f), wf.walk(f)
@@ -546,17 +598,23 @@ def test_the_page_draws_the_card_for_exactly_the_stocks_the_server_covers():
 @pytest.fixture
 def served(monkeypatch):
     """what_followed with the data layer replaced: counts fetches, answers what the test set."""
-    monkeypatch.setattr(wf, "_cache", {})
     closes, coin = planted(700, seed=7, after_deep_fall=lambda k: 4.0)
-    state = {"fetches": 0, "fail": False, "closes": closes, "coin": coin}
+    state = {"fetches": 0, "fail": False, "busy": False, "closes": closes, "coin": coin, "newer": True, "waits": []}
 
-    def fetch(symbol, coin_name, now):
+    def fetch(symbol, coin_name, now, wait=wf.BUILD_WAIT):
+        from src import heavy
         state["fetches"] += 1
+        state["waits"].append(wait)
+        if state["busy"]:
+            raise heavy.Busy("what followed")
         if state["fail"]:
             raise ConnectionError("alpaca down")
         return pd.Series(state["closes"]), state["coin"]
 
     monkeypatch.setattr(wf, "_fetch", fetch)
+    # whether a session after the card's last one has finished: the test says (default: yes, so a card past
+    # its keep time is built again)
+    monkeypatch.setattr(wf, "_newer_session_finished", lambda last, now_et: state["newer"])
     return state
 
 
@@ -605,36 +663,59 @@ class TestTheAnswer:
         assert out["ok"] is False and out["note"] == wf.BUSY and out["retry"] is True and served["fetches"] == 0
         assert wf.what_followed("CLSK")["ok"] is True                    # nothing was kept from the busy answer
 
-    def test_while_another_heavy_step_runs_the_answer_is_to_try_again_and_nothing_is_kept(self, served, monkeypatch):
-        """The build reads tens of megabytes on a server that has been killed for stacked peaks."""
+    def test_while_another_heavy_step_runs_the_answer_is_to_try_again_and_nothing_is_kept(self, served):
+        served["busy"] = True
+        out = wf.what_followed("CLSK")
+        assert out["ok"] is False and out["note"] == wf.BUSY and out["retry"] is True
+        served["busy"] = False
+        assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 2      # nothing was kept from the busy answer
+
+    def test_a_card_is_kept_until_a_newer_session_has_finished(self, served, monkeypatch):
+        """It was built again every 30 minutes although it changes once a session."""
+        first = wf.what_followed("CLSK")
+        served["newer"] = False
+        real = wf.time.time
+        monkeypatch.setattr(wf.time, "time", lambda: real() + 5 * wf._TTL)
+        assert wf.what_followed("CLSK") is first and served["fetches"] == 1
+        monkeypatch.setattr(wf.time, "time", lambda: real() + 50 * wf._TTL)
+        assert wf.what_followed("CLSK") is first and served["fetches"] == 1
+        served["newer"] = True                                           # the next session's bars are final
+        monkeypatch.setattr(wf.time, "time", lambda: real() + 100 * wf._TTL)
+        assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 2
+
+    def test_a_failed_answer_is_never_kept_as_current(self, served, monkeypatch):
+        served["fail"] = True
+        wf.what_followed("CLSK")
+        served["fail"], served["newer"] = False, False
+        real = wf.time.time
+        monkeypatch.setattr(wf.time, "time", lambda: real() + wf._FAILED_TTL + 5)
+        assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 2
+
+    def test_the_background_waits_longer_for_another_build_than_a_request_does(self, served, monkeypatch):
         import threading
-        from src import heavy
         monkeypatch.setattr(wf, "BUILD_WAIT", 0.05)
+        monkeypatch.setattr(wf, "BACKGROUND_WAIT", 5)
         held, done = threading.Event(), threading.Event()
 
-        def another_step():                                              # in its own thread: the guard is re-entrant
-            with heavy._lock:
+        def another_build():
+            with wf._build_lock:
                 held.set()
-                done.wait(5)
+                done.wait(0.4)
 
-        step = threading.Thread(target=another_step)
-        step.start()
+        builder = threading.Thread(target=another_build)
+        builder.start()
         assert held.wait(2)
         try:
-            out = wf.what_followed("CLSK")
+            assert wf.what_followed("CLSK")["note"] == wf.BUSY            # a request gives up
+            assert wf.what_followed("CLSK", wait=None)["ok"] is True      # the background waits for its turn
         finally:
             done.set()
-            step.join()
-        assert out["ok"] is False and out["note"] == wf.BUSY and out["retry"] is True and served["fetches"] == 0
-        assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 1
+            builder.join()
 
-    def test_the_build_runs_as_a_heavy_step(self, served, monkeypatch):
-        from src import heavy
-        ran = []
-        real = heavy.try_run
-        monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append((name, wait)) or real(name, wait, fn, *a, **k))
-        assert wf.what_followed("CLSK")["ok"] is True
-        assert ran == [("what followed", wf.BUILD_WAIT)]
+    def test_a_request_gives_the_guard_a_short_wait_and_the_background_takes_its_turn(self, served):
+        wf.what_followed("CLSK")
+        wf.what_followed("MARA", wait=None)
+        assert served["waits"] == [wf.BUILD_WAIT, None]
 
     def test_a_request_that_waited_for_another_requests_build_uses_it(self, served):
         import threading
@@ -701,8 +782,6 @@ class TestFetch:
         monkeypatch.setattr(client, "get_bars", lambda symbol, days=0, **kw: state["bars"])
         monkeypatch.setattr(wf, "_session_closes", closes_for)
         monkeypatch.setattr(wf, "_coin_raw", coin_raw)
-        monkeypatch.setattr(wf, "_calendar", {})
-        monkeypatch.setattr(wf, "_coin_prices", {})
         monkeypatch.setattr(rp, "_in_progress", lambda last, now=None: state["in_progress"])
         return state
 
@@ -739,14 +818,147 @@ class TestFetch:
         wf._fetch("BMNR", "ETH/USD", None)
         assert [c[0] for c in alpaca["coin"]] == ["BTC/USD", "ETH/USD"] and len(alpaca["calendar"]) == 1
 
-    def test_a_new_completed_session_is_read_for_once(self, alpaca):
+    def test_a_new_completed_session_reads_only_its_own_hours(self, alpaca):
+        """Five years were read again for every new session."""
         alpaca["in_progress"] = True                                     # 12-24 still under way: read up to 12-23
         wf._fetch("CLSK", "BTC/USD", None)
         alpaca["in_progress"] = False                                    # 12-24 has closed
         coin = wf._fetch("CLSK", "BTC/USD", None)[1]
         assert date(2026, 12, 24) in coin and len(alpaca["coin"]) == 2 and len(alpaca["calendar"]) == 2
+        _coin, start, end = alpaca["coin"][1]
+        # the second read spans the session with no bar (still recent, asked again) to the new close: days, not years
+        assert start >= datetime(2026, 12, 17, 13, tzinfo=ET) and end <= datetime(2026, 12, 24, 14, tzinfo=ET)
         wf._fetch("MARA", "BTC/USD", None)
         assert len(alpaca["coin"]) == 2
+
+    def test_after_a_restart_nothing_already_stored_is_read_again(self, alpaca, store, monkeypatch):
+        first = wf._fetch("CLSK", "BTC/USD", None)[1]
+        assert store.sets == 1 and len(alpaca["coin"]) == 1
+        alpaca["no_bar_on"] = None                                       # (the one gap is old news by then)
+        monkeypatch.setattr(wf, "RETRY_GAP_DAYS", 0)
+        for name in ("_calendar", "_coin_prices", "_known"):             # the server restarted: memory is empty
+            monkeypatch.setattr(wf, name, {})
+        again = wf._fetch("CLSK", "BTC/USD", None)[1]
+        assert again == first and len(alpaca["coin"]) == 1               # read from the store, not from the bars
+        assert store.sets == 1                                           # and nothing new to store
+
+    def test_a_session_the_coin_had_no_bar_for_is_asked_again_only_while_recent(self, alpaca, monkeypatch):
+        gap = alpaca["no_bar_on"]
+        wf._fetch("CLSK", "BTC/USD", None)
+        monkeypatch.setattr(wf, "_coin_prices", {})                      # the same window, worked out again
+        wf._fetch("CLSK", "BTC/USD", None)
+        assert len(alpaca["coin"]) == 2                                  # eight days old or less: asked again
+        monkeypatch.setattr(wf, "RETRY_GAP_DAYS", 1)
+        monkeypatch.setattr(wf, "_coin_prices", {})
+        coin = wf._fetch("CLSK", "BTC/USD", None)[1]
+        assert len(alpaca["coin"]) == 2 and gap not in coin              # older than that: left alone
+
+    def test_a_gap_that_fills_later_is_taken(self, alpaca, monkeypatch):
+        gap = alpaca["no_bar_on"]
+        assert gap not in wf._fetch("CLSK", "BTC/USD", None)[1]
+        alpaca["no_bar_on"] = None
+        monkeypatch.setattr(wf, "_coin_prices", {})
+        assert gap in wf._fetch("CLSK", "BTC/USD", None)[1]
+
+    @pytest.mark.parametrize("stored", ["{not json", "[1, 2]", '"text"', '{"2026-12-23": "n/a", "not a date": 5}'])
+    def test_a_store_that_cannot_be_read_as_prices_is_read_from_the_bars_again(self, alpaca, store, stored):
+        store.data[wf.STORE_KEY + "BTC/USD"] = stored
+        coin = wf._fetch("CLSK", "BTC/USD", None)[1]
+        assert len(coin) == 7 and len(alpaca["coin"]) == 1
+        import json
+        healed = json.loads(store.data[wf.STORE_KEY + "BTC/USD"])        # and it is written over with what was read
+        assert healed["2026-12-23"] == 1000.0 * 23 + 16 and healed[alpaca["no_bar_on"].isoformat()] is None
+
+    @pytest.mark.parametrize("broken", ["fail_get", "fail_set"])
+    def test_a_store_that_is_down_does_not_fail_the_card(self, alpaca, store, broken):
+        setattr(store, broken, True)
+        assert len(wf._fetch("CLSK", "BTC/USD", None)[1]) == 7
+
+    def test_days_older_than_the_window_are_dropped_when_the_prices_are_stored(self, alpaca, store):
+        import json
+        store.data[wf.STORE_KEY + "BTC/USD"] = json.dumps({"2015-01-02": 300.0, "2026-12-15": 15016.0})
+        wf._fetch("CLSK", "BTC/USD", None)
+        kept = json.loads(store.data[wf.STORE_KEY + "BTC/USD"])
+        assert "2015-01-02" not in kept and kept["2026-12-15"] == 15016.0 and len(kept) == 8
+
+    def test_stored_prices_are_used_as_stored(self, alpaca, store):
+        import json
+        store.data[wf.STORE_KEY + "BTC/USD"] = json.dumps({d.isoformat(): 42.0 for d in alpaca["days"]})
+        coin = wf._fetch("CLSK", "BTC/USD", None)[1]
+        assert set(coin.values()) == {42.0} and alpaca["coin"] == []     # nothing was asked of the bars
+
+    def test_a_halted_stock_does_not_make_the_others_read_again(self, alpaca, monkeypatch):
+        """One stock whose last session is older made the shared reads flip between two dates."""
+        from src.data import client
+        alpaca["no_bar_on"] = None
+        full, short = alpaca["bars"], alpaca["bars"].iloc[:-2]            # the halted stock's bars end two sessions earlier
+        by_symbol = {"CLSK": full, "MARA": full, "RIOT": short}
+        monkeypatch.setattr(client, "get_bars", lambda symbol, days=0, **kw: by_symbol[symbol])
+        for symbol in ("CLSK", "MARA", "RIOT", "CLSK", "MARA", "RIOT"):
+            wf._fetch(symbol, "BTC/USD", None)
+        assert len(alpaca["calendar"]) == 2                              # one per window, not one per switch
+        assert len(alpaca["coin"]) == 1                                  # the halted stock's window is inside what was read
+
+    def test_only_the_newest_windows_are_kept_in_memory(self, alpaca, monkeypatch):
+        monkeypatch.setattr(wf, "KEEP_WINDOWS", 2)
+        from src.data import client
+        full = alpaca["bars"]
+        for cut in (3, 2, 1, 0):
+            monkeypatch.setattr(client, "get_bars", lambda symbol, days=0, **kw: full.iloc[:len(full) - cut] if cut else full)
+            wf._fetch("CLSK", "BTC/USD", None)
+        assert len(wf._calendar) == 2 and len(wf._coin_prices) == 2
+        assert max(wf._calendar) == alpaca["days"][-1]
+
+    def test_the_coin_read_is_a_heavy_step_and_the_daily_bars_are_not(self, alpaca, monkeypatch):
+        from src import heavy
+        ran = []
+        real = heavy.try_run
+        monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append((name, wait)) or real(name, wait, fn, *a, **k))
+        wf._fetch("CLSK", "BTC/USD", None)
+        assert ran == [("what followed", wf.BUILD_WAIT)]
+        wf._fetch("MARA", "BTC/USD", None)                               # the coin is in memory: no heavy step at all
+        assert ran == [("what followed", wf.BUILD_WAIT)]
+
+    def test_while_another_heavy_step_runs_a_first_read_gives_up_and_a_stock_whose_coin_is_read_does_not(self, alpaca, monkeypatch):
+        import threading
+        from src import heavy
+        held, done = threading.Event(), threading.Event()
+
+        def another_step():                                              # in its own thread: the guard is re-entrant
+            with heavy._lock:
+                held.set()
+                done.wait(10)
+
+        step = threading.Thread(target=another_step)
+        step.start()
+        assert held.wait(2)
+        try:
+            with pytest.raises(heavy.Busy):
+                wf._fetch("CLSK", "BTC/USD", None, 0.05)
+            assert alpaca["coin"] == []
+        finally:
+            done.set()
+            step.join()
+        wf._fetch("CLSK", "BTC/USD", None, 0.05)
+        step = threading.Thread(target=another_step)
+        held.clear()
+        done.clear()
+        step.start()
+        assert held.wait(2)
+        try:
+            assert len(wf._fetch("MARA", "BTC/USD", None, 0.05)[1]) == 7  # answered from memory while the guard is held
+        finally:
+            done.set()
+            step.join()
+
+    def test_the_background_read_takes_its_turn_for_the_guard(self, alpaca, monkeypatch):
+        from src import heavy
+        ran = []
+        real = heavy.run
+        monkeypatch.setattr(heavy, "run", lambda name, fn, *a, **k: ran.append(name) or real(name, fn, *a, **k))
+        monkeypatch.setattr(heavy, "try_run", lambda *a, **k: pytest.fail("a background read must not give up"))
+        wf._fetch("CLSK", "BTC/USD", None, None)
+        assert ran == ["what followed"]
 
     def test_a_failed_read_of_the_coin_is_not_kept(self, alpaca):
         alpaca["fail_coin"] = True
@@ -772,10 +984,185 @@ def test_the_coins_bars_are_read_a_year_at_a_time_and_every_session_is_covered(m
         return [bar(c, float(i + 1), 0.0) for i, (x, c) in enumerate(closes_at.items()) if start <= c <= end]
 
     monkeypatch.setattr(wf, "_coin_raw", coin_raw)
-    monkeypatch.setattr(wf, "_coin_prices", {})
     prices = wf._coin_closes("BTC/USD", sessions[-1], closes_at)
     assert set(prices) == set(sessions)                                   # no session falls between two reads
     assert prices[sessions[0]] == 1.0 and prices[sessions[-1]] == 1250.0
     assert 5 <= len(asked) <= 6
     assert all((end - start).days <= wf.COIN_CHUNK_DAYS + 1 for start, end in asked)
     assert all(a[1] < b[0] for a, b in zip(asked, asked[1:]))             # the reads do not overlap
+
+
+
+class TestTheCalendarRead:
+    def test_the_closes_are_new_york_times_and_the_request_has_a_time_limit(self, monkeypatch):
+        sent = []
+
+        class Session:
+            def request(self, method, url, **opts):
+                sent.append(opts)
+
+        class Day:
+            def __init__(self, day, close):
+                self.date, self.close = day, close
+
+        class Client:
+            _session = Session()
+
+            def get_calendar(self, request):
+                self._session.request("GET", "calendar")                 # as the library does
+                return [Day(date(2026, 12, 23), datetime(2026, 12, 23, 16, 0)),          # naive: New York time
+                        Day(date(2026, 12, 24), datetime(2026, 12, 24, 18, 0, tzinfo=ZoneInfo("UTC")))]
+
+        from src.data import client
+        monkeypatch.setattr(client, "_get_trading_client", lambda: Client())
+        closes = wf._session_closes(date(2026, 12, 1), date(2026, 12, 24))
+        assert closes[date(2026, 12, 23)] == datetime(2026, 12, 23, 16, 0, tzinfo=ET)
+        assert closes[date(2026, 12, 24)] == datetime(2026, 12, 24, 13, 0, tzinfo=ET)    # 18:00 UTC is 13:00 in New York
+        assert all(c.tzinfo is not None for c in closes.values())
+        assert sent == [{"timeout": wf.CALENDAR_TIMEOUT}]
+
+
+class TestWhetherANewerSessionFinished:
+    """A card is kept until a session after its last one has finished (the shared setup makes every
+    weekday a session that closes at 16:00; a daily bar is final 31 minutes after the close)."""
+
+    FRIDAY = date(2026, 12, 18)
+
+    @pytest.mark.parametrize("now, finished", [
+        (datetime(2026, 12, 18, 20, 0, tzinfo=ET), False),               # the same evening
+        (datetime(2026, 12, 19, 12, 0, tzinfo=ET), False),               # Saturday
+        (datetime(2026, 12, 21, 10, 0, tzinfo=ET), False),               # Monday, under way
+        (datetime(2026, 12, 21, 16, 30, tzinfo=ET), False),              # closed, its bar not final yet
+        (datetime(2026, 12, 21, 16, 32, tzinfo=ET), True),
+        (datetime(2026, 12, 22, 9, 0, tzinfo=ET), True),
+    ])
+    def test_it_is_the_next_sessions_final_bar_that_counts(self, now, finished):
+        assert wf._newer_session_finished(self.FRIDAY, now) is finished
+
+    def test_a_holiday_is_not_a_session(self, calendar):
+        calendar({date(2026, 12, 21): None})                             # the market is shut on Monday
+        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 20, 0, tzinfo=ET)) is False
+        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 22, 16, 32, tzinfo=ET)) is True
+
+    def test_an_early_close_is_final_earlier(self, calendar):
+        from datetime import time as clock
+        calendar({date(2026, 12, 21): clock(13, 0)})
+        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 13, 30, tzinfo=ET)) is False
+        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 13, 32, tzinfo=ET)) is True
+
+    def test_a_card_from_long_ago_is_built_again_without_asking(self, monkeypatch):
+        from src.data import sessions
+        monkeypatch.setattr(sessions, "close_of", lambda day: pytest.fail("no need to ask"))
+        assert wf._newer_session_finished(date(2026, 11, 1), datetime(2026, 12, 21, 10, 0, tzinfo=ET)) is True
+
+    def test_when_the_calendar_cannot_be_read_the_card_is_built_again(self, monkeypatch):
+        from src.data import sessions
+
+        def broken(day):
+            raise ConnectionError("calendar down")
+
+        monkeypatch.setattr(sessions, "close_of", broken)
+        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 10, 0, tzinfo=ET)) is True
+
+    def test_only_a_good_card_with_a_date_can_be_current(self):
+        now = datetime(2026, 12, 19, 12, 0, tzinfo=ET)
+        assert wf._still_current({"ok": True, "last_date": "2026-12-18"}, now) is True
+        assert wf._still_current({"ok": False, "last_date": "2026-12-18"}, now) is False
+        assert wf._still_current({"ok": True}, now) is False
+        assert wf._still_current({"ok": True, "last_date": "not a date"}, now) is False
+
+
+class TestWarmUp:
+    """The background loop prepares the cards once a session's bars are final, at a quiet time."""
+
+    @pytest.fixture
+    def loop(self, monkeypatch):
+        from src import heavy
+        from src.scanner import v_bottoms
+        state = {"busy": False, "session": date(2026, 12, 23), "built": [], "ok": True, "skip": False, "threads": []}
+        monkeypatch.setattr(v_bottoms, "is_busy", lambda now_et: state["busy"])
+        monkeypatch.setattr(v_bottoms, "last_session", lambda now_et: state["session"])
+        monkeypatch.setattr(heavy, "should_skip", lambda name: state["skip"])
+
+        def card(symbol, now=None, wait=wf.BUILD_WAIT):
+            state["built"].append((symbol, wait))
+            return {"symbol": symbol, "covered": True, "ok": state["ok"]}
+
+        monkeypatch.setattr(wf, "what_followed", card)
+
+        class Now:                                                       # threads run at once, in line, so the test can look after
+            def __init__(self, target, args=(), **kw):
+                self.target, self.args = target, args
+
+            def start(self):
+                state["threads"].append(1)
+                self.target(*self.args)
+
+        monkeypatch.setattr(wf.threading, "Thread", Now)
+        return state
+
+    def test_every_covered_stock_is_prepared_once_for_a_finished_session(self, loop):
+        assert wf.maybe_warm() is True
+        assert [s for s, _ in loop["built"]] == wf.covered_symbols() and len(loop["built"]) == 16
+        assert all(wait is None for _, wait in loop["built"])           # the background takes its turn for the locks
+        assert wf.maybe_warm() is False and len(loop["built"]) == 16     # the same session: nothing more to do
+
+    def test_the_next_finished_session_is_prepared_again(self, loop):
+        wf.maybe_warm()
+        loop["session"] = date(2026, 12, 24)
+        assert wf.maybe_warm() is True and len(loop["built"]) == 32
+
+    def test_not_during_market_hours(self, loop):
+        loop["busy"] = True
+        assert wf.maybe_warm() is False and loop["built"] == []
+        loop["busy"] = False
+        assert wf.maybe_warm() is True
+
+    def test_not_while_one_is_running(self, loop):
+        wf._warm["running"] = True
+        assert wf.maybe_warm() is False and loop["built"] == []
+
+    def test_when_no_session_is_known_nothing_is_started(self, loop):
+        loop["session"] = None
+        assert wf.maybe_warm() is False and loop["threads"] == []
+
+    def test_a_warm_up_that_built_nothing_is_not_tried_again_for_a_while(self, loop, monkeypatch):
+        loop["ok"] = False
+        assert wf.maybe_warm() is True and wf._warm["session"] is None
+        loop["ok"] = True
+        assert wf.maybe_warm() is False                                  # backing off
+        real = wf.time.time
+        monkeypatch.setattr(wf.time, "time", lambda: real() + wf.WARM_RETRY + 5)
+        assert wf.maybe_warm() is True and wf._warm["session"] == date(2026, 12, 23)
+
+    def test_with_memory_high_it_waits_for_the_next_cycle(self, loop):
+        loop["skip"] = True
+        assert wf.maybe_warm() is True and loop["built"] == [] and wf._warm["session"] is None
+        loop["skip"] = False
+        assert wf.maybe_warm() is True and len(loop["built"]) == 16      # no back-off: nothing had failed
+
+    def test_one_stock_going_wrong_does_not_stop_the_rest(self, loop, monkeypatch):
+        def card(symbol, now=None, wait=wf.BUILD_WAIT):
+            loop["built"].append((symbol, wait))
+            if symbol == "MARA":
+                raise RuntimeError("one stock went wrong")
+            return {"symbol": symbol, "ok": symbol != "RIOT"}
+
+        monkeypatch.setattr(wf, "what_followed", card)
+        wf.maybe_warm()
+        assert len(loop["built"]) == 16                                  # every stock was tried
+        assert wf._warm["running"] is False and wf._warm["session"] == date(2026, 12, 23)
+
+    def test_a_broken_check_never_raises(self, loop, monkeypatch):
+        from src.scanner import v_bottoms
+
+        def broken(now_et):
+            raise RuntimeError("calendar down")
+
+        monkeypatch.setattr(v_bottoms, "last_session", broken)
+        assert wf.maybe_warm() is False and wf._warm["running"] is False
+
+    def test_the_background_loop_calls_it(self):
+        import pathlib
+        source = (pathlib.Path(__file__).resolve().parents[1] / "src/main.py").read_text()
+        assert source.count("what_followed.maybe_warm()") == 1
