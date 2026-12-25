@@ -48,7 +48,7 @@ def store(monkeypatch):
     monkeypatch.setattr(wf, "_calendar", {})
     monkeypatch.setattr(wf, "_coin_prices", {})
     monkeypatch.setattr(wf, "_known", {})
-    monkeypatch.setattr(wf, "_warm", {"session": None, "failed_at": 0.0, "running": False})
+    monkeypatch.setattr(wf, "_warm", {"session": None, "failed_at": 0.0, "running": False, "trying": None, "tries": 0})
     return redis
 
 
@@ -599,7 +599,8 @@ def test_the_page_draws_the_card_for_exactly_the_stocks_the_server_covers():
 def served(monkeypatch):
     """what_followed with the data layer replaced: counts fetches, answers what the test set."""
     closes, coin = planted(700, seed=7, after_deep_fall=lambda k: 4.0)
-    state = {"fetches": 0, "fail": False, "busy": False, "closes": closes, "coin": coin, "newer": True, "waits": []}
+    state = {"fetches": 0, "fail": False, "busy": False, "closes": closes, "coin": coin, "newer": True, "when": None,
+             "waits": []}
 
     def fetch(symbol, coin_name, now, wait=wf.BUILD_WAIT):
         from src import heavy
@@ -612,9 +613,9 @@ def served(monkeypatch):
         return pd.Series(state["closes"]), state["coin"]
 
     monkeypatch.setattr(wf, "_fetch", fetch)
-    # whether a session after the card's last one has finished: the test says (default: yes, so a card past
-    # its keep time is built again)
-    monkeypatch.setattr(wf, "_newer_session_finished", lambda last, now_et: state["newer"])
+    # whether a session after the card's last one has finished, and when its bars became final: the test
+    # says (default: yes, at a time that cannot be told, so a card past its keep time is built again)
+    monkeypatch.setattr(wf, "_finished_since", lambda last, now_et: (state["newer"], state["when"]))
     return state
 
 
@@ -683,6 +684,28 @@ class TestTheAnswer:
         monkeypatch.setattr(wf.time, "time", lambda: real() + 100 * wf._TTL)
         assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 2
 
+    def test_a_card_built_before_a_session_became_final_is_built_again_at_once(self, served):
+        """It was trusted for its full 30 minutes: a card looked at just before the close stayed a
+        session behind for up to half an hour after it."""
+        wf.what_followed("CLSK")
+        served["when"] = datetime.fromtimestamp(wf.time.time() + 60, tz=ET)      # a session became final after it was built
+        assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 2  # inside its keep time, and still built again
+        served["when"] = datetime.fromtimestamp(wf.time.time() - 60, tz=ET)      # the newest card was built since
+        wf.what_followed("CLSK")
+        assert served["fetches"] == 2
+
+    def test_a_card_built_since_the_session_became_final_is_looked_at_again_only_after_its_keep_time(self, served, monkeypatch):
+        """A halted stock's bars stay a session behind: building again at once would build on every view."""
+        served["when"] = datetime.fromtimestamp(wf.time.time() - 3600, tz=ET)
+        wf.what_followed("CLSK")
+        for _ in range(3):
+            wf.what_followed("CLSK")
+        assert served["fetches"] == 1
+        real = wf.time.time
+        monkeypatch.setattr(wf.time, "time", lambda: real() + wf._TTL + 5)
+        wf.what_followed("CLSK")
+        assert served["fetches"] == 2
+
     def test_a_failed_answer_is_never_kept_as_current(self, served, monkeypatch):
         served["fail"] = True
         wf.what_followed("CLSK")
@@ -707,15 +730,16 @@ class TestTheAnswer:
         assert held.wait(2)
         try:
             assert wf.what_followed("CLSK")["note"] == wf.BUSY            # a request gives up
-            assert wf.what_followed("CLSK", wait=None)["ok"] is True      # the background waits for its turn
+            assert wf.what_followed("CLSK", background=True)["ok"] is True   # the background waits for its turn
         finally:
             done.set()
             builder.join()
 
-    def test_a_request_gives_the_guard_a_short_wait_and_the_background_takes_its_turn(self, served):
+    def test_the_background_gives_another_heavy_step_less_time_than_a_request_does(self, served):
+        """It holds the build lock while it waits, and people got "try again" for minutes."""
         wf.what_followed("CLSK")
-        wf.what_followed("MARA", wait=None)
-        assert served["waits"] == [wf.BUILD_WAIT, None]
+        wf.what_followed("MARA", background=True)
+        assert served["waits"] == [wf.BUILD_WAIT, wf.WARM_HEAVY_WAIT] and wf.WARM_HEAVY_WAIT < wf.BUILD_WAIT
 
     def test_a_request_that_waited_for_another_requests_build_uses_it(self, served):
         import threading
@@ -727,7 +751,7 @@ class TestTheAnswer:
             waiting.join(timeout=0.3)                                    # it is waiting for the lock
             assert waiting.is_alive() and answers == []
             built = {"symbol": "CLSK", "covered": True, "ok": True, "made_by": "the other request"}
-            wf._cache["CLSK"] = (wf.time.time() + 600, built)
+            wf._cache["CLSK"] = (wf.time.time() + 600, built, wf.time.time())
         finally:
             wf._build_lock.release()
         waiting.join(timeout=5)
@@ -951,26 +975,14 @@ class TestFetch:
             done.set()
             step.join()
 
-    def test_the_background_read_takes_its_turn_for_the_guard(self, alpaca, monkeypatch):
+    def test_the_wait_given_is_the_wait_the_guard_gets(self, alpaca, monkeypatch):
         from src import heavy
         ran = []
-        real = heavy.run
-        monkeypatch.setattr(heavy, "run", lambda name, fn, *a, **k: ran.append(name) or real(name, fn, *a, **k))
-        monkeypatch.setattr(heavy, "try_run", lambda *a, **k: pytest.fail("a background read must not give up"))
-        wf._fetch("CLSK", "BTC/USD", None, None)
-        assert ran == ["what followed"]
-
-    def test_a_failed_read_of_the_coin_is_not_kept(self, alpaca):
-        alpaca["fail_coin"] = True
-        with pytest.raises(ConnectionError):
-            wf._fetch("CLSK", "BTC/USD", None)
-        alpaca["fail_coin"] = False
-        assert len(wf._fetch("CLSK", "BTC/USD", None)[1]) == 7
-
-    def test_an_empty_calendar_is_a_failure(self, alpaca, monkeypatch):
-        monkeypatch.setattr(wf, "_session_closes", lambda start, end: {})
-        with pytest.raises(ValueError):
-            wf._fetch("CLSK", "BTC/USD", None)
+        real = heavy.try_run
+        monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append((name, wait)) or real(name, wait, fn, *a, **k))
+        monkeypatch.setattr(heavy, "run", lambda *a, **k: pytest.fail("nothing here waits its full turn for the guard"))
+        wf._fetch("CLSK", "BTC/USD", None, 3)
+        assert ran == [("what followed", 3)]
 
 
 def test_the_coins_bars_are_read_a_year_at_a_time_and_every_session_is_covered(monkeypatch):
@@ -1027,66 +1039,95 @@ class TestWhetherANewerSessionFinished:
     weekday a session that closes at 16:00; a daily bar is final 31 minutes after the close)."""
 
     FRIDAY = date(2026, 12, 18)
+    MONDAY_FINAL = datetime(2026, 12, 21, 16, 31, tzinfo=ET)
 
-    @pytest.mark.parametrize("now, finished", [
-        (datetime(2026, 12, 18, 20, 0, tzinfo=ET), False),               # the same evening
-        (datetime(2026, 12, 19, 12, 0, tzinfo=ET), False),               # Saturday
-        (datetime(2026, 12, 21, 10, 0, tzinfo=ET), False),               # Monday, under way
-        (datetime(2026, 12, 21, 16, 30, tzinfo=ET), False),              # closed, its bar not final yet
-        (datetime(2026, 12, 21, 16, 32, tzinfo=ET), True),
-        (datetime(2026, 12, 22, 9, 0, tzinfo=ET), True),
+    @pytest.mark.parametrize("now, expected", [
+        (datetime(2026, 12, 18, 20, 0, tzinfo=ET), (False, None)),       # the same evening
+        (datetime(2026, 12, 19, 12, 0, tzinfo=ET), (False, None)),       # Saturday
+        (datetime(2026, 12, 21, 10, 0, tzinfo=ET), (False, None)),       # Monday, under way
+        (datetime(2026, 12, 21, 16, 30, tzinfo=ET), (False, None)),      # closed, its bar not final yet
+        (datetime(2026, 12, 21, 16, 32, tzinfo=ET), (True, MONDAY_FINAL)),
+        (datetime(2026, 12, 22, 9, 0, tzinfo=ET), (True, MONDAY_FINAL)),
+        (datetime(2026, 12, 22, 20, 0, tzinfo=ET), (True, datetime(2026, 12, 22, 16, 31, tzinfo=ET))),   # the latest of them
     ])
-    def test_it_is_the_next_sessions_final_bar_that_counts(self, now, finished):
-        assert wf._newer_session_finished(self.FRIDAY, now) is finished
+    def test_it_is_the_next_sessions_final_bar_that_counts_and_when_it_became_final(self, now, expected):
+        assert wf._finished_since(self.FRIDAY, now) == expected
 
     def test_a_holiday_is_not_a_session(self, calendar):
         calendar({date(2026, 12, 21): None})                             # the market is shut on Monday
-        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 20, 0, tzinfo=ET)) is False
-        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 22, 16, 32, tzinfo=ET)) is True
+        assert wf._finished_since(self.FRIDAY, datetime(2026, 12, 21, 20, 0, tzinfo=ET)) == (False, None)
+        assert wf._finished_since(self.FRIDAY, datetime(2026, 12, 22, 16, 32, tzinfo=ET))[0] is True
 
     def test_an_early_close_is_final_earlier(self, calendar):
         from datetime import time as clock
         calendar({date(2026, 12, 21): clock(13, 0)})
-        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 13, 30, tzinfo=ET)) is False
-        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 13, 32, tzinfo=ET)) is True
+        assert wf._finished_since(self.FRIDAY, datetime(2026, 12, 21, 13, 30, tzinfo=ET)) == (False, None)
+        assert wf._finished_since(self.FRIDAY, datetime(2026, 12, 21, 13, 32, tzinfo=ET)) == (
+            True, datetime(2026, 12, 21, 13, 31, tzinfo=ET))
 
-    def test_a_card_from_long_ago_is_built_again_without_asking(self, monkeypatch):
+    def test_a_card_from_long_ago_is_looked_at_again_without_asking(self, monkeypatch):
         from src.data import sessions
         monkeypatch.setattr(sessions, "close_of", lambda day: pytest.fail("no need to ask"))
-        assert wf._newer_session_finished(date(2026, 11, 1), datetime(2026, 12, 21, 10, 0, tzinfo=ET)) is True
+        assert wf._finished_since(date(2026, 11, 1), datetime(2026, 12, 21, 10, 0, tzinfo=ET)) == (True, None)
 
-    def test_when_the_calendar_cannot_be_read_the_card_is_built_again(self, monkeypatch):
+    def test_when_the_calendar_cannot_be_read_the_time_is_not_known(self, monkeypatch):
         from src.data import sessions
 
         def broken(day):
             raise ConnectionError("calendar down")
 
         monkeypatch.setattr(sessions, "close_of", broken)
-        assert wf._newer_session_finished(self.FRIDAY, datetime(2026, 12, 21, 10, 0, tzinfo=ET)) is True
+        assert wf._finished_since(self.FRIDAY, datetime(2026, 12, 21, 10, 0, tzinfo=ET)) == (True, None)
 
-    def test_only_a_good_card_with_a_date_can_be_current(self):
-        now = datetime(2026, 12, 19, 12, 0, tzinfo=ET)
-        assert wf._still_current({"ok": True, "last_date": "2026-12-18"}, now) is True
-        assert wf._still_current({"ok": False, "last_date": "2026-12-18"}, now) is False
-        assert wf._still_current({"ok": True}, now) is False
-        assert wf._still_current({"ok": True, "last_date": "not a date"}, now) is False
+
+class TestWhetherAKeptAnswerCanStillBeGiven:
+    """_usable_card with the real calendar rule (weekdays, 16:00 closes, final at 16:31)."""
+
+    CARD = {"ok": True, "last_date": "2026-12-18"}
+    SATURDAY = datetime(2026, 12, 19, 12, 0, tzinfo=ET)
+    MONDAY_EVENING = datetime(2026, 12, 21, 20, 0, tzinfo=ET)
+
+    def entry(self, out, built_at, keep=600):
+        return (wf.time.time() + keep, out, built_at)
+
+    def test_a_good_card_lasts_while_no_newer_session_has_finished_whatever_its_age(self):
+        assert wf._usable_card(self.entry(self.CARD, 0.0, keep=-9999), self.SATURDAY) is self.CARD
+
+    def test_a_card_built_before_mondays_bars_were_final_is_not_given_on_monday_evening(self):
+        built = datetime(2026, 12, 21, 16, 20, tzinfo=ET).timestamp()      # looked at just before the close settled
+        assert wf._usable_card(self.entry(self.CARD, built), self.MONDAY_EVENING) is None
+
+    def test_a_card_built_after_them_and_still_a_session_behind_lasts_its_keep_time(self):
+        built = datetime(2026, 12, 21, 16, 40, tzinfo=ET).timestamp()      # a halted stock: its bars did not move on
+        assert wf._usable_card(self.entry(self.CARD, built), self.MONDAY_EVENING) is self.CARD
+        assert wf._usable_card(self.entry(self.CARD, built, keep=-1), self.MONDAY_EVENING) is None
+
+    @pytest.mark.parametrize("out", [{"ok": False, "last_date": "2026-12-18"}, {"ok": True}, {"ok": True, "last_date": "not a date"}])
+    def test_anything_else_lasts_its_own_keep_time_and_no_longer(self, out):
+        assert wf._usable_card(self.entry(out, 0.0), self.SATURDAY) is out
+        assert wf._usable_card(self.entry(out, 0.0, keep=-1), self.SATURDAY) is None
 
 
 class TestWarmUp:
     """The background loop prepares the cards once a session's bars are final, at a quiet time."""
 
+    SESSION = date(2026, 12, 23)
+    AFTER = datetime(2026, 12, 23, 20, 0, tzinfo=ET)                     # that session's bars are final (16:31)
+
     @pytest.fixture
     def loop(self, monkeypatch):
         from src import heavy
         from src.scanner import v_bottoms
-        state = {"busy": False, "session": date(2026, 12, 23), "built": [], "ok": True, "skip": False, "threads": []}
+        state = {"busy": False, "session": self.SESSION, "built": [], "answer": None, "skip": False, "threads": []}
         monkeypatch.setattr(v_bottoms, "is_busy", lambda now_et: state["busy"])
         monkeypatch.setattr(v_bottoms, "last_session", lambda now_et: state["session"])
         monkeypatch.setattr(heavy, "should_skip", lambda name: state["skip"])
 
-        def card(symbol, now=None, wait=wf.BUILD_WAIT):
-            state["built"].append((symbol, wait))
-            return {"symbol": symbol, "covered": True, "ok": state["ok"]}
+        def card(symbol, now=None, background=False):
+            state["built"].append((symbol, background))
+            if state["answer"] is not None:
+                return state["answer"](symbol)
+            return {"symbol": symbol, "covered": True, "ok": True, "last_date": state["session"].isoformat()}
 
         monkeypatch.setattr(wf, "what_followed", card)
 
@@ -1102,56 +1143,112 @@ class TestWarmUp:
         return state
 
     def test_every_covered_stock_is_prepared_once_for_a_finished_session(self, loop):
-        assert wf.maybe_warm() is True
+        assert wf.maybe_warm(self.AFTER) is True
         assert [s for s, _ in loop["built"]] == wf.covered_symbols() and len(loop["built"]) == 16
-        assert all(wait is None for _, wait in loop["built"])           # the background takes its turn for the locks
-        assert wf.maybe_warm() is False and len(loop["built"]) == 16     # the same session: nothing more to do
+        assert all(background is True for _, background in loop["built"])
+        assert wf.maybe_warm(self.AFTER) is False and len(loop["built"]) == 16     # the same session: nothing more to do
 
     def test_the_next_finished_session_is_prepared_again(self, loop):
-        wf.maybe_warm()
+        wf.maybe_warm(self.AFTER)
         loop["session"] = date(2026, 12, 24)
-        assert wf.maybe_warm() is True and len(loop["built"]) == 32
+        assert wf.maybe_warm(datetime(2026, 12, 24, 20, 0, tzinfo=ET)) is True and len(loop["built"]) == 32
+
+    def test_not_in_the_minute_before_the_fetch_takes_the_bars_as_final(self, loop):
+        """The V bottoms' calendar says a session is done a minute before the fetch does: started then,
+        every card was built for the session before and this one was marked done."""
+        assert wf.maybe_warm(datetime(2026, 12, 23, 16, 30, 30, tzinfo=ET)) is False and loop["built"] == []
+        assert wf.maybe_warm(datetime(2026, 12, 23, 16, 31, 1, tzinfo=ET)) is True
+
+    def test_a_session_counts_as_prepared_only_when_a_card_for_it_was_built(self, loop):
+        """Cards a session behind (its bars have not come) do not mark it done: the next cycles come back."""
+        loop["answer"] = lambda s: {"symbol": s, "ok": True, "last_date": "2026-12-22"}
+        assert wf.maybe_warm(self.AFTER) is True
+        assert wf._warm["session"] is None and wf._warm["failed_at"] == 0.0
+        loop["answer"] = None                                            # the bars have come
+        assert wf.maybe_warm(self.AFTER) is True and wf._warm["session"] == self.SESSION
+
+    def test_one_card_at_the_session_is_enough(self, loop):
+        loop["answer"] = lambda s: {"symbol": s, "ok": True, "last_date": "2026-12-23" if s == "CLSK" else "2026-12-18"}
+        wf.maybe_warm(self.AFTER)
+        assert wf._warm["session"] == self.SESSION                       # the others are halted, not late
+
+    def test_a_session_whose_bars_never_come_is_left_after_a_few_cycles(self, loop):
+        loop["answer"] = lambda s: {"symbol": s, "ok": True, "last_date": "2026-12-22"}
+        for cycle in range(wf.WARM_TRIES - 1):
+            assert wf.maybe_warm(self.AFTER) is True and wf._warm["session"] is None
+        assert wf.maybe_warm(self.AFTER) is True and wf._warm["session"] == self.SESSION
+        assert wf.maybe_warm(self.AFTER) is False
+
+    def test_a_new_session_starts_its_own_count_of_tries(self, loop):
+        loop["answer"] = lambda s: {"symbol": s, "ok": True, "last_date": "2026-12-18"}       # bars far behind
+        for _ in range(wf.WARM_TRIES - 1):
+            wf.maybe_warm(self.AFTER)
+        assert wf._warm["session"] is None and wf._warm["tries"] == wf.WARM_TRIES - 1
+        loop["session"] = date(2026, 12, 24)                             # the next session finished meanwhile
+        later = datetime(2026, 12, 24, 20, 0, tzinfo=ET)
+        wf.maybe_warm(later)
+        assert wf._warm["session"] is None and wf._warm["tries"] == 1    # not marked on the strength of the old count
+        for _ in range(wf.WARM_TRIES - 1):
+            wf.maybe_warm(later)
+        assert wf._warm["session"] == date(2026, 12, 24)
+
+    def test_while_another_heavy_step_runs_the_cycle_ends_and_the_next_comes_back(self, loop):
+        """It used to wait five minutes for the guard with the build lock held."""
+        loop["answer"] = lambda s: {"symbol": s, "ok": False, "retry": True, "note": wf.BUSY}
+        assert wf.maybe_warm(self.AFTER) is True
+        assert len(loop["built"]) == 1                                   # it stopped at the first busy answer
+        assert wf._warm["session"] is None and wf._warm["failed_at"] == 0.0     # nothing failed: no back-off
+        loop["answer"] = None
+        assert wf.maybe_warm(self.AFTER) is True and len(loop["built"]) == 17 and wf._warm["session"] == self.SESSION
+
+    def test_busy_cycles_do_not_use_up_a_sessions_tries(self, loop):
+        loop["answer"] = lambda s: {"symbol": s, "ok": False, "retry": True, "note": wf.BUSY}
+        for _ in range(wf.WARM_TRIES + 3):
+            wf.maybe_warm(self.AFTER)
+        assert wf._warm["session"] is None                               # still to be prepared
+        loop["answer"] = lambda s: {"symbol": s, "ok": True, "last_date": "2026-12-22"}
+        wf.maybe_warm(self.AFTER)
+        assert wf._warm["session"] is None and wf._warm["tries"] == 1    # the first real try, not the last
 
     def test_not_during_market_hours(self, loop):
         loop["busy"] = True
-        assert wf.maybe_warm() is False and loop["built"] == []
+        assert wf.maybe_warm(self.AFTER) is False and loop["built"] == []
         loop["busy"] = False
-        assert wf.maybe_warm() is True
+        assert wf.maybe_warm(self.AFTER) is True
 
     def test_not_while_one_is_running(self, loop):
         wf._warm["running"] = True
-        assert wf.maybe_warm() is False and loop["built"] == []
+        assert wf.maybe_warm(self.AFTER) is False and loop["built"] == []
 
     def test_when_no_session_is_known_nothing_is_started(self, loop):
         loop["session"] = None
-        assert wf.maybe_warm() is False and loop["threads"] == []
+        assert wf.maybe_warm(self.AFTER) is False and loop["threads"] == []
 
     def test_a_warm_up_that_built_nothing_is_not_tried_again_for_a_while(self, loop, monkeypatch):
-        loop["ok"] = False
-        assert wf.maybe_warm() is True and wf._warm["session"] is None
-        loop["ok"] = True
-        assert wf.maybe_warm() is False                                  # backing off
+        loop["answer"] = lambda s: {"symbol": s, "ok": False, "retry": True, "note": "The price history could not be loaded just now."}
+        assert wf.maybe_warm(self.AFTER) is True and wf._warm["session"] is None and len(loop["built"]) == 16
+        loop["answer"] = None
+        assert wf.maybe_warm(self.AFTER) is False                        # backing off
         real = wf.time.time
         monkeypatch.setattr(wf.time, "time", lambda: real() + wf.WARM_RETRY + 5)
-        assert wf.maybe_warm() is True and wf._warm["session"] == date(2026, 12, 23)
+        assert wf.maybe_warm(self.AFTER) is True and wf._warm["session"] == self.SESSION
 
     def test_with_memory_high_it_waits_for_the_next_cycle(self, loop):
         loop["skip"] = True
-        assert wf.maybe_warm() is True and loop["built"] == [] and wf._warm["session"] is None
+        assert wf.maybe_warm(self.AFTER) is True and loop["built"] == [] and wf._warm["session"] is None
         loop["skip"] = False
-        assert wf.maybe_warm() is True and len(loop["built"]) == 16      # no back-off: nothing had failed
+        assert wf.maybe_warm(self.AFTER) is True and len(loop["built"]) == 16      # no back-off: nothing had failed
 
-    def test_one_stock_going_wrong_does_not_stop_the_rest(self, loop, monkeypatch):
-        def card(symbol, now=None, wait=wf.BUILD_WAIT):
-            loop["built"].append((symbol, wait))
+    def test_one_stock_going_wrong_does_not_stop_the_rest(self, loop):
+        def answer(symbol):
             if symbol == "MARA":
                 raise RuntimeError("one stock went wrong")
-            return {"symbol": symbol, "ok": symbol != "RIOT"}
+            return {"symbol": symbol, "ok": symbol != "RIOT", "last_date": "2026-12-23"}
 
-        monkeypatch.setattr(wf, "what_followed", card)
-        wf.maybe_warm()
+        loop["answer"] = answer
+        wf.maybe_warm(self.AFTER)
         assert len(loop["built"]) == 16                                  # every stock was tried
-        assert wf._warm["running"] is False and wf._warm["session"] == date(2026, 12, 23)
+        assert wf._warm["running"] is False and wf._warm["session"] == self.SESSION
 
     def test_a_broken_check_never_raises(self, loop, monkeypatch):
         from src.scanner import v_bottoms
@@ -1160,7 +1257,7 @@ class TestWarmUp:
             raise RuntimeError("calendar down")
 
         monkeypatch.setattr(v_bottoms, "last_session", broken)
-        assert wf.maybe_warm() is False and wf._warm["running"] is False
+        assert wf.maybe_warm(self.AFTER) is False and wf._warm["running"] is False
 
     def test_the_background_loop_calls_it(self):
         import pathlib

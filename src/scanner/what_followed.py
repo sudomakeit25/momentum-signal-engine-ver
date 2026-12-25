@@ -74,11 +74,14 @@ STORE_KEY = "mse:what_followed:coin:"   # + the coin: its price at each close, k
 _TTL = 30 * 60                          # a card is looked at again this often; it is rebuilt only if a newer session has finished
 _FAILED_TTL = 90                        # a failed one is kept this long, so a retry can help soon
 BUILD_WAIT = 25                         # seconds a request waits for another request's build, or another heavy step
-BACKGROUND_WAIT = 600                   # the same for the background warm-up, which nobody is waiting on
+BACKGROUND_WAIT = 600                   # the warm-up's wait for another build, which nobody is waiting on
+WARM_HEAVY_WAIT = 5                     # and for another heavy step: it holds the build lock meanwhile, so it gives up
+                                        # soon and comes back on the next cycle (people got "try again" for minutes)
 WARM_RETRY = 1800                       # after a warm-up that built nothing, no other for this long
+WARM_TRIES = 6                          # cycles a session is tried for when its bars never come: then it is left
 BUSY = "Still being worked out; try again in a moment."
 
-_cache: dict[str, tuple[float, dict]] = {}
+_cache: dict[str, tuple[float, dict, float]] = {}       # symbol -> (kept until, the answer, when it was built)
 _build_lock = threading.Lock()
 # What every stock of one coin shares. The exchange's closes, by the window's
 # last session; the coin's price at each close of a window, by coin and last
@@ -89,7 +92,7 @@ _build_lock = threading.Lock()
 _calendar: dict[date, dict[date, datetime]] = {}
 _coin_prices: dict[tuple[str, date], dict[date, float]] = {}
 _known: dict[str, dict[date, float | None]] = {}
-_warm: dict = {"session": None, "failed_at": 0.0, "running": False}
+_warm: dict = {"session": None, "failed_at": 0.0, "running": False, "trying": None, "tries": 0}
 
 
 # --- the arithmetic (no network) --------------------------------------------
@@ -558,12 +561,11 @@ def _coin_closes(coin: str, last: date, closes_at: dict[date, datetime]) -> dict
     return prices
 
 
-def _shared(coin: str, last: date, wait: float | None) -> dict[date, float]:
+def _shared(coin: str, last: date, wait: float) -> dict[date, float]:
     """The coin's prices for the window ending at `last`: from memory, else
     read as a heavy step (one at a time on this server: stacked peaks have
-    had the process killed). A request waits `wait` seconds for the guard and
-    then gives up (heavy.Busy); the background warm-up (`wait` None) takes
-    its turn."""
+    had the process killed). The caller waits `wait` seconds for the guard
+    and then gives up (heavy.Busy)."""
     hit = _coin_prices.get((coin, last))
     if hit is not None:
         return hit
@@ -572,12 +574,10 @@ def _shared(coin: str, last: date, wait: float | None) -> dict[date, float]:
     def read():
         return _coin_closes(coin, last, _closes_until(last))
 
-    if wait is None:
-        return heavy.run("what followed", read)
     return heavy.try_run("what followed", wait, read)
 
 
-def _fetch(symbol: str, coin: str, now: datetime | None, wait: float | None = BUILD_WAIT):
+def _fetch(symbol: str, coin: str, now: datetime | None, wait: float = BUILD_WAIT):
     """The stock's completed sessions' closes and the coin's price at each close."""
     from src.data import client
     from src.scanner import recent_performance as rp
@@ -591,46 +591,66 @@ def _fetch(symbol: str, coin: str, now: datetime | None, wait: float | None = BU
     return d["close"], {day: prices[day] for day in d.index if day in prices}
 
 
-def _newer_session_finished(last: date, now_et: datetime) -> bool:
+def _finished_since(last: date, now_et: datetime) -> tuple[bool, datetime | None]:
     """Whether a session after `last` has finished (its daily bar is final),
-    which is the only thing that changes a card. When it cannot be told, yes:
-    the card is then built again, which is only slower."""
+    which is the only thing that changes a card, and when the latest of them
+    became final. (True, None) when it cannot be told (the calendar could not
+    be read, or `last` is long ago): the card is then looked at again every
+    _TTL, which is only slower."""
     from src.data import sessions
     from src.scanner import recent_performance as rp
     if (now_et.date() - last).days > 10:
-        return True
+        return True, None
+    latest = None
     day = last + timedelta(days=1)
     while day <= now_et.date():
         if day.weekday() < 5:
             try:
-                if sessions.close_of(day) is not None and now_et >= rp.close_is_final_at(day):
-                    return True
+                if sessions.close_of(day) is not None:
+                    final = rp.close_is_final_at(day)
+                    if now_et >= final:
+                        latest = final
             except Exception:
-                return True
+                return True, None
         day += timedelta(days=1)
-    return False
+    return latest is not None, latest
 
 
-def _still_current(out: dict, now: datetime | None) -> bool:
-    """A good card whose last session is still the latest finished one."""
+def _usable_card(entry, now: datetime | None) -> dict | None:
+    """A kept answer that can still be given, or None when it must be built again.
+
+    A good card lasts until a session after its last one has finished. If
+    that session became final after the card was built, the card is a session
+    behind and is built again at once (it used to be trusted for its full 30
+    minutes: a card looked at just before the close stayed a session behind
+    for up to half an hour after it). If the card was built since (the
+    stock's own bars lag: a halt), or the time cannot be told, it is looked
+    at again every _TTL. A failed answer lasts its own short time."""
+    expires, out, built_at = entry
+    fresh = time.time() < expires
     if not out.get("ok") or not out.get("last_date"):
-        return False
+        return out if fresh else None
     try:
         from src.scanner import btc_open
         now_et = (now or datetime.now(tz=btc_open._et())).astimezone(btc_open._et())
-        return not _newer_session_finished(date.fromisoformat(out["last_date"]), now_et)
+        newer, when = _finished_since(date.fromisoformat(out["last_date"]), now_et)
     except Exception:
-        return False
+        return out if fresh else None
+    if not newer:
+        return out
+    if when is not None and built_at < when.timestamp():
+        return None
+    return out if fresh else None
 
 
-def what_followed(symbol: str, now: datetime | None = None, wait: float | None = BUILD_WAIT) -> dict:
+def what_followed(symbol: str, now: datetime | None = None, background: bool = False) -> dict:
     """The card for one symbol. Never raises. A symbol the card does not cover
     answers `covered: False` at once, without a request to anyone.
 
     A card changes once a session, so it is kept until a newer session has
-    finished (it used to be built again every 30 minutes). `wait` None is the
-    background warm-up: it takes its turn for the locks and the answer is not
-    for a person."""
+    finished (it used to be built again every 30 minutes). `background` is
+    the warm-up: it waits longer for another build and less for another
+    heavy step, and its answer is not for a person."""
     sym = (symbol or "").strip().upper()
     coin = driver_of(sym)
     if coin is None:
@@ -640,19 +660,12 @@ def what_followed(symbol: str, now: datetime | None = None, wait: float | None =
 
     def kept() -> dict | None:
         hit = _cache.get(sym)
-        if not hit:
-            return None
-        if time.time() < hit[0]:
-            return hit[1]
-        if _still_current(hit[1], now):
-            _cache[sym] = (time.time() + _TTL, hit[1])
-            return hit[1]
-        return None
+        return _usable_card(hit, now) if hit else None
 
     out = kept()
     if out is not None:
         return out
-    if not _build_lock.acquire(timeout=BUILD_WAIT if wait is not None else BACKGROUND_WAIT):
+    if not _build_lock.acquire(timeout=BACKGROUND_WAIT if background else BUILD_WAIT):
         return {**base, "ok": False, "retry": True, "note": BUSY}
     try:
         out = kept()                             # another request may have built it while this one waited
@@ -660,7 +673,7 @@ def what_followed(symbol: str, now: datetime | None = None, wait: float | None =
             return out
         from src import heavy
         try:
-            closes, coin_px = _fetch(sym, coin, now, wait)
+            closes, coin_px = _fetch(sym, coin, now, WARM_HEAVY_WAIT if background else BUILD_WAIT)
             out = {**base, **build(closes, coin_px)}
             ttl = _TTL
         except heavy.Busy:
@@ -669,7 +682,8 @@ def what_followed(symbol: str, now: datetime | None = None, wait: float | None =
             logger.warning("What followed: %s could not be built: %s", sym, str(e)[:160])
             out = {**base, "ok": False, "retry": True, "note": "The price history could not be loaded just now."}
             ttl = _FAILED_TTL
-        _cache[sym] = (time.time() + ttl, out)
+        built = time.time()
+        _cache[sym] = (built + ttl, out, built)
         return out
     finally:
         _build_lock.release()
@@ -683,12 +697,17 @@ def maybe_warm(now: datetime | None = None) -> bool:
     (on this server a first build took from ten seconds to two minutes).
     Never raises; True when a warm-up was started."""
     try:
-        from src.scanner import btc_open, v_bottoms
+        from src.scanner import btc_open, recent_performance as rp, v_bottoms
         now_et = (now or datetime.now(tz=btc_open._et())).astimezone(btc_open._et())
         if _warm["running"] or time.time() - _warm["failed_at"] < WARM_RETRY or v_bottoms.is_busy(now_et):
             return False
         session = v_bottoms.last_session(now_et)
         if session is None or _warm["session"] == session:
+            return False
+        # The fetch takes a session's bar as final a minute later than the V
+        # bottoms' calendar does. Started in that minute, the warm-up built
+        # every card for the session before and marked this one done.
+        if now_et < rp.close_is_final_at(session):
             return False
         _warm["running"] = True
         try:
@@ -703,21 +722,35 @@ def maybe_warm(now: datetime | None = None) -> bool:
 
 
 def _warm_all(session: date, now: datetime | None) -> None:
-    built = 0
+    """Build every covered stock's card. The session counts as prepared only
+    when a card for it was built; while its bars have not come, the next
+    cycles try again, WARM_TRIES times."""
+    built = current = 0
+    busy = False
     try:
         from src import heavy
         if heavy.should_skip("what followed"):
             return                               # memory is high: looked at again on the next cycle
+        if _warm["trying"] != session:
+            _warm.update(trying=session, tries=0)
         for sym in covered_symbols():
             try:
-                if what_followed(sym, now, wait=None).get("ok"):
-                    built += 1
+                out = what_followed(sym, now, background=True)
             except Exception as e:               # one stock going wrong does not stop the rest
                 logger.warning("What followed: warm-up of %s failed: %s", sym, str(e)[:120])
-        if built:
+                continue
+            if out.get("ok"):
+                built += 1
+                current += out.get("last_date") == session.isoformat()
+            elif out.get("note") == BUSY:
+                busy = True                      # another heavy step is running: this cycle is over, the next comes back
+                break
+        if not busy:
+            _warm["tries"] += 1                  # a cycle cut short by another heavy step is not a try
+        if current or _warm["tries"] >= WARM_TRIES:
             _warm["session"] = session
-            logger.info("What followed: %d cards ready for %s", built, session)
-        else:
+            logger.info("What followed: %d cards ready for %s (%d of them at that session)", built, session, current)
+        elif not built and not busy:
             _warm["failed_at"] = time.time()
     except Exception as e:
         _warm["failed_at"] = time.time()
