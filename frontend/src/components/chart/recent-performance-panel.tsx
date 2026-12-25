@@ -9,6 +9,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import { barBox, barScale, blockText, turnsText, zeroLinePct } from "@/lib/recent-performance-graph";
 
 // How many sessions the table shows. The server takes up to 40
 // (recent_performance.MAX_SESSIONS).
@@ -41,6 +42,10 @@ function day(iso: string): string {
   return new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, {
     weekday: "short", month: "short", day: "numeric",
   });
+}
+
+function shortDay(iso: string): string {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function volume(v: number | null): string {
@@ -94,6 +99,153 @@ function Summary({ d }: { d: RecentPerformance }) {
           {d.typical_move == null ? "no earlier history" : `normal for it: ${d.typical_move.toFixed(2)}%`}
         </div>
       </div>
+    </div>
+  );
+}
+
+const RUN_TONE: Record<string, string> = {
+  green: "bg-emerald-500/20 text-emerald-300",
+  red: "bg-red-500/20 text-red-300",
+};
+
+/** The table's days as bars, oldest on the left, with the runs of green and
+ *  red days counted in a strip underneath. */
+function DayGraph({ d }: { d: RecentPerformance }) {
+  const rows = d.rows;                                      // oldest first
+  if (rows.length === 0) return null;
+  const scale = barScale(rows.map((r) => r.change_pct));
+  const zero = zeroLinePct(scale);
+  const newest = rows.length - 1;
+  const lines = d.turns ? turnsText(d.turns, rows.length, shortDay) : [];
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-zinc-500">
+        <span>
+          Each day&apos;s change, {day(rows[0].date)} to {day(rows[newest].date)}, oldest on the left
+        </span>
+        <span className="flex items-center gap-3">
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-sm bg-emerald-500" />
+            closed up
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-sm bg-red-500" />
+            closed down
+          </span>
+        </span>
+      </div>
+
+      <div className="flex">
+        {/* the scale: the largest rise, zero, the largest fall */}
+        <div className="relative mr-2 h-28 w-11 shrink-0 text-right text-[10px] tabular-nums leading-none text-zinc-500">
+          {scale.up > 0 && zero >= 15 && <span className="absolute right-0 top-0">{pct(scale.up, 1)}</span>}
+          <span
+            className={cn("absolute right-0", zero < 5 ? "top-0" : zero > 95 ? "bottom-0" : "-translate-y-1/2")}
+            style={zero < 5 || zero > 95 ? undefined : { top: `${zero}%` }}
+          >
+            0%
+          </span>
+          {scale.down > 0 && zero <= 85 && <span className="absolute bottom-0 right-0">{pct(-scale.down, 1)}</span>}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div
+            className="relative flex h-28"
+            role="img"
+            aria-label={`Daily change over ${rows.length} sessions: ${d.up_days} up, ${d.down_days} down.`}
+          >
+            <div
+              className="pointer-events-none absolute inset-x-0 border-t border-zinc-700"
+              style={{ top: `${zero}%` }}
+            />
+            {rows.map((r, i) => {
+              const box = barBox(r.change_pct, scale);
+              const forming = i === newest && d.in_progress;
+              return (
+                <div
+                  key={r.date}
+                  className="relative h-full min-w-0 flex-1"
+                  title={`${day(r.date)}: ${pct(r.change_pct)}, close $${r.close.toFixed(2)}${r.big ? ", big day" : ""}${forming ? ", still forming" : ""}`}
+                >
+                  {box ? (
+                    <div
+                      className={cn(
+                        "absolute inset-x-px min-h-[2px] rounded-sm",
+                        box.side === "up" ? "bg-emerald-500" : "bg-red-500",
+                        r.big && "ring-1 ring-inset ring-amber-300",
+                        forming && "opacity-60"
+                      )}
+                      style={
+                        box.side === "up"
+                          ? { bottom: `${box.fromEdgePct}%`, height: `${box.heightPct}%` }
+                          : { top: `${box.fromEdgePct}%`, height: `${box.heightPct}%` }
+                      }
+                    />
+                  ) : r.change_pct === 0 ? (
+                    // closed level: a mark on the zero line
+                    <div
+                      className="absolute inset-x-px h-0.5 -translate-y-1/2 bg-zinc-500"
+                      style={{ top: `${zero}%` }}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+
+          {d.turns && d.turns.blocks.length > 0 && (
+            // one block per run, as wide as its days, so it lines up with the bars above
+            <div className="mt-1 flex h-5">
+              {d.turns.blocks.map((b) => (
+                <div
+                  key={b.start}
+                  className="min-w-0 px-px"
+                  style={{ flex: `${b.days} 1 0%` }}
+                  title={blockText(b, shortDay)}
+                >
+                  <div
+                    className={cn(
+                      "flex h-full items-center justify-center overflow-hidden rounded-sm text-[10px] tabular-nums leading-none",
+                      RUN_TONE[b.colour] ?? "bg-zinc-700/30 text-zinc-500"
+                    )}
+                  >
+                    {b.colour === "green" || b.colour === "red" ? b.days : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {rows.length <= 20 && (
+            // the day of the month under each bar, where there is room for it:
+            // always for 10 bars, and for 20 on anything wider than a phone
+            <div
+              className={cn(
+                "mt-1 text-[10px] tabular-nums leading-none text-zinc-600",
+                rows.length <= 10 ? "flex" : "hidden sm:flex"
+              )}
+            >
+              {rows.map((r) => (
+                <span key={r.date} className="min-w-0 flex-1 text-center">
+                  {r.date.slice(8, 10).replace(/^0/, "")}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {lines.length > 0 && (
+        <p className="text-xs text-zinc-400">
+          {lines.join(" ")}
+          {d.in_progress ? " Today's bar is still forming, so its colour can change." : ""}
+        </p>
+      )}
+      <p className="text-[11px] text-zinc-600">
+        A green day closed above the close before it; a red day, below it.
+        {d.turns ? " The strip under the bars counts the days in each run." : ""}
+        {rows.some((r) => r.big) ? " A bar with an amber edge is a big day." : ""}
+      </p>
     </div>
   );
 }
@@ -188,6 +340,8 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
               </div>
             </div>
           )}
+
+          <DayGraph d={data} />
 
           <div className="overflow-x-auto">
             <Table>

@@ -567,3 +567,230 @@ class TestHeadlinesBetween:
         news.headlines_between("CLSK", *open_window)
         news.headlines_between("CLSK", *closed_window)
         assert len(calls) == 3                       # open refetched, closed still cached
+
+
+# The ten sessions to Dec 24, 2026 that the owner's screenshot of the table shows.
+SHOWN = [-10.62, -7.31, +2.35, +2.53, +13.79, +8.37, -7.09, -6.46, +3.97, +6.44]
+
+
+def _turns(moves, sessions=None, base=100.0):
+    s = rp.summarize(bars(flat_then(moves, base=base)), sessions or len(moves))
+    return s, s["turns"]
+
+
+def _shape(t):
+    return [(b["colour"], b["days"]) for b in t["blocks"]]
+
+
+class TestTurns:
+    """How green and red days took turns: the graph above the table."""
+
+    def test_the_runs_of_the_table_in_the_screenshot(self):
+        s, t = _turns(SHOWN)
+        assert _shape(t) == [("red", 2), ("green", 4), ("red", 2), ("green", 2)]
+        assert t["switches"] == 3
+        dates = [r["date"] for r in s["rows"]]
+        assert (t["longest_green"]["days"], t["longest_green"]["start"], t["longest_green"]["end"]) == \
+            (4, dates[2], dates[5])
+        assert (t["current"]["colour"], t["current"]["days"], t["current"]["start"], t["current"]["end"]) == \
+            ("green", 2, dates[8], dates[9])
+
+    def test_of_two_longest_runs_the_newer_is_given(self):
+        s, t = _turns(SHOWN)
+        dates = [r["date"] for r in s["rows"]]
+        assert (t["longest_red"]["days"], t["longest_red"]["start"], t["longest_red"]["end"]) == \
+            (2, dates[6], dates[7])
+
+    @pytest.mark.parametrize("moves", [
+        SHOWN, [1] * 10, [-1] * 10, [1, -1] * 5, [0] * 6, [3, 0, 0, -2, 0, 4, 4, -1], [0.004, -0.004, 2, -2],
+    ])
+    def test_every_row_is_in_exactly_one_block_in_order(self, moves):
+        s, t = _turns(moves)
+        dates = [r["date"] for r in s["rows"]]
+        assert sum(b["days"] for b in t["blocks"]) == len(dates)
+        covered = []
+        for b in t["blocks"]:
+            assert b["days"] >= 1 and b["start"] <= b["end"]
+            covered += [d for d in dates if b["start"] <= d <= b["end"]]
+            assert len([d for d in dates if b["start"] <= d <= b["end"]]) == b["days"]
+        assert covered == dates                       # no day twice, none left out, oldest first
+        # neighbours never share a colour, or they would be one block
+        assert all(a["colour"] != b["colour"] for a, b in zip(t["blocks"], t["blocks"][1:]))
+
+    @pytest.mark.parametrize("moves", [
+        SHOWN, [1] * 10, [-1] * 10, [1, -1] * 5, [0] * 6, [3, 0, 0, -2, 0, 4, 4, -1], [0.004, -0.004, 2, -2],
+    ])
+    def test_the_graph_the_table_and_the_count_of_days_agree(self, moves):
+        """The colour comes from the rounded figure the table prints, the
+        same one 'N up, M down' is counted from."""
+        s, t = _turns(moves)
+        assert sum(b["days"] for b in t["blocks"] if b["colour"] == "green") == s["up_days"]
+        assert sum(b["days"] for b in t["blocks"] if b["colour"] == "red") == s["down_days"]
+        for b in t["blocks"]:
+            inside = [r for r in s["rows"] if b["start"] <= r["date"] <= b["end"]]
+            assert {rp.colour_of(r["change_pct"]) for r in inside} == {b["colour"]}
+
+    def test_a_move_too_small_to_print_is_level_not_green(self):
+        s, t = _turns([2, 0.004, 2])
+        assert s["rows"][1]["change_pct"] == 0.0
+        assert _shape(t) == [("green", 1), ("level", 1), ("green", 1)]
+        assert s["up_days"] == 2
+
+    def test_a_level_day_ends_a_run_but_is_not_a_switch(self):
+        _, t = _turns([1, 1, 0, 1])
+        assert _shape(t) == [("green", 2), ("level", 1), ("green", 1)]
+        assert t["switches"] == 0
+        assert t["longest_green"]["days"] == 2 and t["current"]["days"] == 1
+
+    def test_green_to_red_across_a_level_day_is_one_switch(self):
+        _, t = _turns([1, 0, -1])
+        assert _shape(t) == [("green", 1), ("level", 1), ("red", 1)]
+        assert t["switches"] == 1
+
+    def test_every_turn_is_counted(self):
+        assert _turns([1, -1] * 5)[1]["switches"] == 9
+        assert _turns([1, 1, -1, -1, 1, 1, -1, -1])[1]["switches"] == 3
+        assert _turns([-3, 2, 2, 2])[1]["switches"] == 1
+
+    def test_one_colour_throughout(self):
+        s, t = _turns([1] * 10)
+        assert _shape(t) == [("green", 10)] and t["switches"] == 0
+        assert t["longest_red"] is None and t["longest_green"]["days"] == 10
+        assert t["current"]["days"] == 10 and t["current"]["start"] == s["rows"][0]["date"]
+        _, t = _turns([-1] * 10)
+        assert _shape(t) == [("red", 10)] and t["longest_green"] is None and t["current"]["colour"] == "red"
+
+    def test_nothing_moved(self):
+        _, t = _turns([0] * 6)
+        assert _shape(t) == [("level", 6)]
+        assert t["switches"] == 0 and t["longest_green"] is None and t["longest_red"] is None
+        assert t["current"] is None
+
+    def test_a_level_newest_day_is_in_no_run(self):
+        _, t = _turns([1, 1, 0])
+        assert t["current"] is None and t["longest_green"]["days"] == 2
+
+    def test_a_run_s_move_is_from_the_close_before_it_to_its_last_close(self):
+        s, t = _turns(SHOWN)
+        green = t["blocks"][1]
+        assert green["change_pct"] == pytest.approx((1.0235 * 1.0253 * 1.1379 * 1.0837 - 1) * 100, abs=0.02)
+        first_red = t["blocks"][0]
+        assert first_red["change_pct"] == pytest.approx(((1 - 0.1062) * (1 - 0.0731) - 1) * 100, abs=0.02)
+        # the runs follow one another, so compounding them gives the window's change
+        total = 1.0
+        for b in t["blocks"]:
+            total *= 1 + b["change_pct"] / 100
+        assert (total - 1) * 100 == pytest.approx(s["change_pct"], abs=0.05)
+
+    def test_a_one_day_run_moved_what_its_day_moved(self):
+        s, t = _turns([1, -1] * 5)
+        assert [b["change_pct"] for b in t["blocks"]] == [r["change_pct"] for r in s["rows"]]
+
+    def test_a_run_s_move_is_not_read_from_rounded_closes(self):
+        """A stock under a dollar: closes rounded to cents would turn two
+        days of +3% into +8.33% (0.12 to 0.13) or into nothing."""
+        s, t = _turns([3, 3], base=0.1234)
+        assert _shape(t) == [("green", 2)]
+        assert t["blocks"][0]["change_pct"] == pytest.approx(6.09, abs=0.01)
+
+    def test_the_longest_table(self):
+        moves = [(1 if i % 3 else -1) * (1 + i / 10) for i in range(40)]
+        s, t = _turns(moves, 40)
+        assert len(s["rows"]) == 40 and sum(b["days"] for b in t["blocks"]) == 40
+        assert _shape(t)[:3] == [("red", 1), ("green", 2), ("red", 1)]
+        assert t["switches"] == len(t["blocks"]) - 1 == 26
+
+    def test_bars_in_any_order_give_the_same_runs(self):
+        df = bars(flat_then(SHOWN))
+        expected = rp.summarize(df, 10)["turns"]
+        assert rp.summarize(df.iloc[::-1], 10)["turns"] == expected
+        assert rp.summarize(df.sample(frac=1, random_state=3), 10)["turns"] == expected
+
+    def test_rows_handed_over_newest_first_give_the_mirror_image(self):
+        """turns() reads the rows in the order given: it is summarize() that
+        puts them oldest first. Reversed rows are a different history."""
+        s, t = _turns(SHOWN)
+        rows = s["rows"][::-1]
+        mirrored = rp.turns(rows, [r["close"] for r in rows], s["base_close"])
+        assert _shape(mirrored) == _shape(t)[::-1]
+        assert mirrored["switches"] == t["switches"]
+        assert mirrored["current"]["colour"] == "red" and mirrored["current"]["days"] == 2
+
+    def test_no_rows(self):
+        assert rp.turns([], [], 10.0) == {
+            "blocks": [], "switches": 0, "longest_green": None, "longest_red": None, "current": None}
+
+    def test_one_row(self):
+        t = rp.turns([{"date": "2026-12-24", "change_pct": -1.5}], [9.85], 10.0)
+        assert _shape(t) == [("red", 1)] and t["switches"] == 0
+        assert t["current"]["days"] == 1 and t["blocks"][0]["change_pct"] == -1.5
+
+    def test_a_day_with_no_known_change_is_in_no_run(self):
+        rows = [{"date": f"2026-12-{d}", "change_pct": c} for d, c in
+                [(14, 1.0), (15, None), (16, 2.0), (17, float("nan")), (18, "x"), (21, -1.0)]]
+        t = rp.turns(rows, [10, 10, 10.2, 10.2, 10.2, 10.1], 9.9)
+        assert _shape(t) == [("green", 1), ("unknown", 1), ("green", 1), ("unknown", 2), ("red", 1)]
+        assert t["switches"] == 1 and t["longest_green"]["start"] == "2026-12-16"
+
+    def test_a_row_without_the_change_field_is_unknown_not_an_error(self):
+        t = rp.turns([{"date": "2026-12-24"}], [5.0], 5.0)
+        assert _shape(t) == [("unknown", 1)] and t["current"] is None
+
+    def test_a_missing_close_leaves_the_run_s_move_blank(self):
+        rows = [{"date": "2026-12-23", "change_pct": 1.0}, {"date": "2026-12-24", "change_pct": 1.0}]
+        assert rp.turns(rows, [10.1, float("nan")], 10.0)["blocks"][0]["change_pct"] is None
+        assert rp.turns(rows, [10.1, 10.2], 0)["blocks"][0]["change_pct"] is None
+        assert rp.turns(rows, [10.1, 10.2], None)["blocks"][0]["change_pct"] is None
+
+    def test_closes_that_do_not_match_the_rows_are_refused(self):
+        with pytest.raises(ValueError):
+            rp.turns([{"date": "2026-12-24", "change_pct": 1.0}], [], 10.0)
+        with pytest.raises(ValueError):
+            rp.turns([], [1.0], 10.0)
+
+    @pytest.mark.parametrize("value, colour", [
+        (0.01, "green"), (-0.01, "red"), (0, "level"), (0.0, "level"), (-0.0, "level"),
+        (None, "unknown"), (float("nan"), "unknown"), (float("inf"), "unknown"), ("", "unknown"),
+    ])
+    def test_colour_of(self, value, colour):
+        assert rp.colour_of(value) == colour
+
+    def test_the_answer_can_be_sent(self):
+        import json
+        _, t = _turns(SHOWN)
+        again = json.loads(json.dumps(t))
+        assert again == t
+
+
+class TestTurnsInTheFullAnswer:
+    @pytest.fixture(autouse=True)
+    def wire(self, monkeypatch):
+        rp._cache.clear()
+        data = {"CLSK": bars(flat_then([+5, -4, -6, -7, +14, -16, -16, +8, +12, -5])),
+                "SPY": bars(flat_then([-0.2] * 10))}
+        from src.data import client, news
+        monkeypatch.setattr(client, "get_multi_bars",
+                            lambda symbols, days=200, **kw: {s: data[s] for s in symbols if s in data})
+        monkeypatch.setattr(news, "headlines_between", lambda *a, **kw: [])
+
+    def test_the_route_s_answer_carries_the_runs(self):
+        r = rp.recent_performance("CLSK", 10)
+        t = r["turns"]
+        assert _shape(t) == [("green", 1), ("red", 3), ("green", 1), ("red", 2), ("green", 2), ("red", 1)]
+        assert t["switches"] == 5
+        assert t["longest_red"]["days"] == 3 and t["longest_green"]["days"] == 2
+        assert t["current"]["colour"] == "red" and t["current"]["end"] == r["last_date"]
+
+    def test_a_shorter_table_has_its_own_runs(self):
+        t = rp.recent_performance("CLSK", 4)["turns"]
+        assert _shape(t) == [("red", 1), ("green", 2), ("red", 1)] and t["switches"] == 2
+
+    def test_the_web_names_the_same_four_colours(self):
+        """The web reads the colour names; a name it does not know is drawn grey."""
+        import pathlib
+        import re
+        src = (pathlib.Path(__file__).resolve().parents[1] / "frontend" / "src" / "hooks"
+               / "use-recent-performance.ts").read_text()
+        m = re.search(r"export type DayColour = ([^;]+);", src)
+        assert m, "DayColour not found in the web hook"
+        assert sorted(re.findall(r'"([a-z]+)"', m.group(1))) == sorted([rp.GREEN, rp.RED, rp.LEVEL, rp.UNKNOWN])

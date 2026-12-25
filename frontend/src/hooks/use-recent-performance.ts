@@ -32,6 +32,30 @@ export interface BigDay {
   headlines: PerformanceHeadline[] | null;
 }
 
+// The colour of a day as the table prints it: green closed above the close
+// before it, red below it, level the same; unknown when the change is missing.
+// A server test keeps these names equal to the server's.
+export type DayColour = "green" | "red" | "level" | "unknown";
+
+// A run of neighbouring days of one colour.
+export interface TurnBlock {
+  colour: DayColour;
+  days: number;
+  start: string;
+  end: string;
+  change_pct: number | null;       // from the close before the run to its last close
+}
+
+// How the green and red days took turns. Every row is in exactly one block,
+// oldest first.
+export interface Turns {
+  blocks: TurnBlock[];
+  switches: number;                // times a green run gave way to a red one, or the reverse
+  longest_green: TurnBlock | null; // of two equally long, the newer
+  longest_red: TurnBlock | null;
+  current: TurnBlock | null;       // the run the newest day is in; null when that day is level
+}
+
 export interface RecentPerformance {
   symbol: string;
   data_ok: boolean;
@@ -55,6 +79,7 @@ export interface RecentPerformance {
   avg_abs_move: number | null;
   typical_move: number | null;
   rows: PerformanceRow[];
+  turns?: Turns;                   // missing from a server older than the graph
   in_progress: boolean;
   peer_group: string | null;
   compared: { symbol: string; change_pct: number; is_market: boolean }[];

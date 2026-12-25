@@ -95,6 +95,7 @@ def summarize(df: pd.DataFrame | None, sessions: int = 10) -> dict | None:
             "big": False,
         })
 
+    closes = [float(c) for c in win["close"]]
     moves = [(r["change_pct"], r["date"]) for r in rows if r["change_pct"] is not None]
     if typical and typical > 0:
         # Every day that meets the rule is marked. Only the five largest
@@ -129,12 +130,77 @@ def summarize(df: pd.DataFrame | None, sessions: int = 10) -> dict | None:
         "avg_abs_move": round(sum(abs(m[0]) for m in moves) / len(moves), 2) if moves else None,
         "typical_move": round(typical, 2) if typical is not None else None,
         "rows": rows,
+        "turns": turns(rows, closes, base_close),
     }
 
 
 def _round(v, digits: int = 2) -> float | None:
     f = _num(v)
     return round(f, digits) if f is not None else None
+
+
+GREEN, RED, LEVEL, UNKNOWN = "green", "red", "level", "unknown"
+
+
+def colour_of(change_pct) -> str:
+    """The colour the table gives a day: green closed above the close before
+    it, red below it, level the same. It is read from the rounded change the
+    table prints, so a day printed as +0.00% is level here too and the graph,
+    the table and the count of up and down days cannot disagree."""
+    c = _num(change_pct)
+    if c is None:
+        return UNKNOWN
+    return GREEN if c > 0 else RED if c < 0 else LEVEL
+
+
+def turns(rows: list[dict], closes: list[float], base_close: float) -> dict:
+    """How the green and red days took turns over `rows` (oldest first).
+
+    `closes` are the rows' closes before rounding, one per row, and
+    `base_close` the close before the first row.
+
+    Every row is in exactly one block: a run of neighbouring days of one
+    colour. A level day (or one whose change is not known) is its own kind
+    of block, so it ends the green or red run before it. A switch is a green
+    run giving way to a red one or the reverse; a level day between two runs
+    of one colour is not a switch. Of two longest runs the newer is given.
+    """
+    if len(closes) != len(rows):
+        raise ValueError("one close is needed for each row")
+    blocks: list[dict] = []
+    spans: list[tuple[int, int]] = []
+    for i, r in enumerate(rows):
+        colour = colour_of(r.get("change_pct"))
+        if blocks and blocks[-1]["colour"] == colour:
+            blocks[-1]["days"] += 1
+            blocks[-1]["end"] = r["date"]
+            spans[-1] = (spans[-1][0], i)
+        else:
+            blocks.append({"colour": colour, "days": 1, "start": r["date"], "end": r["date"]})
+            spans.append((i, i))
+    for b, (first, last) in zip(blocks, spans):
+        before = _num(closes[first - 1] if first > 0 else base_close)
+        after = _num(closes[last])
+        # the whole run's move, from the close before its first day to its last close
+        b["change_pct"] = _round((after / before - 1) * 100) if before and after is not None else None
+
+    runs = [b for b in blocks if b["colour"] in (GREEN, RED)]
+
+    def longest(colour: str) -> dict | None:
+        best = None
+        for b in runs:
+            if b["colour"] == colour and (best is None or b["days"] >= best["days"]):
+                best = b
+        return best
+
+    newest = blocks[-1] if blocks else None
+    return {
+        "blocks": blocks,
+        "switches": sum(1 for a, b in zip(runs, runs[1:]) if a["colour"] != b["colour"]),
+        "longest_green": longest(GREEN),
+        "longest_red": longest(RED),
+        "current": newest if newest is not None and newest["colour"] in (GREEN, RED) else None,
+    }
 
 
 def change_between(df: pd.DataFrame | None, base: date, last: date) -> float | None:
