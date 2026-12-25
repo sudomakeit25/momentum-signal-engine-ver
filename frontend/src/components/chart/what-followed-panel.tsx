@@ -73,7 +73,9 @@ function Check({ c, coinName, bucket }: {
   // The verdicts are over all sessions together, and one group is a tenth of
   // them: an effect in the deep falls alone cannot move them. So the group
   // the stock is in now is also shown by its own checked days.
-  const mine = c.by_group?.find((g) => g.bucket === bucket && g.sessions > 0);
+  const found = c.by_group?.find((g) => g.bucket === bucket && g.sessions > 0);
+  // only a record whose sentence can be written: the closing line must not speak of a group nothing was said about
+  const mine = found && found.green_pct != null && found.usual_pct != null ? found : undefined;
   const stoodOut = mine?.against_usual === "above" || mine?.against_usual === "below";
   const lean = (n: number, pct: number | null, way: string) =>
     n === 0 || pct == null
@@ -123,10 +125,11 @@ function Check({ c, coinName, bucket }: {
       <p className={good ? "text-zinc-300" : "text-amber-400"}>
         {good
           ? "So the table has told something on days it had not seen. It is still what happened before, not a forecast."
-          : stoodOut
-            ? "This group's own days stood out, though over all sessions together the groups did not beat the plain share. One group in twenty stands out by chance, so treat it as a lead to watch, not a signal."
-            : mixed
-              ? "The two disagree, so read the table as a description of the past, not as a signal."
+          : mixed
+            ? // before the group's line: "did not beat the plain share" under a green "better than" contradicted it
+              "The two disagree, so read the table as a description of the past, not as a signal."
+            : stoodOut
+              ? "This group's own days stood out, though over all sessions together the groups did not beat the plain share. One group in twenty stands out by chance, so treat it as a lead to watch, not a signal."
               : "So read the table as a description of the past, not as a signal."}
       </p>
     </div>
