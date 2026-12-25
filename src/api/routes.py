@@ -85,6 +85,18 @@ def health_memory():
     return heavy.status()
 
 
+@router.get("/what-followed/{symbol}")
+def what_followed_route(symbol: str):
+    """For a stock that follows a coin (CLSK and the other miners): what it
+    did after sessions like its last one, grouped by the size of its move
+    over three sessions and by the coin's move over the same hours, with a
+    walk-forward check of whether those groups told more than its plain
+    share of green days. Past frequencies, not a forecast. Any other symbol
+    answers `covered: false`."""
+    from src.scanner import what_followed as wf
+    return wf.what_followed(symbol)
+
+
 @router.get("/recent-performance/{symbol}")
 def recent_performance_route(
     symbol: str,

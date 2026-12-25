@@ -12,6 +12,7 @@ import { StockInfoHeader } from "@/components/chart/stock-info-header";
 import { ChopLine } from "@/components/chop-badge";
 import { TechnicalAnalysisPanel } from "@/components/chart/technical-analysis-panel";
 import { RecentPerformancePanel } from "@/components/chart/recent-performance-panel";
+import { WhatFollowedPanel } from "@/components/chart/what-followed-panel";
 import { BuyCheckPanel } from "@/components/chart/buy-check-panel";
 import { GapsPanel } from "@/components/chart/gaps-panel";
 import { ProbabilityMapPanel } from "@/components/chart/probability-map-panel";
@@ -123,6 +124,7 @@ export default function ChartPage() {
       <BuyCheckPanel symbol={symbol} />
       <GapsPanel symbol={symbol} />
       <RecentPerformancePanel symbol={symbol} />
+      <WhatFollowedPanel symbol={symbol} />
       <ProbabilityMapPanel symbol={symbol} />
     </div>
   );
