@@ -491,10 +491,15 @@ def _refresh_loop():
 
             logger.info("Signal check: %d total signals from %d results", len(all_signals), len(results))
 
-            # Record them and send the new ones (_daily_alerts).
+            # Record them and send the new ones (_daily_alerts). Its own guard,
+            # like every later step: a failure here used to end the cycle, so
+            # the Scanner page kept old results and no step below ran.
             from datetime import datetime
             today_str = datetime.now().strftime("%Y-%m-%d")
-            _daily_alerts(all_signals, seen, today_str)
+            try:
+                _daily_alerts(all_signals, seen, today_str)
+            except Exception as e:
+                logger.error("Daily alerts failed (%s): %s", type(e).__name__, str(e)[:200])
 
             # (The previous 'watchlist alerts' block here double-dispatched
             # the same signals that had just gone out in the main block above.
@@ -571,8 +576,11 @@ def _refresh_loop():
 
                     # Dedup by symbol — fast wins on conflict (more
                     # actionable, shorter horizon).
-                    seen = {c.symbol for c in cyc_fast}
-                    merged = list(cyc_fast) + [c for c in cyc_slow if c.symbol not in seen]
+                    # (Not named `seen`: that is this loop's sent record.
+                    # Under that name the next cycle handed the alerts step
+                    # a set of symbols and every cycle after it failed.)
+                    fast_symbols = {c.symbol for c in cyc_fast}
+                    merged = list(cyc_fast) + [c for c in cyc_slow if c.symbol not in fast_symbols]
                     merged.sort(key=lambda c: c.cyclical_score, reverse=True)
                     _scan_cache["cyclicals"] = (
                         time.time(),

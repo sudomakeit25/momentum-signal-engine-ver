@@ -239,8 +239,6 @@ class TestTheDailyLoopUsesIt:
         assert "save_seen_signals" not in src and "dispatch_alerts" not in src      # nothing sent or saved around it
 
 
-# --------------------------------------------------------------- the intraday loop
-
 class Stop:
     """_stop_event for one cycle: running, then stopped; records the waits."""
 
@@ -254,6 +252,231 @@ class Stop:
     def wait(self, timeout=None):
         self.waits.append(timeout)
         return False
+
+
+# --------------------------------------------------------------- the daily loop, whole cycles
+
+class Row:
+    """A scan result, as far as the loop reads one."""
+
+    def __init__(self, symbol, signals=(), price=10.0, score=50.0):
+        self.symbol, self.signals, self.price, self.score = symbol, list(signals), price, score
+        self.setup_types = []
+
+
+class Cyc:
+    def __init__(self, symbol, score=1.0):
+        self.symbol, self.cyclical_score = symbol, score
+
+    def to_dict(self):
+        return {"symbol": self.symbol, "score": self.cyclical_score}
+
+
+# what every cycle must do after its scan, whatever happened in the cycles before
+EVERY_CYCLE = ["bars", "scan", "alerts", "short squeeze", "catalyst watch", "pre-market gaps",
+               "scorecard outcomes", "buy now record"]
+
+
+@pytest.fixture
+def daily(world, monkeypatch):
+    """Whole cycles of the real daily loop: its flow, its sent record and the
+    record-and-send step are real; the bars, the scan, each warm-up and the
+    stored record are replaced, so nothing reaches the network.
+
+    `batches[i]` is what the scan finds in cycle i (the last one repeats);
+    `ran[i]` lists the steps cycle i reached, in order."""
+    from src import heavy
+    from src.data import client
+    from src.notifications import map_alerts
+    from src.scanner import (advanced_signals, buy_check_shadow, catalyst_watch, cyclical,
+                             map_record, premarket, scorecard, screener)
+
+    class Daily:
+        batches = [[Row("AMD", [Sig("AMD")])]]
+        alerts_fail = False
+
+    d = Daily()
+    d.ran, d.cache, d.cyclical_asks = [], {}, []
+    d.served = []                 # the Scanner page's results as each cycle left them
+    d.hour_passes_in = set()      # cycles (counted from 0) that find the cyclicals an hour old
+    d.scan_fails_in = set()       # cycles whose scan raises
+    d.after = []                  # the steps outside the scan's guard, one entry per cycle
+    real_alerts = main._daily_alerts
+
+    def did(step):
+        d.ran[-1].append(step)
+
+    def bars(symbols, **kw):
+        d.ran.append(["bars"])                          # the first thing a cycle does
+        return {}
+
+    def scan(symbols, **kw):
+        did("scan")
+        cycle = len(d.ran) - 1
+        if cycle in d.scan_fails_in:
+            raise RuntimeError("alpaca down")
+        if cycle in d.hour_passes_in:
+            stamp, rows = d.cache["cyclicals"]
+            d.cache["cyclicals"] = (stamp - 3601, rows)
+        return d.batches[min(cycle, len(d.batches) - 1)], {}
+
+    def alerts(all_signals, seen, today):
+        did("alerts")
+        if d.alerts_fail:
+            raise RuntimeError("the alerts step broke")
+        return real_alerts(all_signals, seen, today)
+
+    def cyclicals(symbols, **kw):
+        did("cyclical scan")
+        d.cyclical_asks.append((sorted(symbols), sorted(kw)))
+        return [Cyc("XLU", 2.0), Cyc("AMD", 9.0)] if kw else [Cyc("AMD", 1.0)]
+
+    def step(name, answer):
+        return lambda *a, **kw: did(name) or answer
+
+    def squeeze():
+        did("short squeeze")                            # the first step after the results are stored
+        d.served.append(d.cache.get("scan_full", (0, None))[1])
+        return []
+
+    world.stored = ({"ZZZ:BUY"}, _today_local())        # an ordinary day already under way
+    monkeypatch.setattr(main, "_stop_event", Stop())
+    monkeypatch.setattr(main, "_scan_cache", d.cache)
+    monkeypatch.setattr(main, "_build_scan_universe", lambda: ["AMD", "NVDA"])
+    monkeypatch.setattr(main, "_daily_alerts", alerts)
+    monkeypatch.setattr(main.settings, "profile_warmup_enabled", False)
+    monkeypatch.setattr(heavy, "_state", {"steps": {}, "skipped": {}, "waited_out": 0, "allocator": {}})
+    monkeypatch.setattr(heavy, "should_skip", lambda name: False)
+    monkeypatch.setattr(redis_store, "load_seen_signals", world.load)
+    monkeypatch.setattr(redis_store, "get_watchlist", lambda: ["CLSK"])
+    monkeypatch.setattr(client, "get_bars", lambda symbol, **kw: None)
+    monkeypatch.setattr(client, "get_multi_bars", bars)
+    monkeypatch.setattr(screener, "scan_universe", scan)
+    monkeypatch.setattr(cyclical, "scan_cyclicals", cyclicals)
+    monkeypatch.setattr(advanced_signals, "scan_short_squeeze", squeeze)
+    monkeypatch.setattr(catalyst_watch, "scan_catalyst_watch",
+                        step("catalyst watch", {"upcoming": [], "reacting": []}))
+    monkeypatch.setattr(premarket, "in_scan_hours", lambda now: True)
+    monkeypatch.setattr(premarket, "scan_premarket_gaps", step("pre-market gaps", {"gaps": []}))
+    monkeypatch.setattr(scorecard, "refresh_outcomes", step("scorecard outcomes", 0))
+    monkeypatch.setattr(buy_check_shadow, "refresh_due", step("buy now record", False))
+    monkeypatch.setattr(map_record, "due", lambda: d.after.append(["map record"]) or False)
+    monkeypatch.setattr(map_alerts, "evening_due", lambda: d.after[-1].append("map digest") or False)
+
+    def run(cycles):
+        stop = Stop(cycles)
+        monkeypatch.setattr(main, "_stop_event", stop)
+        main._refresh_loop()
+        return stop
+
+    d.run = run
+    return d
+
+
+def _today_local():
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _without_cyclicals(steps):
+    return [s for s in steps if s != "cyclical scan"]
+
+
+def _failures(logs):
+    return sorted({r.getMessage() for r in logs.records if "failed" in r.getMessage().lower()})
+
+
+class TestEveryCycleOfTheDailyLoop:
+    def test_every_cycle_does_every_step(self, daily, world, mse_logs):
+        """The hourly cyclical scan kept its fast symbols in a name the loop
+        already used for its sent record. From the second cycle after every
+        restart the record-and-send step was handed a set of symbols, raised,
+        and took the rest of the cycle with it: no daily alert, no fresh scan
+        for the Scanner page, no warm-ups, no outcomes, until the next restart.
+        The tests of the time only read the loop's source text."""
+        stop = daily.run(3)
+        assert len(daily.ran) == 3
+        assert [_without_cyclicals(steps) for steps in daily.ran] == [EVERY_CYCLE] * 3
+        assert _failures(mse_logs) == []
+        assert len({id(r) for r in mse_logs.records if "Background refresh complete" in r.getMessage()}) == 3
+        assert stop.waits == [main._REFRESH_INTERVAL] * 3 == [600] * 3
+        assert daily.after == [["map record", "map digest"]] * 3
+
+    def test_a_signal_that_appears_in_a_later_cycle_is_sent(self, daily, world):
+        daily.batches = [[Row("AMD", [Sig("AMD")])],
+                         [Row("AMD", [Sig("AMD")]), Row("NVDA", [Sig("NVDA")])],
+                         [Row("AMD", [Sig("AMD")]), Row("NVDA", [Sig("NVDA")]), Row("MARA", [Sig("MARA", "SELL")])]]
+        daily.run(4)
+        assert world.sent == [["AMD:BUY"], ["NVDA:BUY"], ["MARA:SELL"]]            # each once, in its own cycle
+        assert world.stored == ({"ZZZ:BUY", "AMD:BUY", "NVDA:BUY", "MARA:SELL"}, _today_local())
+        assert world.loads == 1                                                    # one record for the loop's life
+
+    def test_the_scanner_page_gets_each_cycles_results(self, daily):
+        first = [Row("AMD", [Sig("AMD")])]
+        second = [Row("NVDA", [Sig("NVDA")]), Row("BRK", price=700.0)]
+        daily.batches = [first, second]
+        daily.run(3)
+        assert len(daily.served) == 3
+        assert daily.served[0] is first and daily.served[1] is second and daily.served[2] is second
+        assert [r.symbol for r in daily.cache["scan_20_5.0_500.0_500000"][1]] == ["NVDA"]   # the default view stops at $500
+
+    def test_the_cyclical_scan_runs_in_the_first_cycle_and_then_hourly(self, daily):
+        daily.hour_passes_in = {2}
+        daily.run(4)
+        assert [steps.count("cyclical scan") for steps in daily.ran] == [2, 0, 2, 0]       # fast and slow, each time
+        fast, slow = daily.cyclical_asks[:2]
+        assert fast == (["AMD", "CLSK"], [])                                               # the top scores and the watchlist
+        assert slow[1] == ["lookback_days", "timeframe"] and "CLSK" not in slow[0]         # the fixed list, on daily bars
+        # one row per symbol, the fast scan's kept, best score first
+        assert daily.cache["cyclicals"][1] == [{"symbol": "XLU", "score": 2.0}, {"symbol": "AMD", "score": 1.0}]
+
+    def test_cycles_after_each_cyclical_scan_still_do_every_step(self, daily, world, mse_logs):
+        daily.batches = [[Row("AMD", [Sig("AMD")])]] * 3 + [[Row("AMD", [Sig("AMD")]), Row("NVDA", [Sig("NVDA")])]]
+        daily.hour_passes_in = {2}
+        daily.run(5)
+        assert [_without_cyclicals(steps) for steps in daily.ran] == [EVERY_CYCLE] * 5
+        assert world.sent == [["AMD:BUY"], ["NVDA:BUY"]]                           # the second after the second scan
+        assert _failures(mse_logs) == []
+
+
+class TestAStepThatBreaks:
+    def test_a_broken_alerts_step_does_not_take_the_cycle_with_it(self, daily, world, mse_logs):
+        """Every other step of the cycle has its own guard; the alerts step
+        had none, so its failure also stopped the Scanner page's results and
+        every step after it."""
+        daily.alerts_fail = True
+        daily.run(2)
+        assert [_without_cyclicals(steps) for steps in daily.ran] == [EVERY_CYCLE] * 2
+        assert daily.cache["scan_full"][1] is daily.batches[0]
+        assert world.sent == [] and world.saves == []
+        said = [r for r in mse_logs.records if "Daily alerts failed" in r.getMessage()]
+        assert len({id(r) for r in said}) == 2                                     # said every cycle
+        assert all(r.levelname == "ERROR" for r in said)
+        assert "RuntimeError" in said[0].getMessage() and "the alerts step broke" in said[0].getMessage()
+        assert _failures(mse_logs) == [said[0].getMessage()]                       # and nothing else failed
+
+    def test_it_sends_again_once_the_step_works(self, daily, world):
+        daily.alerts_fail = True
+        daily.run(1)
+        assert world.sent == []
+        daily.alerts_fail = False
+        daily.run(1)
+        assert world.sent == [["AMD:BUY"]]
+
+    def test_a_failed_scan_is_waited_out_and_the_next_cycle_is_whole(self, daily, world, mse_logs):
+        """A cycle whose scan fails ends there, says so, still runs the steps
+        kept outside the scan's guard, and waits the usual ten minutes: a
+        loop that came straight round would hammer a broker that is down."""
+        daily.scan_fails_in = {0}
+        stop = daily.run(2)
+        assert daily.ran[0] == ["bars", "scan"] and _without_cyclicals(daily.ran[1]) == EVERY_CYCLE
+        assert _failures(mse_logs) == ["Background refresh failed: alpaca down"]
+        assert daily.after == [["map record", "map digest"]] * 2
+        assert stop.waits == [600, 600]
+        assert world.sent == [["AMD:BUY"]]
+
+
+# --------------------------------------------------------------- the intraday loop
 
 
 @pytest.fixture
