@@ -88,6 +88,18 @@ class TestPivots:
         bars["df"] = frame
         assert adv.calculate_pivots("ZZZZ")["error"] == "Insufficient data"
 
+    @pytest.mark.parametrize("symbol", ["BTC/USD", "EURUSD"])
+    def test_what_does_not_trade_new_york_hours_keeps_the_bar_before_the_newest(self, bars, monkeypatch, symbol):
+        """A currency's or a coin's newest bar can be a day still running at any New York hour."""
+        monkeypatch.setattr(adv.alpaca_client, "_use_fmp_historical", lambda s: s == "EURUSD")
+        bars["df"] = daily([THU, FRI], "2026-12-18")
+        out = adv.calculate_pivots(symbol, now=at(2026, 12, 19, 11, 0))         # a Saturday in New York
+        assert out["based_on"] == "2026-12-17" and out["pivot"] == 101.67
+
+    def test_a_stock_with_a_dot_in_its_ticker_is_still_a_new_york_stock(self, bars):
+        bars["df"] = daily([THU, FRI], "2026-12-18")
+        assert adv.calculate_pivots("BRK.B", now=at(2026, 12, 19, 11, 0))["based_on"] == "2026-12-18"
+
     def test_bars_without_dates_use_the_newest_bar(self, bars):
         bars["df"] = pd.DataFrame([THU, FRI], columns=["open", "high", "low", "close", "volume"])
         out = adv.calculate_pivots("AAPL", now=at(2026, 12, 21, 11, 0))
@@ -129,6 +141,24 @@ class TestGapFill:
     def test_too_little_history_is_an_error(self, bars):
         bars["df"] = daily(self.flat(49), "2026-12-18")
         assert adv.analyze_gap_fill("AAPL")["error"] == "Insufficient data"
+
+    @pytest.mark.parametrize("bars_after_the_gap, counted", [(0, 0), (1, 0), (3, 0), (4, 1), (10, 1)])
+    def test_a_recent_gap_that_has_not_filled_is_not_counted_until_its_five_bars_are_up(self, bars, bars_after_the_gap, counted):
+        """It was counted at once as a gap that never filled."""
+        rows = self.flat(60)
+        at_row = 59 - bars_after_the_gap
+        for i in range(at_row, 60):
+            rows[i] = [103.0, 104.0, 102.5, 103.5, 1_000]            # opens 3% up and stays up
+        bars["df"] = daily(rows, "2026-12-18")
+        out = adv.analyze_gap_fill("AAPL")
+        assert out["total_gaps"] == counted and out["up_gaps"] == counted
+
+    def test_a_recent_gap_that_already_filled_is_counted(self, bars):
+        rows = self.flat(60)
+        rows[58] = [97.0, 100.5, 96.5, 100.0, 1_000]                 # two bars from the end: down 3%, back the same day
+        bars["df"] = daily(rows, "2026-12-18")
+        out = adv.analyze_gap_fill("AAPL")
+        assert (out["total_gaps"], out["down_gaps"], out["down_gap_fill_rate"]) == (1, 1, 100.0)
 
 
 class TestVolumeProfile:
@@ -198,10 +228,15 @@ class TestScanWindows:
         assert fewest_bars_before_the_open(adv.VOLUME_SCAN_DAYS) >= 20
         assert fewest_bars_before_the_open(30) < 20                 # what it asked for before
 
+    def test_the_macd_scan_always_has_its_forty_bars(self):
+        assert fewest_bars_before_the_open(adv.MACD_SCAN_DAYS) >= 40
+        assert fewest_bars_before_the_open(60) < 40                 # what it asked for before
+
     def test_each_scan_asks_for_its_window(self, bars, monkeypatch):
         monkeypatch.setattr(adv, "get_default_universe", lambda: ["AAPL"])
         monkeypatch.setattr(adv, "_cache", type("NoCache", (), {"get": lambda s, k: None, "set": lambda s, k, v: None})())
-        bars["df"] = daily([[100.0, 101.0, 99.0, 100.0, 1_000]] * 25, "2026-12-18")
+        bars["df"] = daily([[100.0, 101.0, 99.0, 100.0, 1_000]] * 45, "2026-12-18")
         adv.scan_gaps()
         adv.scan_unusual_volume()
-        assert bars["asked"] == [("AAPL", adv.GAP_SCAN_DAYS), ("AAPL", adv.VOLUME_SCAN_DAYS)]
+        adv.scan_macd_divergence()
+        assert bars["asked"] == [("AAPL", adv.GAP_SCAN_DAYS), ("AAPL", adv.VOLUME_SCAN_DAYS), ("AAPL", adv.MACD_SCAN_DAYS)]

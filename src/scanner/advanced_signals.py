@@ -22,6 +22,7 @@ _cache = Cache()
 # so each came back empty on many ordinary days.
 GAP_SCAN_DAYS = 10            # 2 bars
 VOLUME_SCAN_DAYS = 45         # 20 bars
+MACD_SCAN_DAYS = 70           # 40 bars (60 days held as few as 37)
 
 
 # --- 1. VIX Integration ---
@@ -443,7 +444,7 @@ def scan_macd_divergence() -> list[dict]:
 
     for sym in symbols:
         try:
-            df = alpaca_client.get_bars(sym, days=60)
+            df = alpaca_client.get_bars(sym, days=MACD_SCAN_DAYS)
             if df is None or len(df) < 40:
                 continue
 
@@ -574,6 +575,10 @@ def analyze_gap_fill(symbol: str) -> dict:
                     elif gap_pct < 0 and float(df["high"].iloc[j]) >= prev_close:
                         filled = True
                         break
+                # A gap in the last four bars that has not filled still has
+                # days left to: it was counted as one that never filled.
+                if not filled and i + 5 > len(df):
+                    continue
                 gaps.append({"gap_pct": gap_pct, "filled": filled, "direction": "up" if gap_pct > 0 else "down"})
 
         if not gaps:
@@ -612,6 +617,14 @@ def _last_bar_is_unfinished(df, now=None) -> bool:
     return _in_progress(last, now)
 
 
+def _follows_new_york(symbol: str) -> bool:
+    """Whether the symbol's daily bars are New York sessions: a stock from
+    Alpaca, not a crypto pair or a currency, commodity, index or foreign
+    listing (those come from elsewhere and their newest bar can be a day
+    still running at any New York hour)."""
+    return not alpaca_client._is_crypto(symbol) and not alpaca_client._use_fmp_historical(symbol)
+
+
 def calculate_pivots(symbol: str, now=None) -> dict:
     """Daily pivot points, from the last completed session.
 
@@ -625,7 +638,10 @@ def calculate_pivots(symbol: str, now=None) -> dict:
         df = alpaca_client.get_bars(symbol, days=10)
         if df is None or df.empty:
             return {"symbol": symbol, "error": "Insufficient data"}
-        base = -2 if _last_bar_is_unfinished(df, now) else -1
+        # For anything that does not trade New York hours the bar before the
+        # newest is kept, as it always was: the session rule says nothing there.
+        unfinished = _last_bar_is_unfinished(df, now) if _follows_new_york(symbol) else True
+        base = -2 if unfinished else -1
         if len(df) < -base:
             return {"symbol": symbol, "error": "Insufficient data"}
 

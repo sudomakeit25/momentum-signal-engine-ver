@@ -39,6 +39,7 @@ import {
   VolumeProfileResponse,
 } from "../../src/lib/api";
 import { insiderKind, insiderTotals, otherLabel } from "../../src/lib/insider";
+import { pocRow, rowHolding } from "../../src/lib/volumeProfile";
 import { colors, radius, spacing } from "../../src/lib/theme";
 import { entryLabel, footerLine, money, verdictLabel } from "../../src/lib/buyCheck";
 import { sideLine, todayLine, windowLine } from "../../src/lib/gapStats";
@@ -1637,25 +1638,30 @@ function VolumeProfileCard({
 }) {
   if (loading) return null;
   if (!data || data.error || !data.profile) return null;
-  const maxVol = Math.max(...data.profile.map((b) => b.volume), 1);
-  const current = data.current ?? 0;
+  const profile = data.profile;
+  const maxVol = Math.max(...profile.map((b) => b.volume), 1);
   const poc = data.poc ?? 0;
+  // the rows to mark (src/lib/volumeProfile.ts): the one the server names, and the one the price is in
+  const pocAt = pocRow(profile, data.poc, data.poc_index);
+  const currentAt = rowHolding(profile, data.current);
   return (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>Volume Profile · POC ${poc.toFixed(2)}</Text>
+      <Text style={styles.cardTitle}>
+        {data.poc_index === null ? "Volume Profile · no volume traded" : `Volume Profile · POC $${poc.toFixed(2)}`}
+      </Text>
       <Text style={styles.muted}>
         Value area ${data.value_area_low?.toFixed(2)} – $
         {data.value_area_high?.toFixed(2)}
       </Text>
       <View style={{ marginTop: spacing.sm, gap: 2 }}>
-        {[...data.profile]
+        {[...profile]
           .slice()
           .reverse()
           .map((b, i) => {
             const pct = b.volume / maxVol;
-            const isCurrent =
-              current >= b.price_low && current < b.price_high;
-            const isPoc = poc >= b.price_low && poc < b.price_high;
+            const at = profile.length - 1 - i;        // the row's place in the server's order (drawn top down)
+            const isCurrent = at === currentAt;
+            const isPoc = at === pocAt;
             return (
               <View
                 key={i}
@@ -1671,7 +1677,7 @@ function VolumeProfileCard({
                     { width: 60, fontSize: 10, fontVariant: ["tabular-nums"] },
                   ]}
                 >
-                  ${b.price_mid.toFixed(1)}
+                  ${b.price_mid.toFixed(2)}
                 </Text>
                 <View style={{ flex: 1 }}>
                   <View

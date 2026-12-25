@@ -551,6 +551,7 @@ export type VolumeProfileResponse = {
   symbol: string;
   current?: number;
   poc?: number;
+  poc_index?: number | null;   // which row the POC is; null when no volume traded; absent from an older server
   value_area_high?: number;
   value_area_low?: number;
   profile?: VolumeProfileBin[];
