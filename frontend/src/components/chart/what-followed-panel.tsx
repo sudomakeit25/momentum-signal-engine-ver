@@ -61,19 +61,30 @@ function Check({ c, coinName }: { c: FollowedCheck | null | undefined; coinName:
       </p>
     );
   }
-  const final = c.verdict_with_coin ?? c.verdict_groups;
+  const verdicts = [c.verdict_groups, c.verdict_with_coin].filter(Boolean);
+  // Good news needs a "better" and no "worse": with the groups worse and the
+  // coin's split better, "the table has told something" would cover the five
+  // group rows that did worse.
+  const good = verdicts.includes("better") && !verdicts.includes("worse");
+  const mixed = verdicts.includes("better") && verdicts.includes("worse");
   const lean = (n: number, pct: number | null, way: string) =>
     n === 0 || pct == null
-      ? `they never leaned ${way} by ${c.lean_points} points`
-      : `on the ${n} sessions they leaned ${way} by ${c.lean_points} points or more the next day was green ${pct.toFixed(0)}% of the time`;
+      ? `the odds never leaned ${way} by ${c.lean_points} points`
+      : `on the ${n} sessions the odds leaned ${way} by ${c.lean_points} points or more the next day was green ${pct.toFixed(0)}% of the time`;
   return (
     <div className="space-y-1 rounded border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-400">
       <div className="font-medium text-zinc-300">Did it tell anything on days it had not seen?</div>
       <p>
         Checked on the last {c.sessions} sessions ({day(c.from)} to {day(c.to)}), each one from the sessions
-        before it only. For calling a green next day the groups did{" "}
-        <span className={verdictClass(c.verdict_groups)}>{verdictText(c.verdict_groups)}</span> the
-        stock&apos;s plain share of green days
+        before it only. For calling a green next day the groups{" "}
+        {c.verdict_groups ? (
+          <>
+            did <span className={verdictClass(c.verdict_groups)}>{verdictText(c.verdict_groups)}</span>
+          </>
+        ) : (
+          "could not be compared with"
+        )}{" "}
+        the stock&apos;s plain share of green days
         {c.verdict_with_coin ? (
           <>
             ; with {coinName}&apos;s move added they did{" "}
@@ -87,10 +98,12 @@ function Check({ c, coinName }: { c: FollowedCheck | null | undefined; coinName:
         {lean(c.leaned_up.sessions, c.leaned_up.green_pct, "up")}, and{" "}
         {lean(c.leaned_down.sessions, c.leaned_down.green_pct, "down")}.
       </p>
-      <p className={final === "better" ? "text-zinc-300" : "text-amber-400"}>
-        {final === "better"
+      <p className={good ? "text-zinc-300" : "text-amber-400"}>
+        {good
           ? "So the table has told something on days it had not seen. It is still what happened before, not a forecast."
-          : "So read the table as a description of the past, not as a signal."}
+          : mixed
+            ? "The two disagree, so read the table as a description of the past, not as a signal."
+            : "So read the table as a description of the past, not as a signal."}
       </p>
     </div>
   );
@@ -102,6 +115,7 @@ function Card({ d }: { d: WhatFollowed }) {
   const cuts = d.cuts;
   const rows = d.rows ?? [];
   const line = d.coin_move ?? 3;
+  const coinKnown = (d.coin_sessions ?? 0) > 0;
   if (!latest || !cuts || !d.usual) return null;
   return (
     <>
@@ -128,9 +142,10 @@ function Card({ d }: { d: WhatFollowed }) {
             <TableRow>
               <TableHead>After a {d.window}-session change of</TableHead>
               <TableHead className="text-right">Cases</TableHead>
-              <TableHead className="text-right">Next day green</TableHead>
-              <TableHead className="text-right">Next day, average</TableHead>
-              <TableHead className="text-right">Next {d.horizon_long} days, average</TableHead>
+              {/* past tense: these are what happened after such days before, not odds for tomorrow */}
+              <TableHead className="text-right">Next day was green</TableHead>
+              <TableHead className="text-right">Next day averaged</TableHead>
+              <TableHead className="text-right">Next {d.horizon_long} days averaged</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -142,7 +157,8 @@ function Card({ d }: { d: WhatFollowed }) {
               const now = r.bucket === latest.bucket;
               // the coin's split is shown where it is being read (the group the stock is in now)
               // and for deep falls, which the card was asked for
-              const split = now || r.bucket === "deep_fall";
+              // (not at all when the coin's price could not be read: six rows of "0 cases" say nothing)
+              const split = coinKnown && (now || r.bucket === "deep_fall");
               return [
                 <TableRow key={r.bucket} className={now ? "bg-cyan-500/5" : undefined}>
                   <TableCell className="whitespace-nowrap text-xs">
@@ -172,14 +188,21 @@ function Card({ d }: { d: WhatFollowed }) {
         </Table>
       </div>
 
+      {!coinKnown && (
+        <p className="text-xs text-amber-400">
+          {coinName}&apos;s price at the stock&apos;s closes could not be read, so the split by its move is not shown.
+        </p>
+      )}
+
       <p className="text-[11px] text-zinc-600">
-        {d.sessions} sessions from {d.first_date ? day(d.first_date) : "the start of its history"};{" "}
-        {coinName}&apos;s price is known for {d.coin_sessions} of them and is read at the stock&apos;s close
-        (13:00 on an early close). The groups are cut from the stock&apos;s own history: its deepest tenth of{" "}
-        {d.window}-session falls, the next fifth, the middle, and the same on the way up. A row with fewer than{" "}
-        {d.min_cases} cases gives no odds. The figures in brackets are the range the share plausibly lies in.{" "}
-        {d.horizon_long}-day results overlap (one fall is counted on each of its days). None of this knows about
-        news or earnings; it describes what the price did and is not advice.
+        A green day is one that closed above the close before it. {d.sessions} sessions from{" "}
+        {d.first_date ? day(d.first_date) : "the start of its history"}; {coinName}&apos;s price is known for{" "}
+        {d.coin_sessions} of them and is read at the stock&apos;s close (13:00 on an early close). The groups are
+        cut from the stock&apos;s own history of {d.window}-session changes: the lowest tenth, the next fifth, the
+        middle two fifths, the next fifth and the highest tenth. A row with fewer than {d.min_cases} cases gives no
+        odds. The figures in brackets are the range the share plausibly lies in. {d.horizon_long}-day results
+        overlap (one fall is counted on each of its days). None of this knows about news or earnings; it describes
+        what the price did and is not advice.
       </p>
     </>
   );
@@ -189,7 +212,7 @@ export function WhatFollowedPanel({ symbol }: { symbol: string }) {
   // The card is for the stocks that follow a coin. For any other nothing is
   // drawn and nothing is asked: the list is the server's (a test keeps the two equal).
   const covered = COIN_STOCKS.includes(symbol.toUpperCase());
-  const { data, isLoading, isError, refetch, isFetching } = useWhatFollowed(covered ? symbol : "");
+  const { data, isLoading, isError, error, refetch, isFetching } = useWhatFollowed(covered ? symbol : "");
   if (!covered) return null;
 
   return (
@@ -203,7 +226,8 @@ export function WhatFollowedPanel({ symbol }: { symbol: string }) {
 
       {isLoading ? (
         <Skeleton className="h-48 w-full bg-zinc-800" />
-      ) : isError || !data ? (
+      ) : !data ? (
+        // a failed request with nothing to show (with an earlier answer in hand the card stays, below)
         <div className="flex items-center gap-3">
           <p className="text-sm text-red-400">Could not load what followed days like this one.</p>
           <Button variant="outline" size="sm" className="h-7 text-xs" disabled={isFetching} onClick={() => refetch()}>
@@ -215,12 +239,22 @@ export function WhatFollowedPanel({ symbol }: { symbol: string }) {
       ) : !data.ok ? (
         <div className="flex items-center gap-3">
           <p className="text-sm text-zinc-500">{data.note ?? "Not available just now."}</p>
-          <Button variant="outline" size="sm" className="h-7 text-xs" disabled={isFetching} onClick={() => refetch()}>
-            Try again
-          </Button>
+          {/* not for "not enough history": asking again cannot lengthen it */}
+          {data.retry !== false && (
+            <Button variant="outline" size="sm" className="h-7 text-xs" disabled={isFetching} onClick={() => refetch()}>
+              Try again
+            </Button>
+          )}
         </div>
       ) : (
-        <Card d={data} />
+        <>
+          {isError && (
+            <p className="text-xs text-amber-400">
+              Not refreshed: {(error as Error | null)?.message ?? "the request failed"}. Showing the last answer.
+            </p>
+          )}
+          <Card d={data} />
+        </>
       )}
     </div>
   );

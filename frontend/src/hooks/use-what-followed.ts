@@ -63,6 +63,7 @@ export interface WhatFollowed {
   coin_name?: string;
   ok?: boolean;
   note?: string | null;
+  retry?: boolean;                 // with ok false: whether asking again can help (false: not enough history)
   window?: number;
   horizon_long?: number;
   coin_move?: number;

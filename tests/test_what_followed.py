@@ -112,7 +112,8 @@ class TestStudyFrame:
 
     def test_nothing_in_is_nothing_out(self):
         assert wf.study_frame({}, {}).empty
-        assert wf.build({}, {}) == {"ok": False, "note": f"Not enough history: 0 sessions, and the groups need {wf.MIN_HISTORY}."}
+        assert wf.build({}, {}) == {"ok": False, "retry": False,
+                                    "note": f"Not enough history: 0 sessions, and the groups need {wf.MIN_HISTORY}."}
 
 
 class TestGroups:
@@ -375,7 +376,9 @@ class TestBuild:
 
     def test_a_short_history_says_how_short(self):
         out = wf.build(closes_from(noise(100, seed=12)), {})
-        assert out == {"ok": False, "note": f"Not enough history: 98 sessions, and the groups need {wf.MIN_HISTORY}."}
+        # asking again cannot help, and the answer says so (the page offers no Try again for it)
+        assert out == {"ok": False, "retry": False,
+                       "note": f"Not enough history: 98 sessions, and the groups need {wf.MIN_HISTORY}."}
 
 
 def hourly(prices_by_time):
@@ -460,6 +463,7 @@ class TestTheAnswer:
         served["fail"] = True
         out = wf.what_followed("CLSK")
         assert out["covered"] is True and out["ok"] is False and "could not be loaded" in out["note"]
+        assert out["retry"] is True                                       # asking again can help
         assert "alpaca" not in out["note"].lower()
         served["fail"] = False
         assert wf.what_followed("CLSK")["ok"] is False and served["fetches"] == 1      # held for a moment
@@ -485,7 +489,7 @@ class TestTheAnswer:
             out = wf.what_followed("CLSK")
         finally:
             wf._build_lock.release()
-        assert out["ok"] is False and out["note"] == wf.BUSY and served["fetches"] == 0
+        assert out["ok"] is False and out["note"] == wf.BUSY and out["retry"] is True and served["fetches"] == 0
         assert wf.what_followed("CLSK")["ok"] is True                    # nothing was kept from the busy answer
 
     def test_the_route(self, served):

@@ -287,7 +287,8 @@ def build(closes, coin_at_close) -> dict:
     known = df[np.isfinite(df["chg"])]
     t = table(df)
     if t is None:
-        return {"ok": False,
+        # `retry` False: asking again will not lengthen the history
+        return {"ok": False, "retry": False,
                 "note": f"Not enough history: {len(known)} sessions, and the groups need {MIN_HISTORY}."}
     last = known.iloc[-1]
     cuts = cut_points(known["chg"].to_numpy())           # unrounded: the group is decided on these
@@ -403,7 +404,7 @@ def what_followed(symbol: str, now: datetime | None = None) -> dict:
     if hit and time.time() < hit[0]:
         return hit[1]
     if not _build_lock.acquire(timeout=BUILD_WAIT):
-        return {**base, "ok": False, "note": BUSY}
+        return {**base, "ok": False, "retry": True, "note": BUSY}
     try:
         hit = _cache.get(sym)                    # another request may have built it while this one waited
         if hit and time.time() < hit[0]:
@@ -414,7 +415,7 @@ def what_followed(symbol: str, now: datetime | None = None) -> dict:
             ttl = _TTL
         except Exception as e:
             logger.warning("What followed: %s could not be built: %s", sym, str(e)[:160])
-            out = {**base, "ok": False, "note": "The price history could not be loaded just now."}
+            out = {**base, "ok": False, "retry": True, "note": "The price history could not be loaded just now."}
             ttl = _FAILED_TTL
         _cache[sym] = (time.time() + ttl, out)
         return out
