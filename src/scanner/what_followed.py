@@ -672,6 +672,10 @@ def what_followed(symbol: str, now: datetime | None = None, background: bool = F
         if out is not None:
             return out
         from src import heavy
+        # When the data was judged. A build that starts just before a session's
+        # bars become final and ends just after shows the session before, and
+        # must count as built before that moment (it was kept for 30 minutes).
+        judged = time.time()
         try:
             closes, coin_px = _fetch(sym, coin, now, WARM_HEAVY_WAIT if background else BUILD_WAIT)
             out = {**base, **build(closes, coin_px)}
@@ -682,8 +686,7 @@ def what_followed(symbol: str, now: datetime | None = None, background: bool = F
             logger.warning("What followed: %s could not be built: %s", sym, str(e)[:160])
             out = {**base, "ok": False, "retry": True, "note": "The price history could not be loaded just now."}
             ttl = _FAILED_TTL
-        built = time.time()
-        _cache[sym] = (built + ttl, out, built)
+        _cache[sym] = (time.time() + ttl, out, judged)
         return out
     finally:
         _build_lock.release()

@@ -706,6 +706,25 @@ class TestTheAnswer:
         wf.what_followed("CLSK")
         assert served["fetches"] == 2
 
+    def test_a_build_that_straddles_the_moment_a_session_became_final_counts_as_built_before_it(self, served, monkeypatch):
+        """Started at 16:30:55 and ended at 16:31:10, it showed the session before and was kept half an hour."""
+        clock = {"t": 1_000_000.0}
+        monkeypatch.setattr(wf.time, "time", lambda: clock["t"])
+        quick = wf._fetch
+
+        def slow(symbol, coin, now, wait=wf.BUILD_WAIT):
+            out = quick(symbol, coin, now, wait)
+            clock["t"] += 30                                             # the read took half a minute
+            return out
+
+        monkeypatch.setattr(wf, "_fetch", slow)
+        served["when"] = datetime.fromtimestamp(1_000_010.0, tz=ET)     # the session became final ten seconds into it
+        wf.what_followed("CLSK")
+        wf.what_followed("CLSK")
+        assert served["fetches"] == 2                                    # judged before that moment: built again at once
+        wf.what_followed("CLSK")
+        assert served["fetches"] == 2                                    # that one was judged after it: kept
+
     def test_a_failed_answer_is_never_kept_as_current(self, served, monkeypatch):
         served["fail"] = True
         wf.what_followed("CLSK")
