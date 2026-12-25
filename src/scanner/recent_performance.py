@@ -57,7 +57,9 @@ def _clean(df: pd.DataFrame | None) -> pd.DataFrame:
         if col not in d.columns:
             d[col] = float("nan")
         d[col] = pd.to_numeric(d[col], errors="coerce")
-    d = d[d["close"].notna() & (d["close"] > 0)]
+    # a close has to be a finite price above zero: an infinite one passed the
+    # "> 0" test and made the table raise or give an answer that cannot be sent
+    d = d[d["close"].notna() & (d["close"] > 0) & (d["close"] < float("inf"))]
     d = d[~d.index.duplicated(keep="last")].sort_index()
     return d
 
@@ -96,6 +98,15 @@ def summarize(df: pd.DataFrame | None, sessions: int = 10) -> dict | None:
         })
 
     closes = [float(c) for c in win["close"]]
+    # The day before the table: a run that reaches the table's first day in
+    # that day's colour began before it, and is longer than the table shows.
+    before_colour = colour_of(_round(change.iloc[-used - 1]))
+    try:
+        runs = turns(rows, closes, base_close, before_colour)
+    except Exception as e:
+        # the graph is an extra: without it the table must still be answered
+        logger.warning("Runs of green and red days could not be worked out: %s", str(e)[:160])
+        runs = None
     moves = [(r["change_pct"], r["date"]) for r in rows if r["change_pct"] is not None]
     if typical and typical > 0:
         # Every day that meets the rule is marked. Only the five largest
@@ -130,7 +141,7 @@ def summarize(df: pd.DataFrame | None, sessions: int = 10) -> dict | None:
         "avg_abs_move": round(sum(abs(m[0]) for m in moves) / len(moves), 2) if moves else None,
         "typical_move": round(typical, 2) if typical is not None else None,
         "rows": rows,
-        "turns": turns(rows, closes, base_close),
+        "turns": runs,
     }
 
 
@@ -153,11 +164,14 @@ def colour_of(change_pct) -> str:
     return GREEN if c > 0 else RED if c < 0 else LEVEL
 
 
-def turns(rows: list[dict], closes: list[float], base_close: float) -> dict:
+def turns(rows: list[dict], closes: list[float], base_close: float, before_colour: str = UNKNOWN) -> dict:
     """How the green and red days took turns over `rows` (oldest first).
 
     `closes` are the rows' closes before rounding, one per row, and
-    `base_close` the close before the first row.
+    `base_close` the close before the first row. `before_colour` is the
+    colour of the day before the first row: when the first run is green or
+    red and that day was the same colour, the run began before the rows and
+    is marked `began_earlier` (its days and its move count only the rows).
 
     Every row is in exactly one block: a run of neighbouring days of one
     colour. A level day (or one whose change is not known) is its own kind
@@ -176,7 +190,8 @@ def turns(rows: list[dict], closes: list[float], base_close: float) -> dict:
             blocks[-1]["end"] = r["date"]
             spans[-1] = (spans[-1][0], i)
         else:
-            blocks.append({"colour": colour, "days": 1, "start": r["date"], "end": r["date"]})
+            blocks.append({"colour": colour, "days": 1, "start": r["date"], "end": r["date"],
+                           "began_earlier": i == 0 and colour in (GREEN, RED) and colour == before_colour})
             spans.append((i, i))
     for b, (first, last) in zip(blocks, spans):
         before = _num(closes[first - 1] if first > 0 else base_close)

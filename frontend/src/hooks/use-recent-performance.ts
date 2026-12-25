@@ -44,6 +44,7 @@ export interface TurnBlock {
   start: string;
   end: string;
   change_pct: number | null;       // from the close before the run to its last close
+  began_earlier?: boolean;         // the run was already under way before the table's first day
 }
 
 // How the green and red days took turns. Every row is in exactly one block,
@@ -79,7 +80,9 @@ export interface RecentPerformance {
   avg_abs_move: number | null;
   typical_move: number | null;
   rows: PerformanceRow[];
-  turns?: Turns;                   // missing from a server older than the graph
+  // Missing from a server older than the graph, null when the server could
+  // not work the runs out: the bars are drawn either way, without the strip.
+  turns?: Turns | null;
   in_progress: boolean;
   peer_group: string | null;
   compared: { symbol: string; change_pct: number; is_market: boolean }[];

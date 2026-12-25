@@ -573,6 +573,10 @@ class TestHeadlinesBetween:
 SHOWN = [-10.62, -7.31, +2.35, +2.53, +13.79, +8.37, -7.09, -6.46, +3.97, +6.44]
 
 
+# Moves the table prints with a sign (+0.03%) but that one decimal would show as 0.0%.
+TINY = [0.03, -0.03, 0.01, -0.01, 0.04, 0.04, -0.02]
+
+
 def _turns(moves, sessions=None, base=100.0):
     s = rp.summarize(bars(flat_then(moves, base=base)), sessions or len(moves))
     return s, s["turns"]
@@ -603,6 +607,7 @@ class TestTurns:
 
     @pytest.mark.parametrize("moves", [
         SHOWN, [1] * 10, [-1] * 10, [1, -1] * 5, [0] * 6, [3, 0, 0, -2, 0, 4, 4, -1], [0.004, -0.004, 2, -2],
+        TINY,
     ])
     def test_every_row_is_in_exactly_one_block_in_order(self, moves):
         s, t = _turns(moves)
@@ -619,6 +624,7 @@ class TestTurns:
 
     @pytest.mark.parametrize("moves", [
         SHOWN, [1] * 10, [-1] * 10, [1, -1] * 5, [0] * 6, [3, 0, 0, -2, 0, 4, 4, -1], [0.004, -0.004, 2, -2],
+        TINY,
     ])
     def test_the_graph_the_table_and_the_count_of_days_agree(self, moves):
         """The colour comes from the rounded figure the table prints, the
@@ -635,6 +641,13 @@ class TestTurns:
         assert s["rows"][1]["change_pct"] == 0.0
         assert _shape(t) == [("green", 1), ("level", 1), ("green", 1)]
         assert s["up_days"] == 2
+
+    def test_a_day_printed_with_a_sign_has_that_colour_however_small(self):
+        """+0.03% is printed green and counted as an up day, so it is a green bar."""
+        s, t = _turns(TINY)
+        assert [r["change_pct"] for r in s["rows"]] == TINY
+        assert _shape(t) == [("green", 1), ("red", 1), ("green", 1), ("red", 1), ("green", 2), ("red", 1)]
+        assert (s["up_days"], s["down_days"]) == (4, 3) and t["switches"] == 5
 
     def test_a_level_day_ends_a_run_but_is_not_a_switch(self):
         _, t = _turns([1, 1, 0, 1])
@@ -758,8 +771,108 @@ class TestTurns:
     def test_the_answer_can_be_sent(self):
         import json
         _, t = _turns(SHOWN)
-        again = json.loads(json.dumps(t))
+        again = json.loads(json.dumps(t, allow_nan=False))
         assert again == t
+
+    def test_a_level_or_unknown_block_has_a_move_too(self):
+        _, t = _turns([2, 0.004, 2])
+        assert t["blocks"][1]["colour"] == "level" and t["blocks"][1]["change_pct"] == 0.0
+        rows = [{"date": "2026-12-22", "change_pct": 1.0}, {"date": "2026-12-23", "change_pct": None},
+                {"date": "2026-12-24", "change_pct": None}]
+        t = rp.turns(rows, [10.1, 10.3, 10.504], 10.0)
+        assert _shape(t) == [("green", 1), ("unknown", 2)]
+        assert t["blocks"][1]["change_pct"] == pytest.approx((10.504 / 10.1 - 1) * 100, abs=0.01)
+
+    def test_an_unknown_newest_day_is_in_no_run(self):
+        rows = [{"date": "2026-12-23", "change_pct": 1.0}, {"date": "2026-12-24", "change_pct": None}]
+        t = rp.turns(rows, [10.1, 10.2], 10.0)
+        assert t["current"] is None and t["longest_green"]["days"] == 1
+
+
+class TestARunThatBeganBeforeTheTable:
+    """A run that reaches the table's first day in the colour of the day
+    before it is longer than the table shows, and says so."""
+
+    def test_the_first_run_continues_the_day_before(self):
+        # six sessions; the table holds the last four, so the day before it is red
+        s, t = _turns([-1, -1, -1, -1, 1, 1], sessions=4)
+        assert _shape(t) == [("red", 2), ("green", 2)]
+        assert [b["began_earlier"] for b in t["blocks"]] == [True, False]
+        assert t["longest_red"]["began_earlier"] is True and t["current"]["began_earlier"] is False
+        assert t["blocks"][0]["days"] == 2            # only the days in the table are counted
+
+    def test_the_day_before_was_the_other_colour(self):
+        _, t = _turns([1, -1, -1, 1], sessions=3)
+        assert _shape(t) == [("red", 2), ("green", 1)]
+        assert [b["began_earlier"] for b in t["blocks"]] == [False, False]
+
+    def test_the_day_before_was_level(self):
+        _, t = _turns([0, -1, -1], sessions=2)
+        assert _shape(t) == [("red", 2)] and t["blocks"][0]["began_earlier"] is False
+
+    def test_one_colour_through_the_table_and_before_it(self):
+        _, t = _turns([1] * 12, sessions=10)
+        assert _shape(t) == [("green", 10)]
+        assert t["current"]["began_earlier"] is True and t["longest_green"]["began_earlier"] is True
+
+    def test_only_the_first_block_can_have_begun_earlier(self):
+        _, t = _turns([-1, -1, 1, -1, -1, -1, 1], sessions=6)      # the day before is red; a later red run is longer
+        assert _shape(t) == [("red", 1), ("green", 1), ("red", 3), ("green", 1)]
+        assert [b["began_earlier"] for b in t["blocks"]] == [True, False, False, False]
+        assert t["longest_red"]["days"] == 3 and t["longest_red"]["began_earlier"] is False
+
+    def test_a_level_first_day_is_no_run_whatever_came_before(self):
+        _, t = _turns([0, 0, 1], sessions=2)
+        assert _shape(t) == [("level", 1), ("green", 1)]
+        assert [b["began_earlier"] for b in t["blocks"]] == [False, False]
+
+    @pytest.mark.parametrize("before, expected", [
+        ("green", True), ("red", False), ("level", False), ("unknown", False), ("", False), (None, False)])
+    def test_the_colour_handed_in(self, before, expected):
+        rows = [{"date": "2026-12-23", "change_pct": 1.0}, {"date": "2026-12-24", "change_pct": -1.0}]
+        t = rp.turns(rows, [10.1, 10.0], 10.0, before)
+        assert [b["began_earlier"] for b in t["blocks"]] == [expected, False]
+
+    def test_left_out_it_is_not_claimed(self):
+        rows = [{"date": "2026-12-24", "change_pct": 1.0}]
+        assert rp.turns(rows, [10.1], 10.0)["blocks"][0]["began_earlier"] is False
+
+    def test_no_history_before_the_table_s_base_day(self):
+        """Three bars, a two-row table: the base day is the first bar and has no change of its own."""
+        s = rp.summarize(bars([10.0, 10.1, 10.2]), 2)
+        assert _shape(s["turns"]) == [("green", 2)] and s["turns"]["blocks"][0]["began_earlier"] is False
+
+
+class TestTheTableSurvives:
+    def test_the_table_is_answered_when_the_runs_cannot_be_worked_out(self, monkeypatch):
+        def boom(*a, **kw):
+            raise RuntimeError("no runs today")
+        monkeypatch.setattr(rp, "turns", boom)
+        s = rp.summarize(bars(flat_then(SHOWN)), 10)
+        assert s["turns"] is None
+        assert len(s["rows"]) == 10 and s["up_days"] == 6 and s["down_days"] == 4
+
+    @pytest.mark.parametrize("at", [-1, -4, -11, 20])
+    def test_an_infinite_close_is_not_a_price(self, at):
+        """It passed the "above zero" test and the table raised, or gave an
+        answer that could not be sent."""
+        import json
+        closes = flat_then(SHOWN)
+        clean = rp.summarize(bars([c for i, c in enumerate(closes) if i != at % len(closes)],
+                                  end=date(2026, 11, 9)), 10)
+        closes[at] = float("inf")
+        s = rp.summarize(bars(closes), 10)
+        assert s is not None and len(s["rows"]) == 10
+        json.dumps(s, allow_nan=False)                          # nothing infinite anywhere in the answer
+        assert all(r["close"] < 1e6 for r in s["rows"])
+        # the same table as if that bar had never been delivered
+        assert [r["change_pct"] for r in s["rows"]] == [r["change_pct"] for r in clean["rows"]]
+
+    def test_minus_infinity_and_nan_closes_are_dropped_too(self):
+        closes = flat_then(SHOWN)
+        closes[-3], closes[-6] = float("-inf"), float("nan")
+        s = rp.summarize(bars(closes), 10)
+        assert len(s["rows"]) == 10 and all(0 < r["close"] < 1e6 for r in s["rows"])
 
 
 class TestTurnsInTheFullAnswer:
@@ -784,6 +897,37 @@ class TestTurnsInTheFullAnswer:
     def test_a_shorter_table_has_its_own_runs(self):
         t = rp.recent_performance("CLSK", 4)["turns"]
         assert _shape(t) == [("red", 1), ("green", 2), ("red", 1)] and t["switches"] == 2
+
+    @pytest.mark.parametrize("sessions", [2, 10, 20, 30, 40])
+    def test_over_the_route(self, sessions):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api import routes
+        app = FastAPI()
+        app.include_router(routes.router)
+        res = TestClient(app).get("/recent-performance/clsk", params={"sessions": sessions})
+        assert res.status_code == 200
+        d = res.json()
+        t = d["turns"]
+        assert len(d["rows"]) == sessions == sum(b["days"] for b in t["blocks"])
+        assert set(t) == {"blocks", "switches", "longest_green", "longest_red", "current"}
+        assert set(t["blocks"][0]) == {"colour", "days", "start", "end", "change_pct", "began_earlier"}
+        assert t["blocks"][0]["start"] == d["rows"][0]["date"] and t["blocks"][-1]["end"] == d["rows"][-1]["date"]
+
+    def test_the_route_answers_the_table_when_the_runs_fail(self, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from src.api import routes
+
+        def boom(*a, **kw):
+            raise ValueError("no runs")
+        monkeypatch.setattr(rp, "turns", boom)
+        app = FastAPI()
+        app.include_router(routes.router)
+        res = TestClient(app).get("/recent-performance/CLSK", params={"sessions": 10})
+        assert res.status_code == 200
+        d = res.json()
+        assert d["data_ok"] is True and d["turns"] is None and len(d["rows"]) == 10
 
     def test_the_web_names_the_same_four_colours(self):
         """The web reads the colour names; a name it does not know is drawn grey."""
