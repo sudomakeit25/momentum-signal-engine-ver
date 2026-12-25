@@ -66,6 +66,9 @@ SKILL_MARGIN = 0.02                     # a Brier score this much better (or wor
 MIN_GROUP_CHECK = 20                    # checked sessions a group needs before its own record is judged
 HISTORY_DAYS = 1830                     # calendar days of daily bars asked for: five years
 COIN_CHUNK_DAYS = 365                   # the coin's hourly bars are read a year at a time (about 8,800 bars)
+READ_GAP_DAYS = 10                      # sessions further apart than this are read separately, not the days between them
+SMALL_READ_DAYS = 45                    # a read of this many days of hourly bars or fewer (about 1,100 bars, under a
+                                        # megabyte) is not a heavy step: a new session, a short gap
 COIN_TIMEOUT = 30                       # seconds for one request for them: the library sets no limit of its own
 CALENDAR_TIMEOUT = 20                   # and for the exchange calendar
 RETRY_GAP_DAYS = 7                      # a session with no coin price is asked for again for this many days, then left
@@ -527,12 +530,38 @@ def _save_known(coin: str, known: dict[date, float | None], oldest: date) -> Non
         logger.warning("What followed: the prices of %s could not be stored: %s", coin, str(e)[:120])
 
 
+def _wanted(coin: str, last: date, closes_at: dict[date, datetime]) -> list[date]:
+    """The window's sessions whose coin price has to be read from the bars:
+    those never read, and those the coin had no bar for while they are recent."""
+    known = _load_known(coin)
+    return [d for d in sorted(closes_at)
+            if d not in known or (known[d] is None and (last - d).days <= RETRY_GAP_DAYS)]
+
+
+def _reads(wanted: list[date]) -> list[list[date]]:
+    """The sessions to read, split into reads: a new read where the next
+    session is more than READ_GAP_DAYS on (the days between two far-apart
+    sessions are not downloaded) or the read would pass COIN_CHUNK_DAYS."""
+    reads: list[list[date]] = []
+    for day in wanted:
+        if reads and (day - reads[-1][-1]).days <= READ_GAP_DAYS and (day - reads[-1][0]).days < COIN_CHUNK_DAYS:
+            reads[-1].append(day)
+        else:
+            reads.append([day])
+    return reads
+
+
+def _read_days(reads: list[list[date]]) -> int:
+    """How many days of hourly bars the reads cover in all."""
+    return sum((r[-1] - r[0]).days + 1 for r in reads)
+
+
 def _coin_closes(coin: str, last: date, closes_at: dict[date, datetime]) -> dict[date, float]:
     """The coin's price at every close of the window that ends at `last`.
 
     Only the sessions not read before are asked for: once the five years are
-    in the store, a new session costs a few days of hourly bars. They are
-    read a year at a time, each year reduced to the prices wanted before the
+    in the store, a new session costs a few days of hourly bars. A long read
+    goes a year at a time, each year reduced to the prices wanted before the
     next. A session the coin had no bar for is remembered as such and asked
     for again only while it is recent."""
     key = (coin, last)
@@ -540,19 +569,13 @@ def _coin_closes(coin: str, last: date, closes_at: dict[date, datetime]) -> dict
     if hit is not None:
         return hit
     known = _load_known(coin)
-    wanted = [d for d in sorted(closes_at)
-              if d not in known or (known[d] is None and (last - d).days <= RETRY_GAP_DAYS)]
-    i = 0
-    while i < len(wanted):
-        j = i
-        while j + 1 < len(wanted) and (wanted[j + 1] - wanted[i]).days < COIN_CHUNK_DAYS:
-            j += 1
-        chunk = {day: closes_at[day] for day in wanted[i:j + 1]}
+    wanted = _wanted(coin, last, closes_at)
+    for days in _reads(wanted):
+        chunk = {day: closes_at[day] for day in days}
         raw = _coin_raw(coin, min(chunk.values()) - timedelta(hours=2), max(chunk.values()) + timedelta(hours=1))
         found = coin_prices_at(raw, chunk)
         for day in chunk:
             known[day] = found.get(day)
-        i = j + 1
     if wanted:
         _save_known(coin, known, min(closes_at))
     prices = {d: known[d] for d in closes_at if known.get(d) is not None}
@@ -563,18 +586,23 @@ def _coin_closes(coin: str, last: date, closes_at: dict[date, datetime]) -> dict
 
 def _shared(coin: str, last: date, wait: float) -> dict[date, float]:
     """The coin's prices for the window ending at `last`: from memory, else
-    read as a heavy step (one at a time on this server: stacked peaks have
-    had the process killed). The caller waits `wait` seconds for the guard
-    and then gives up (heavy.Busy)."""
+    from the store and the bars.
+
+    Only a big read of bars is a heavy step (one at a time on this server:
+    stacked peaks have had the process killed); the caller waits `wait`
+    seconds for the guard and then gives up (heavy.Busy). The calendar, the
+    stored prices and a short read (a new session, a short gap) are light
+    and take no guard: after a restart the startup's own heavy steps hold it
+    for about four minutes, and with every price already stored the cards
+    still answered "try again" all that time."""
     hit = _coin_prices.get((coin, last))
     if hit is not None:
         return hit
+    closes_at = _closes_until(last)
+    if _read_days(_reads(_wanted(coin, last, closes_at))) <= SMALL_READ_DAYS:
+        return _coin_closes(coin, last, closes_at)
     from src import heavy
-
-    def read():
-        return _coin_closes(coin, last, _closes_until(last))
-
-    return heavy.try_run("what followed", wait, read)
+    return heavy.try_run("what followed", wait, _coin_closes, coin, last, closes_at)
 
 
 def _fetch(symbol: str, coin: str, now: datetime | None, wait: float = BUILD_WAIT):

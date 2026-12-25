@@ -952,8 +952,9 @@ class TestFetch:
         assert len(wf._calendar) == 2 and len(wf._coin_prices) == 2
         assert max(wf._calendar) == alpaca["days"][-1]
 
-    def test_the_coin_read_is_a_heavy_step_and_the_daily_bars_are_not(self, alpaca, monkeypatch):
+    def test_a_big_read_of_bars_is_a_heavy_step_and_the_daily_bars_are_not(self, alpaca, monkeypatch):
         from src import heavy
+        monkeypatch.setattr(wf, "SMALL_READ_DAYS", 0)                    # this window's ten days count as a big read
         ran = []
         real = heavy.try_run
         monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append((name, wait)) or real(name, wait, fn, *a, **k))
@@ -962,9 +963,10 @@ class TestFetch:
         wf._fetch("MARA", "BTC/USD", None)                               # the coin is in memory: no heavy step at all
         assert ran == [("what followed", wf.BUILD_WAIT)]
 
-    def test_while_another_heavy_step_runs_a_first_read_gives_up_and_a_stock_whose_coin_is_read_does_not(self, alpaca, monkeypatch):
+    def test_while_another_heavy_step_runs_a_big_read_gives_up_and_a_stock_whose_coin_is_read_does_not(self, alpaca, monkeypatch):
         import threading
         from src import heavy
+        monkeypatch.setattr(wf, "SMALL_READ_DAYS", 0)                    # this window's ten days count as a big read
         held, done = threading.Event(), threading.Event()
 
         def another_step():                                              # in its own thread: the guard is re-entrant
@@ -994,14 +996,92 @@ class TestFetch:
             done.set()
             step.join()
 
+    def test_a_short_read_takes_no_heavy_step_even_while_another_runs(self, alpaca, monkeypatch):
+        """A new session's few days of hourly bars are under a megabyte. Asked to wait for the guard,
+        the cards answered "try again" for the four minutes the startup's own heavy steps hold it."""
+        import threading
+        from src import heavy
+        monkeypatch.setattr(heavy, "try_run", lambda *a, **k: pytest.fail("a short read is not a heavy step"))
+        held, done = threading.Event(), threading.Event()
+
+        def another_step():
+            with heavy._lock:
+                held.set()
+                done.wait(10)
+
+        step = threading.Thread(target=another_step)
+        step.start()
+        assert held.wait(2)
+        try:
+            closes, coin = wf._fetch("CLSK", "BTC/USD", None, 0.05)      # ten days of bars: read at once
+        finally:
+            done.set()
+            step.join()
+        assert len(coin) == 7 and len(alpaca["coin"]) == 1 and len(alpaca["calendar"]) == 1
+
+    def test_after_a_restart_with_the_prices_stored_no_heavy_step_is_needed(self, alpaca, monkeypatch):
+        from src import heavy
+        monkeypatch.setattr(wf, "SMALL_READ_DAYS", 0)                    # the first read is a big one
+        monkeypatch.setattr(wf, "RETRY_GAP_DAYS", 0)                     # (the session with no bar is old news)
+        wf._fetch("CLSK", "BTC/USD", None)
+        for name in ("_calendar", "_coin_prices", "_known"):             # the server restarted: memory is empty
+            monkeypatch.setattr(wf, name, {})
+        monkeypatch.setattr(heavy, "try_run", lambda *a, **k: pytest.fail("everything is in the store: no heavy step"))
+        closes, coin = wf._fetch("MARA", "BTC/USD", None, 0.05)
+        assert len(coin) == 7 and len(alpaca["coin"]) == 1               # and nothing was asked of the bars
+
+    @pytest.mark.parametrize("limit, heavy_steps", [(10, 0), (9, 1)])
+    def test_the_line_between_a_short_read_and_a_big_one_is_the_days_of_bars_it_covers(self, alpaca, monkeypatch, limit, heavy_steps):
+        """The window here is eight sessions over ten days (12-15 to 12-24)."""
+        from src import heavy
+        ran = []
+        real = heavy.try_run
+        monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append(name) or real(name, wait, fn, *a, **k))
+        monkeypatch.setattr(wf, "SMALL_READ_DAYS", limit)
+        wf._fetch("CLSK", "BTC/USD", None)
+        assert len(ran) == heavy_steps
+
     def test_the_wait_given_is_the_wait_the_guard_gets(self, alpaca, monkeypatch):
         from src import heavy
+        monkeypatch.setattr(wf, "SMALL_READ_DAYS", 0)                    # this window's ten days count as a big read
         ran = []
         real = heavy.try_run
         monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append((name, wait)) or real(name, wait, fn, *a, **k))
         monkeypatch.setattr(heavy, "run", lambda *a, **k: pytest.fail("nothing here waits its full turn for the guard"))
         wf._fetch("CLSK", "BTC/USD", None, 3)
         assert ran == [("what followed", 3)]
+
+
+class TestWhichBarsAreRead:
+    D = days(40, end=date(2026, 12, 18))
+
+    def test_sessions_in_a_row_are_one_read(self):
+        assert wf._reads(self.D[-5:]) == [self.D[-5:]]
+        assert wf._read_days(wf._reads(self.D[-5:])) == 5                # Monday to Friday
+        assert wf._read_days(wf._reads(self.D[-6:])) == 8                # with the Friday before: the weekend is in the span
+
+    def test_sessions_far_apart_are_read_separately_not_the_days_between_them(self):
+        """Two missing sessions three hundred days apart were one read of three hundred days of bars."""
+        far = [date(2026, 2, 2), date(2026, 12, 18)]
+        assert wf._reads(far) == [[date(2026, 2, 2)], [date(2026, 12, 18)]]
+        assert wf._read_days(wf._reads(far)) == 2
+
+    @pytest.mark.parametrize("gap_days, reads", [(wf.READ_GAP_DAYS, 1), (wf.READ_GAP_DAYS + 1, 2)])
+    def test_the_gap_that_splits_a_read(self, gap_days, reads):
+        first = date(2026, 6, 1)
+        assert len(wf._reads([first, first + timedelta(days=gap_days)])) == reads
+
+    def test_a_long_run_is_split_by_the_year(self):
+        long_run = days(600, end=date(2026, 12, 18))
+        reads = wf._reads(long_run)
+        assert len(reads) == 3 and [d for r in reads for d in r] == long_run       # every session once, in order
+        assert all((r[-1] - r[0]).days < wf.COIN_CHUNK_DAYS for r in reads)
+
+    def test_nothing_to_read_is_no_reads(self):
+        assert wf._reads([]) == [] and wf._read_days([]) == 0
+
+    def test_one_session_is_one_day(self):
+        assert wf._read_days(wf._reads([date(2026, 12, 18)])) == 1
 
 
 def test_the_coins_bars_are_read_a_year_at_a_time_and_every_session_is_covered(monkeypatch):
