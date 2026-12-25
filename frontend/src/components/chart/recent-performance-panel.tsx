@@ -19,8 +19,9 @@ const STORED_WINDOW = "mse-recent-performance-sessions";
 /** The size chosen last time in this browser, or null. */
 function storedWindow(): number | null {
   try {
-    const n = Number(window.localStorage.getItem(STORED_WINDOW));
-    return WINDOWS.includes(n) ? n : null;
+    // exactly what this page writes ("40"), nothing that merely converts to it ("40.0", "2e1")
+    const kept = window.localStorage.getItem(STORED_WINDOW);
+    return WINDOWS.find((n) => String(n) === kept) ?? null;
   } catch {
     return null;                                  // storage blocked: the default is used
   }
@@ -101,9 +102,13 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
   const [sessions, setSessions] = useState(DEFAULT_WINDOW);
   // The size chosen last time, read once the page is in the browser (the
   // server draws the default, so reading it while drawing would not match).
+  // Nothing is asked for until it has been read: asking at once fetched the
+  // 10-row table and then the remembered one, on every chart opened.
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     const kept = storedWindow();
     if (kept != null) setSessions(kept);
+    setReady(true);
   }, []);
   const choose = (n: number) => {
     setSessions(n);
@@ -113,7 +118,8 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
       /* storage blocked: the choice lasts for this visit */
     }
   };
-  const { data, isLoading, isError } = useRecentPerformance(symbol, sessions);
+  const { data, isLoading: loadingData, isError } = useRecentPerformance(ready ? symbol : "", sessions);
+  const isLoading = loadingData || !ready;
 
   return (
     <div className="space-y-4 rounded-lg border border-zinc-800 bg-zinc-900/30 p-4">
@@ -227,7 +233,10 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
           {data.big_days.length > 0 && (
             <div className="space-y-2">
               <div className="text-xs text-zinc-500">
-                Headlines from the biggest days
+                {/* every big day is marked in the table; headlines are looked up for the largest few */}
+                {data.big_days.length < data.rows.filter((r) => r.big).length
+                  ? `Headlines from the ${data.big_days.length} biggest of the ${data.rows.filter((r) => r.big).length} big days`
+                  : "Headlines from the biggest days"}
                 {data.big_day_rule ? ` (a big day is ${data.big_day_rule})` : ""}
               </div>
               {[...data.big_days]

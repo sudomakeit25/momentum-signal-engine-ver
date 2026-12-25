@@ -23,7 +23,7 @@ MAX_PEERS = 6
 _DEFAULT_PEERS = 4
 _TYPICAL_LOOKBACK = 60      # sessions before the window used for "a normal day"
 _BIG_DAY_MULT = 2.0         # a big day moves at least this many normal days
-_MAX_BIG_DAYS = 5
+_MAX_BIG_DAYS = 5           # headlines are looked up for the biggest of the big days, at most this many
 _VOLUME_LOOKBACK = 20
 # Calendar days of bars asked for. The longest table needs MAX_SESSIONS rows,
 # the session before them and _TYPICAL_LOOKBACK sessions before that (101);
@@ -97,11 +97,12 @@ def summarize(df: pd.DataFrame | None, sessions: int = 10) -> dict | None:
 
     moves = [(r["change_pct"], r["date"]) for r in rows if r["change_pct"] is not None]
     if typical and typical > 0:
-        big = sorted((m for m in moves if abs(m[0]) >= _BIG_DAY_MULT * typical),
-                     key=lambda m: abs(m[0]), reverse=True)[:_MAX_BIG_DAYS]
-        big_dates = {m[1] for m in big}
+        # Every day that meets the rule is marked. Only the five largest
+        # were, which at 10 rows was nearly always all of them; at 40 most
+        # tables had a day that met the rule the page prints and carried no
+        # mark. (Headlines are still looked up for the largest five.)
         for r in rows:
-            r["big"] = r["date"] in big_dates
+            r["big"] = r["change_pct"] is not None and abs(r["change_pct"]) >= _BIG_DAY_MULT * typical
 
     highs = [(r["high"] if r["high"] is not None else r["close"], r["date"]) for r in rows]
     lows = [(r["low"] if r["low"] is not None else r["close"], r["date"]) for r in rows]
@@ -263,9 +264,11 @@ def recent_performance(symbol: str, sessions: int = 10, peers: list[str] | None 
     # the table intact and is reported as unavailable, not as "no news".
     from src.data import news
     rows = summary["rows"]
+    with_headlines = {r["date"] for r in sorted((r for r in rows if r["big"]),
+                                                key=lambda r: abs(r["change_pct"]), reverse=True)[:_MAX_BIG_DAYS]}
     events = []
     for i, r in enumerate(rows):
-        if not r["big"]:
+        if r["date"] not in with_headlines:
             continue
         prev = date.fromisoformat(rows[i - 1]["date"]) if i > 0 else base
         start, end = _news_window(prev, date.fromisoformat(r["date"]))

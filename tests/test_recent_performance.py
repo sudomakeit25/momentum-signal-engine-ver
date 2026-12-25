@@ -174,11 +174,34 @@ class TestBigDays:
         assert [r["big"] for r in s["rows"]] == [False, True, True, False]
         assert s["typical_move"] == pytest.approx(0.5, abs=0.01)
 
-    def test_at_most_five_and_the_largest_win(self):
-        s = rp.summarize(bars(flat_then([5, -9, 6, -7, 8, -3, 4])), 7)
+    def test_the_line_is_twice_a_normal_day_not_more(self):
+        # A normal day is 0.5%, so the line is 1%: 0.9% is under it; 1.1%, 1.5% and -1.2% are over.
+        s = rp.summarize(bars(flat_then([0.9, 1.1, 1.5, -1.2])), 4)
+        assert [r["big"] for r in s["rows"]] == [False, True, True, True]
+
+    def test_every_day_that_meets_the_rule_is_marked_however_many(self):
+        """Only the five largest were marked, so a longer table had days that
+        met the rule the page prints and carried no mark."""
+        s = rp.summarize(bars(flat_then([5, -9, 6, -7, 8, -3, 4, 0.6])), 8)
         flagged = [r["change_pct"] for r in s["rows"] if r["big"]]
-        assert len(flagged) == 5
-        assert sorted(abs(x) for x in flagged) == pytest.approx([5, 6, 7, 8, 9], abs=0.01)
+        assert sorted(abs(x) for x in flagged) == pytest.approx([3, 4, 5, 6, 7, 8, 9], abs=0.01)
+
+    def test_forty_rows_mark_every_big_day_among_them(self):
+        moves = [3, -3] * 6 + [0.4, -0.4] * 14                       # 12 big days, then 28 ordinary ones
+        s = rp.summarize(bars(flat_then(moves)), 40)
+        assert s["sessions"] == 40 and sum(r["big"] for r in s["rows"]) == 12
+
+    def test_a_normal_day_is_taken_from_the_sixty_sessions_before_the_window(self):
+        """Sixty sessions, no more and no fewer."""
+        window = [1, -1] * 5
+        # 40 wild sessions (5%), then 60 quiet ones (0.5%), then the window: the wild ones are
+        # outside the sixty and do not count
+        outside = rp.summarize(bars(flat_then([5, -5] * 20 + [0.5, -0.5] * 30 + window, lead=5)), 10)
+        assert outside["typical_move"] == pytest.approx(0.5, abs=0.01)
+        # 40 wild sessions, then 20 quiet ones, then the window: the sixty are 40 wild and 20
+        # quiet, so the middle one is wild (the last forty alone would say 2.75)
+        inside = rp.summarize(bars(flat_then([5, -5] * 20 + [0.5, -0.5] * 10 + window, lead=30)), 10)
+        assert inside["typical_move"] == pytest.approx(5.0, abs=0.01)
 
     def test_a_volatile_stock_needs_a_bigger_move(self):
         # A normal day is 5%, so a 6% day is ordinary for this stock.
@@ -189,7 +212,7 @@ class TestBigDays:
         # Ten wild days inside the window must not raise their own bar.
         s = rp.summarize(bars(flat_then([10, -10] * 5)), 10)
         assert s["typical_move"] == pytest.approx(0.5, abs=0.01)
-        assert sum(r["big"] for r in s["rows"]) == 5
+        assert sum(r["big"] for r in s["rows"]) == 10                 # every one of them, not the largest five
 
 
 class TestChangeBetween:
@@ -342,6 +365,15 @@ class TestFullAnswer:
         assert got["SPY"]["is_market"] is True and got["RIOT"]["is_market"] is False
         assert got["RIOT"]["change_pct"] == pytest.approx((1.03 ** 10 - 1) * 100, abs=0.01)
         assert got["SPY"]["change_pct"] < 0
+
+    def test_the_page_offers_no_size_the_server_refuses(self):
+        """The buttons live in the web component; one above the server's limit would read 'Could not load'."""
+        import pathlib
+        import re
+        panel = pathlib.Path(__file__).resolve().parents[1] / "frontend/src/components/chart/recent-performance-panel.tsx"
+        sizes = [int(n) for n in re.search(r"const WINDOWS = \[([0-9, ]+)\];", panel.read_text()).group(1).split(",")]
+        assert sizes == [10, 20, 30, 40]
+        assert rp.MIN_SESSIONS <= min(sizes) and max(sizes) == rp.MAX_SESSIONS
 
     def test_headlines_cover_previous_close_to_that_days_close(self):
         r = rp.recent_performance("CLSK", 10)
