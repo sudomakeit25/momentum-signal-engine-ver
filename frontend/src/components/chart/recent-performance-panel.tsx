@@ -118,7 +118,7 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
       /* storage blocked: the choice lasts for this visit */
     }
   };
-  const { data, isLoading: loadingData, isError } = useRecentPerformance(ready ? symbol : "", sessions);
+  const { data, isLoading: loadingData, isError, error } = useRecentPerformance(ready ? symbol : "", sessions);
   const isLoading = loadingData || !ready;
 
   return (
@@ -143,12 +143,19 @@ export function RecentPerformancePanel({ symbol }: { symbol: string }) {
 
       {isLoading ? (
         <Skeleton className="h-48 w-full bg-zinc-800" />
-      ) : isError || !data ? (
+      ) : !data ? (
+        // a failed request with nothing to show (with an earlier answer in hand the table stays, below)
         <p className="text-sm text-red-400">Could not load recent performance.</p>
       ) : !data.data_ok ? (
         <p className="text-sm text-zinc-500">{data.note ?? "No data."}</p>
       ) : (
         <>
+          {/* a refresh that failed used to take the table off the screen with the earlier answer still in hand */}
+          {isError && (
+            <p className="text-xs text-amber-400">
+              Not refreshed: {(error as Error | null)?.message ?? "the request failed"}. Showing the last answer.
+            </p>
+          )}
           <Summary d={data} />
 
           {data.sessions < data.sessions_requested && (
