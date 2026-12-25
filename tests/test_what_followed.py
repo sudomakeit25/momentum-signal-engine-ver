@@ -1041,6 +1041,18 @@ class TestFetch:
         wf._fetch("CLSK", "BTC/USD", None)
         assert len(ran) == heavy_steps
 
+    @pytest.mark.parametrize("allowed, heavy_steps", [(8, 0), (7, 1)])
+    def test_many_separate_short_reads_are_a_heavy_step_too(self, alpaca, monkeypatch, allowed, heavy_steps):
+        """A store with scattered days missing would make dozens of requests with the build lock held."""
+        from src import heavy
+        ran = []
+        real = heavy.try_run
+        monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append(name) or real(name, wait, fn, *a, **k))
+        monkeypatch.setattr(wf, "READ_GAP_DAYS", 0)                      # every one of the eight sessions is its own read
+        monkeypatch.setattr(wf, "SMALL_READS", allowed)
+        wf._fetch("CLSK", "BTC/USD", None)
+        assert len(ran) == heavy_steps and len(alpaca["coin"]) == 8
+
     def test_the_wait_given_is_the_wait_the_guard_gets(self, alpaca, monkeypatch):
         from src import heavy
         monkeypatch.setattr(wf, "SMALL_READ_DAYS", 0)                    # this window's ten days count as a big read

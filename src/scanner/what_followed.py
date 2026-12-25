@@ -69,6 +69,8 @@ COIN_CHUNK_DAYS = 365                   # the coin's hourly bars are read a year
 READ_GAP_DAYS = 10                      # sessions further apart than this are read separately, not the days between them
 SMALL_READ_DAYS = 45                    # a read of this many days of hourly bars or fewer (about 1,100 bars, under a
                                         # megabyte) is not a heavy step: a new session, a short gap
+SMALL_READS = 3                         # in this many separate requests or fewer (a damaged store with scattered days
+                                        # missing would otherwise make dozens of them with the build lock held)
 COIN_TIMEOUT = 30                       # seconds for one request for them: the library sets no limit of its own
 CALENDAR_TIMEOUT = 20                   # and for the exchange calendar
 RETRY_GAP_DAYS = 7                      # a session with no coin price is asked for again for this many days, then left
@@ -599,7 +601,8 @@ def _shared(coin: str, last: date, wait: float) -> dict[date, float]:
     if hit is not None:
         return hit
     closes_at = _closes_until(last)
-    if _read_days(_reads(_wanted(coin, last, closes_at))) <= SMALL_READ_DAYS:
+    reads = _reads(_wanted(coin, last, closes_at))
+    if len(reads) <= SMALL_READS and _read_days(reads) <= SMALL_READ_DAYS:
         return _coin_closes(coin, last, closes_at)
     from src import heavy
     return heavy.try_run("what followed", wait, _coin_closes, coin, last, closes_at)
