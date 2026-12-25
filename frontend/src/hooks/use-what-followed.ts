@@ -38,6 +38,17 @@ export interface FollowedLean {
 
 export type FollowedVerdict = "better" | "no better" | "worse";
 
+/** One group's own record in the check: the checked sessions that were in it, as it was cut at the time. */
+export interface FollowedGroupRecord {
+  bucket: FollowedBucket;
+  sessions: number;
+  green_pct: number | null;
+  green_low: number | null;
+  green_high: number | null;
+  usual_pct: number | null;        // the plain share of green days on those same sessions
+  against_usual: "above" | "below" | "within" | null;   // null: too few sessions to judge
+}
+
 export interface FollowedCheck {
   sessions: number;
   from: string;
@@ -54,6 +65,8 @@ export interface FollowedCheck {
   leaned_down: FollowedLean;
   no_lean: FollowedLean;
   lean_points: number;
+  by_group?: FollowedGroupRecord[];
+  min_group_sessions?: number;
 }
 
 export interface WhatFollowed {

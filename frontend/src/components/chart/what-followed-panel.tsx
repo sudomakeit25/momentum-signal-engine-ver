@@ -10,7 +10,8 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import {
-  COIN_STOCKS, coinMoveText, groupName, groupRange, shareWithRange, signed, verdictClass, verdictText,
+  COIN_STOCKS, againstUsualText, coinMoveText, groupName, groupRange, shareWithRange, signed, verdictClass,
+  verdictText,
 } from "@/lib/what-followed-format";
 
 function day(iso: string): string {
@@ -52,7 +53,9 @@ function OutcomeCells({ o }: { o: FollowedOutcome }) {
   );
 }
 
-function Check({ c, coinName }: { c: FollowedCheck | null | undefined; coinName: string }) {
+function Check({ c, coinName, bucket }: {
+  c: FollowedCheck | null | undefined; coinName: string; bucket: string | null;
+}) {
   if (!c) {
     return (
       <p className="text-xs text-zinc-500">
@@ -67,6 +70,11 @@ function Check({ c, coinName }: { c: FollowedCheck | null | undefined; coinName:
   // group rows that did worse.
   const good = verdicts.includes("better") && !verdicts.includes("worse");
   const mixed = verdicts.includes("better") && verdicts.includes("worse");
+  // The verdicts are over all sessions together, and one group is a tenth of
+  // them: an effect in the deep falls alone cannot move them. So the group
+  // the stock is in now is also shown by its own checked days.
+  const mine = c.by_group?.find((g) => g.bucket === bucket && g.sessions > 0);
+  const stoodOut = mine?.against_usual === "above" || mine?.against_usual === "below";
   const lean = (n: number, pct: number | null, way: string) =>
     n === 0 || pct == null
       ? `the odds never leaned ${way} by ${c.lean_points} points`
@@ -76,7 +84,7 @@ function Check({ c, coinName }: { c: FollowedCheck | null | undefined; coinName:
       <div className="font-medium text-zinc-300">Did it tell anything on days it had not seen?</div>
       <p>
         Checked on the last {c.sessions} sessions ({day(c.from)} to {day(c.to)}), each one from the sessions
-        before it only. For calling a green next day the groups{" "}
+        before it only. For calling a green next day, over all those sessions together, the groups{" "}
         {c.verdict_groups ? (
           <>
             did <span className={verdictClass(c.verdict_groups)}>{verdictText(c.verdict_groups)}</span>
@@ -98,12 +106,28 @@ function Check({ c, coinName }: { c: FollowedCheck | null | undefined; coinName:
         {lean(c.leaned_up.sessions, c.leaned_up.green_pct, "up")}, and{" "}
         {lean(c.leaned_down.sessions, c.leaned_down.green_pct, "down")}.
       </p>
+      {mine && mine.green_pct != null && mine.usual_pct != null && (
+        <p>
+          {mine.sessions} of those sessions were in the group the stock is in now (
+          {groupName(mine.bucket).toLowerCase()}, as it was cut at the time): the next day was green{" "}
+          <span className="text-zinc-200">
+            {shareWithRange(mine.green_pct, mine.green_low ?? undefined, mine.green_high ?? undefined)}
+          </span>{" "}
+          of the time, against a usual {mine.usual_pct.toFixed(0)}% on those days:{" "}
+          <span className={stoodOut ? "text-zinc-200" : undefined}>
+            {againstUsualText(mine.against_usual, c.min_group_sessions ?? 20)}
+          </span>
+          .
+        </p>
+      )}
       <p className={good ? "text-zinc-300" : "text-amber-400"}>
         {good
           ? "So the table has told something on days it had not seen. It is still what happened before, not a forecast."
-          : mixed
-            ? "The two disagree, so read the table as a description of the past, not as a signal."
-            : "So read the table as a description of the past, not as a signal."}
+          : stoodOut
+            ? "This group's own days stood out, though over all sessions together the groups did not beat the plain share. One group in twenty stands out by chance, so treat it as a lead to watch, not a signal."
+            : mixed
+              ? "The two disagree, so read the table as a description of the past, not as a signal."
+              : "So read the table as a description of the past, not as a signal."}
       </p>
     </div>
   );
@@ -134,7 +158,7 @@ function Card({ d }: { d: WhatFollowed }) {
         )}
       </p>
 
-      <Check c={d.check} coinName={coinName} />
+      <Check c={d.check} coinName={coinName} bucket={latest.bucket} />
 
       <div className="overflow-x-auto">
         <Table>

@@ -66,6 +66,14 @@ export function verdictText(verdict: string | null | undefined): string {
   return "";
 }
 
+/** How a group's own checked days compare with the plain share on those days, after "against a usual N%". */
+export function againstUsualText(v: string | null | undefined, needed: number): string {
+  if (v === "above") return "more often than chance alone would usually give";
+  if (v === "below") return "less often than chance alone would usually give";
+  if (v === "within") return "within what chance alone would give";
+  return `too few sessions to say more (${needed} are needed)`;
+}
+
 /** Colour for a verdict: only "better" is good news; "worse" is a warning. */
 export function verdictClass(verdict: string | null | undefined): string {
   if (verdict === "better") return "text-emerald-400";

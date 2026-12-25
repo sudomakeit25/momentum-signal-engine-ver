@@ -26,7 +26,12 @@ The check ("walk-forward"): for each of the last CHECK_SESSIONS sessions the
 same odds are worked out from the sessions before it only, and set against
 what happened and against the stock's plain share of green days up to then
 (Brier score: the average squared miss, lower is better). When the groups do
-no better than the plain share, the answer says so in those words.
+no better than the plain share, the answer says so in those words. That
+verdict is over all sessions together, and one group is a tenth of them: an
+effect in the deep falls alone cannot move it. So the check also gives each
+group's own record: of the checked sessions that fell in it (as it was cut
+at the time), how many were followed by a green day, against the plain share
+on those days.
 
 Describes past frequencies. Five-session results overlap (one fall is counted
 on each of its days), and none of it knows about news or earnings.
@@ -38,7 +43,7 @@ import logging
 import math
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -57,14 +62,23 @@ CHECK_SESSIONS = 500                    # sessions in the walk-forward check
 MIN_CHECK = 100                         # fewer checked sessions than this: no verdict
 LEAN = 5.0                              # points from the usual share of green days at which the odds "leaned"
 SKILL_MARGIN = 0.02                     # a Brier score this much better (or worse) than the plain share's counts
+MIN_GROUP_CHECK = 20                    # checked sessions a group needs before its own record is judged
 HISTORY_DAYS = 1830                     # calendar days of daily bars asked for: five years
+COIN_CHUNK_DAYS = 365                   # the coin's hourly bars are read a year at a time (about 8,800 bars)
+COIN_TIMEOUT = 30                       # seconds for one request for them: the library sets no limit of its own
 _TTL = 30 * 60                          # a good answer is kept this long (it changes once a session)
 _FAILED_TTL = 90                        # a failed one this long, so a retry can help soon
-BUILD_WAIT = 25                         # seconds a request waits for another request's build
+BUILD_WAIT = 25                         # seconds a request waits for another request's build, or another heavy step
 BUSY = "Still being worked out; try again in a moment."
 
 _cache: dict[str, tuple[float, dict]] = {}
 _build_lock = threading.Lock()
+# What every stock of one coin shares, read once per completed session: the
+# exchange's closes, and the coin's price at each of them. (Read per stock,
+# five years of hourly bars were downloaded again for each of the fourteen
+# bitcoin stocks.)
+_calendar: dict = {}                    # {"last": date, "closes": {date: close}}
+_coin_prices: dict[str, tuple[date, dict[date, float]]] = {}
 
 
 # --- the arithmetic (no network) --------------------------------------------
@@ -222,20 +236,22 @@ def walk(df: pd.DataFrame) -> dict:
     labels = np.array([coin_label(v) for v in known["coin"].to_numpy()], dtype=object)
     green = (nxt > 0).astype(float)
 
-    out = {"dates": [], "usual": [], "groups": [], "with_coin": [], "green": []}
+    out = {"dates": [], "usual": [], "groups": [], "with_coin": [], "green": [], "bucket": []}
     for t in range(MIN_HISTORY, len(chg)):
         if not np.isfinite(nxt[t]):
             continue                              # the latest session: its next day has not happened
         past_chg, past_green, past_labels = chg[:t], green[:t], labels[:t]
         usual = float(past_green.mean())
         cuts = tuple(float(x) for x in np.quantile(past_chg, QUANTILES))
-        same = bucket_codes(past_chg, cuts) == int(bucket_codes(chg[t:t + 1], cuts)[0])
+        code = int(bucket_codes(chg[t:t + 1], cuts)[0])      # the session's group as it was cut at the time
+        same = bucket_codes(past_chg, cuts) == code
         p_group = float(past_green[same].mean()) if int(same.sum()) >= MIN_CASES else usual
         p_coin = p_group
         if labels[t] is not None:
             both = same & (past_labels == labels[t])
             if int(both.sum()) >= MIN_CASES:
                 p_coin = float(past_green[both].mean())
+        out["bucket"].append(BUCKETS[code])
         out["dates"].append(dates[t])
         out["usual"].append(usual)
         out["groups"].append(p_group)
@@ -267,6 +283,29 @@ def check(df: pd.DataFrame, sessions: int = CHECK_SESSIONS) -> dict | None:
         n = int(mask.sum())
         return {"sessions": n, "green_pct": round(float(hit[mask].mean()) * 100, 1) if n else None}
 
+    # Each group's own record. The verdicts above are over all sessions
+    # together: a real effect in one group (a tenth of the days) cannot move
+    # them past the margin, so "no better" there does not say the deep falls
+    # showed nothing. Here: of the checked sessions that were in a group as
+    # it was cut at the time, how many were followed by a green day, against
+    # the plain share on those same days.
+    buckets = np.array(w["bucket"][keep], dtype=object)
+    by_group = []
+    for name in BUCKETS:
+        mask = buckets == name
+        n = int(mask.sum())
+        row = {"bucket": name, "sessions": n, "green_pct": None, "green_low": None, "green_high": None,
+               "usual_pct": None, "against_usual": None}
+        if n:
+            k = int(hit[mask].sum())
+            low, high = wilson(k, n)
+            usual_pct = float(usual[mask].mean()) * 100
+            row.update(green_pct=round(k / n * 100, 1), green_low=round(low, 1), green_high=round(high, 1),
+                       usual_pct=round(usual_pct, 1))
+            if n >= MIN_GROUP_CHECK:
+                row["against_usual"] = "above" if low > usual_pct else "below" if high < usual_pct else "within"
+        by_group.append(row)
+
     lean = (with_coin - usual) * 100
     return {
         "sessions": len(dates),
@@ -278,6 +317,7 @@ def check(df: pd.DataFrame, sessions: int = CHECK_SESSIONS) -> dict | None:
         "leaned_up": leaned(lean >= LEAN), "leaned_down": leaned(lean <= -LEAN),
         "no_lean": leaned(np.abs(lean) < LEAN),
         "lean_points": LEAN,
+        "by_group": by_group, "min_group_sessions": MIN_GROUP_CHECK,
     }
 
 
@@ -331,39 +371,110 @@ def _session_closes(start: date, end: date) -> dict[date, datetime]:
     return {day: close for day, _open, close in btc_open._sessions(start, end)}
 
 
-def _coin_hourly(coin: str, start: datetime, end: datetime) -> pd.DataFrame:
-    """The coin's hourly bars (open, close), New York time."""
+def _limited(client, seconds: float):
+    """Give an Alpaca client's requests a time limit. The library sends with
+    none, so a request that is accepted and never answered would hold this
+    module's build lock, and the heavy-step guard, for good."""
+    session = getattr(client, "_session", None)
+    if session is not None:
+        send = session.request
+        session.request = lambda method, url, **opts: send(method, url, **{"timeout": seconds, **opts})
+    return client
+
+
+def _coin_raw(coin: str, start: datetime, end: datetime) -> list[dict]:
+    """The coin's hourly bars as Alpaca sends them: {"t": the hour's start,
+    UTC, "o": open, "c": close, ...}. Raw on purpose: wrapped into the
+    library's bar objects and a frame, five years of them peaked at about
+    105 MB on a 512 MB server; as plain rows, a year at a time, a few MB."""
     from alpaca.data.historical import CryptoHistoricalDataClient
     from alpaca.data.requests import CryptoBarsRequest
     from alpaca.data.timeframe import TimeFrame
-    from src.scanner import btc_open
-    df = CryptoHistoricalDataClient().get_crypto_bars(CryptoBarsRequest(
-        symbol_or_symbols=[coin], timeframe=TimeFrame.Hour, start=start, end=end)).df
-    if df is None or df.empty or coin not in df.index.get_level_values(0):
-        return pd.DataFrame(columns=["open", "close"], dtype=float)
-    bars = df.xs(coin)[["open", "close"]].astype(float)
-    bars.index = bars.index.tz_convert(btc_open._et())
-    return bars.sort_index()
+    client = _limited(CryptoHistoricalDataClient(raw_data=True), COIN_TIMEOUT)
+    raw = client.get_crypto_bars(CryptoBarsRequest(
+        symbol_or_symbols=[coin], timeframe=TimeFrame.Hour, start=start, end=end))
+    rows = raw.get(coin) if isinstance(raw, dict) else None
+    return list(rows or [])
 
 
-def coin_at(bars: pd.DataFrame, when: datetime) -> float | None:
-    """The coin's price at `when` (on the hour): the open of the hour starting
-    then, else the close of the hour ending then. None when neither bar is
-    there; a later bar is never used in its place."""
-    if bars is None or bars.empty:
+def _hour(when) -> str | None:
+    """A moment as the hour it names, in UTC, for matching a bar to a close."""
+    try:
+        if isinstance(when, str):
+            when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            return None                          # a time with no zone cannot be placed
+        return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    except (AttributeError, TypeError, ValueError):
         return None
-    ts = pd.Timestamp(when)
-    if ts in bars.index:
-        return _usable(bars.loc[ts, "open"])
-    before = ts - pd.Timedelta(hours=1)
-    if before in bars.index:
-        return _usable(bars.loc[before, "close"])
-    return None
+
+
+def coin_prices_at(raw_bars, closes_at: dict[date, datetime]) -> dict[date, float]:
+    """The coin's price at each session's close, from its hourly bars: the
+    open of the hour that starts at the close, else the close of the hour
+    that ends then. A session with neither is left out. A later hour is never
+    used in its place: that would be news from after the close."""
+    opens_wanted, closes_wanted = {}, {}
+    for day, close in closes_at.items():
+        at, before = _hour(close), _hour(close - timedelta(hours=1)) if close is not None else None
+        if at is not None and before is not None:
+            opens_wanted[at] = day
+            closes_wanted[before] = day
+    opens, closes = {}, {}
+    for bar in raw_bars or ():
+        if not isinstance(bar, dict):
+            continue
+        hour = _hour(bar.get("t"))
+        if hour in opens_wanted:
+            opens[opens_wanted[hour]] = _usable(bar.get("o"))
+        if hour in closes_wanted:
+            closes[closes_wanted[hour]] = _usable(bar.get("c"))
+    out = {}
+    for day in closes_at:
+        price = opens.get(day)
+        if price is None:
+            price = closes.get(day)
+        if price is not None:
+            out[day] = price
+    return out
 
 
 def _usable(v) -> float | None:
     f = _price(v)
     return f if math.isfinite(f) else None
+
+
+def _closes_until(last: date) -> dict[date, datetime]:
+    """Every session's close in the window that ends at `last`; read once per session."""
+    if _calendar.get("last") == last:
+        return _calendar["closes"]
+    closes = _session_closes(last - timedelta(days=HISTORY_DAYS + 10), last)
+    if not closes:
+        raise ValueError("the exchange calendar gave no sessions")
+    _calendar.update(last=last, closes=closes)
+    return closes
+
+
+def _coin_closes(coin: str, last: date, closes_at: dict[date, datetime]) -> dict[date, float]:
+    """The coin's price at every close in the window, read once per coin and
+    session and shared by all its stocks. A year of hourly bars at a time,
+    each reduced to the prices wanted before the next is read."""
+    hit = _coin_prices.get(coin)
+    if hit and hit[0] == last:
+        return hit[1]
+    days = sorted(closes_at)
+    prices: dict[date, float] = {}
+    i = 0
+    while i < len(days):
+        j = i
+        while j + 1 < len(days) and (days[j + 1] - days[i]).days < COIN_CHUNK_DAYS:
+            j += 1
+        chunk = {day: closes_at[day] for day in days[i:j + 1]}
+        raw = _coin_raw(coin, min(chunk.values()) - timedelta(hours=2), max(chunk.values()) + timedelta(hours=1))
+        prices.update(coin_prices_at(raw, chunk))
+        i = j + 1
+    _coin_prices[coin] = (last, prices)
+    return prices
 
 
 def _fetch(symbol: str, coin: str, now: datetime | None) -> tuple[pd.Series, dict[date, float]]:
@@ -375,19 +486,9 @@ def _fetch(symbol: str, coin: str, now: datetime | None) -> tuple[pd.Series, dic
         d = d.iloc[:-1]                          # a session still under way has no close yet
     if d.empty:
         raise ValueError(f"no daily bars for {symbol}")
-    closes_at = _session_closes(d.index[0], d.index[-1])
-    first = min(closes_at.values(), default=None)
-    last = max(closes_at.values(), default=None)
-    if first is None or last is None:
-        raise ValueError("the exchange calendar gave no sessions")
-    bars = _coin_hourly(coin, first - timedelta(hours=2), last + timedelta(hours=1))
-    coin_px = {}
-    for day in d.index:
-        when = closes_at.get(day)
-        px = coin_at(bars, when) if when is not None else None
-        if px is not None:
-            coin_px[day] = px
-    return d["close"], coin_px
+    last = d.index[-1]
+    prices = _coin_closes(coin, last, _closes_until(last))
+    return d["close"], {day: prices[day] for day in d.index if day in prices}
 
 
 def what_followed(symbol: str, now: datetime | None = None) -> dict:
@@ -409,10 +510,15 @@ def what_followed(symbol: str, now: datetime | None = None) -> dict:
         hit = _cache.get(sym)                    # another request may have built it while this one waited
         if hit and time.time() < hit[0]:
             return hit[1]
+        from src import heavy
         try:
-            closes, coin_px = _fetch(sym, coin, now)
+            # One heavy step at a time on this server: the read peaks at tens
+            # of megabytes, and stacked peaks have had the process killed.
+            closes, coin_px = heavy.try_run("what followed", BUILD_WAIT, _fetch, sym, coin, now)
             out = {**base, **build(closes, coin_px)}
             ttl = _TTL
+        except heavy.Busy:
+            return {**base, "ok": False, "retry": True, "note": BUSY}        # not kept: the next request tries again
         except Exception as e:
             logger.warning("What followed: %s could not be built: %s", sym, str(e)[:160])
             out = {**base, "ok": False, "retry": True, "note": "The price history could not be loaded just now."}

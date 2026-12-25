@@ -322,6 +322,63 @@ class TestWalkForward:
         assert c["verdict_groups"] == "worse" and c["brier_groups"] > c["brier_usual"]
         assert c["leaned_up"]["green_pct"] < 40                           # the days it leaned up mostly went down
 
+    def test_each_group_has_its_own_record_and_an_effect_in_one_group_shows_there(self):
+        """Over all sessions together an effect in a tenth of the days cannot pass the margin;
+        the group's own record is where it shows."""
+        closes, coin = planted(1000, seed=7, after_deep_fall=lambda i: 4.0)
+        c = wf.check(wf.study_frame(closes, coin))
+        by = {g["bucket"]: g for g in c["by_group"]}
+        assert list(by) == list(wf.BUCKETS) and sum(g["sessions"] for g in c["by_group"]) == c["sessions"]
+        deep = by["deep_fall"]
+        assert deep["sessions"] >= wf.MIN_GROUP_CHECK and deep["green_pct"] > 85
+        assert deep["green_low"] > deep["usual_pct"] and deep["against_usual"] == "above"
+        assert by["middle"]["against_usual"] in ("within", "below")      # the middle has no rule planted
+
+    def test_a_group_is_counted_as_it_was_cut_at_the_time(self):
+        f = wf.study_frame(closes_from(noise(900, seed=8)), {})
+        c, w = wf.check(f), wf.walk(f)
+        last = w["bucket"][-wf.CHECK_SESSIONS:]
+        for g in c["by_group"]:
+            assert g["sessions"] == last.count(g["bucket"])
+
+    def test_noise_rarely_stands_out_in_a_group(self):
+        outside = total = 0
+        for seed in range(1, 13):
+            for g in wf.check(wf.study_frame(closes_from(noise(1000, seed)), {}))["by_group"]:
+                total += 1
+                outside += g["against_usual"] in ("above", "below")
+        assert total == 60 and outside <= 8                              # about one in twenty by chance
+
+    def test_a_group_with_few_checked_sessions_is_given_its_count_and_no_judgement(self):
+        f = wf.study_frame(closes_from(noise(wf.MIN_HISTORY + wf.MIN_CHECK + 20, seed=6)), {})
+        c = wf.check(f)
+        thin = [g for g in c["by_group"] if g["sessions"] < wf.MIN_GROUP_CHECK]
+        assert thin and all(g["against_usual"] is None for g in thin)
+        assert all(g["green_pct"] is None for g in c["by_group"] if g["sessions"] == 0)
+
+    def test_the_leans_are_measured_on_the_odds_with_the_coin(self):
+        rng = np.random.default_rng(13)
+        prices, coin, k = [100.0] * 4, [50000.0] * 4, 0
+        for _ in range(1400):
+            fell = (prices[-1] / prices[-4] - 1) * 100 <= PLANTED_FALL
+            if fell:
+                coin_fell = (coin[-1] / coin[-4] - 1) * 100 <= -wf.COIN_MOVE
+                prices.append(prices[-1] * (1.04 if coin_fell else 0.97))
+            else:
+                prices.append(prices[-1] * (1 + float(rng.normal(0, 3.5)) / 100))
+            k += 1
+            coin.append(coin[-1] * (0.98 if k % 12 < 3 else 1.0))
+        d = days(len(prices))
+        f = wf.study_frame(dict(zip(d, prices)), dict(zip(d, coin)))
+        c, w = wf.check(f), wf.walk(f)
+        usual = np.array(w["usual"][-wf.CHECK_SESSIONS:])
+        with_coin = np.array(w["with_coin"][-wf.CHECK_SESSIONS:])
+        groups = np.array(w["groups"][-wf.CHECK_SESSIONS:])
+        up_with_coin = int(((with_coin - usual) * 100 >= wf.LEAN).sum())
+        up_groups = int(((groups - usual) * 100 >= wf.LEAN).sum())
+        assert up_with_coin != up_groups                                 # the two differ here, so this tells them apart
+        assert c["leaned_up"]["sessions"] == up_with_coin
+
     def test_too_few_sessions_to_score_give_no_verdict(self):
         f = wf.study_frame(closes_from(noise(wf.MIN_HISTORY + wf.MIN_CHECK - 5, seed=6)), {})
         assert wf.check(f) is None
@@ -381,31 +438,87 @@ class TestBuild:
                        "note": f"Not enough history: 98 sessions, and the groups need {wf.MIN_HISTORY}."}
 
 
-def hourly(prices_by_time):
-    idx = pd.DatetimeIndex([pd.Timestamp(t) for t in prices_by_time])
-    return pd.DataFrame({"open": [p[0] for p in prices_by_time.values()],
-                         "close": [p[1] for p in prices_by_time.values()]}, index=idx)
+def bar(when, opened, closed):
+    """An hourly bar as Alpaca sends it: stamped at the hour's start, in UTC."""
+    return {"t": when.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ"), "o": opened, "c": closed, "v": 1.0}
 
 
 class TestCoinAtTheClose:
+    DAY = date(2026, 12, 18)
     FOUR = datetime(2026, 12, 18, 16, 0, tzinfo=ET)
 
-    def test_it_is_the_open_of_the_hour_that_starts_then(self):
-        bars = hourly({self.FOUR - timedelta(hours=1): (100.0, 101.0), self.FOUR: (101.5, 110.0)})
-        assert wf.coin_at(bars, self.FOUR) == 101.5
+    def at(self, bars, close=None):
+        return wf.coin_prices_at(bars, {self.DAY: close or self.FOUR}).get(self.DAY)
+
+    def test_it_is_the_open_of_the_hour_that_starts_at_the_close(self):
+        bars = [bar(self.FOUR - timedelta(hours=1), 100.0, 101.0), bar(self.FOUR, 101.5, 110.0)]
+        assert self.at(bars) == 101.5
 
     def test_or_the_close_of_the_hour_that_ends_then(self):
-        bars = hourly({self.FOUR - timedelta(hours=1): (100.0, 101.0)})
-        assert wf.coin_at(bars, self.FOUR) == 101.0
+        assert self.at([bar(self.FOUR - timedelta(hours=1), 100.0, 101.0)]) == 101.0
+
+    def test_an_hour_with_no_usable_open_falls_back_to_the_hour_before(self):
+        bars = [bar(self.FOUR - timedelta(hours=1), 100.0, 101.0), bar(self.FOUR, float("nan"), 110.0)]
+        assert self.at(bars) == 101.0
 
     def test_a_later_hour_is_never_used_in_its_place(self):
-        bars = hourly({self.FOUR + timedelta(hours=1): (120.0, 121.0), self.FOUR - timedelta(hours=2): (90.0, 91.0)})
-        assert wf.coin_at(bars, self.FOUR) is None
+        bars = [bar(self.FOUR + timedelta(hours=1), 120.0, 121.0), bar(self.FOUR - timedelta(hours=2), 90.0, 91.0)]
+        assert self.at(bars) is None
 
-    def test_no_bars_or_a_bad_price_is_unknown(self):
-        assert wf.coin_at(None, self.FOUR) is None
-        assert wf.coin_at(pd.DataFrame(columns=["open", "close"], dtype=float), self.FOUR) is None
-        assert wf.coin_at(hourly({self.FOUR: (float("nan"), 5.0)}), self.FOUR) is None
+    def test_the_hour_is_matched_in_new_york_time_through_a_clock_change(self):
+        """16:00 in New York is 21:00 UTC in winter and 20:00 UTC in summer."""
+        winter, summer = date(2026, 3, 6), date(2026, 3, 9)
+        closes = {winter: datetime(2026, 3, 6, 16, tzinfo=ET), summer: datetime(2026, 3, 9, 16, tzinfo=ET)}
+        bars = [{"t": "2026-03-06T21:00:00Z", "o": 1.0, "c": 0.0}, {"t": "2026-03-06T20:00:00Z", "o": 9.0, "c": 9.0},
+                {"t": "2026-03-09T20:00:00Z", "o": 2.0, "c": 0.0}, {"t": "2026-03-09T21:00:00Z", "o": 9.0, "c": 9.0}]
+        got = wf.coin_prices_at(bars, closes)
+        assert got[winter] == 1.0 and got[summer] == 2.0
+
+    def test_an_early_close_is_read_at_one_oclock(self):
+        early = datetime(2026, 12, 24, 13, 0, tzinfo=ET)
+        bars = [bar(early, 500.0, 0.0), bar(datetime(2026, 12, 24, 16, 0, tzinfo=ET), 900.0, 0.0)]
+        assert wf.coin_prices_at(bars, {date(2026, 12, 24): early}) == {date(2026, 12, 24): 500.0}
+
+    @pytest.mark.parametrize("stamp", ["2026-12-18T21:00:00Z", "2026-12-18T21:00:00+00:00", "2026-12-18T16:00:00-05:00"])
+    def test_the_bars_stamp_is_read_whatever_way_the_zone_is_written(self, stamp):
+        assert self.at([{"t": stamp, "o": 7.0, "c": 0.0}]) == 7.0
+
+    @pytest.mark.parametrize("bars", [None, [], [{"o": 5.0}], [{"t": "not a time", "o": 5.0}], ["text"],
+                                      [{"t": "2026-12-18T21:00:00", "o": 5.0}]])
+    def test_no_bars_or_bars_that_cannot_be_placed_give_nothing(self, bars):
+        assert self.at(bars) is None
+
+    @pytest.mark.parametrize("bad", [None, "n/a", 0, -3.0, float("inf")])
+    def test_a_price_that_is_not_a_price_is_not_used(self, bad):
+        assert self.at([bar(self.FOUR, bad, 110.0)]) is None
+
+    def test_a_close_with_no_time_zone_is_left_out_not_guessed(self):
+        # a bar for every hour of the day: whatever zone were guessed, some bar would match
+        every_hour = [bar(datetime(2026, 12, 18, 0, tzinfo=ET) + timedelta(hours=h), 5.0, 5.0) for h in range(30)]
+        assert wf.coin_prices_at(every_hour, {self.DAY: datetime(2026, 12, 18, 16, 0)}) == {}
+
+    def test_a_close_that_is_not_on_the_hour_has_no_price(self):
+        half_past = datetime(2026, 12, 18, 13, 30, tzinfo=ET)
+        bars = [bar(datetime(2026, 12, 18, 13, 0, tzinfo=ET), 5.0, 6.0), bar(datetime(2026, 12, 18, 14, 0, tzinfo=ET), 7.0, 8.0)]
+        assert wf.coin_prices_at(bars, {self.DAY: half_past}) == {}
+
+
+def test_a_request_to_alpaca_is_given_a_time_limit_and_keeps_one_it_was_given():
+    sent = []
+
+    class Session:
+        def request(self, method, url, **opts):
+            sent.append(opts)
+            return "answer"
+
+    class Client:
+        _session = Session()
+
+    client = wf._limited(Client(), 30)
+    assert client._session.request("GET", "http://x") == "answer"
+    client._session.request("GET", "http://x", timeout=5, params={"a": 1})
+    assert sent == [{"timeout": 30}, {"timeout": 5, "params": {"a": 1}}]
+    assert wf._limited(object(), 30) is not None                          # a client with no session is left as it is
 
 
 class TestWhichStocks:
@@ -492,6 +605,53 @@ class TestTheAnswer:
         assert out["ok"] is False and out["note"] == wf.BUSY and out["retry"] is True and served["fetches"] == 0
         assert wf.what_followed("CLSK")["ok"] is True                    # nothing was kept from the busy answer
 
+    def test_while_another_heavy_step_runs_the_answer_is_to_try_again_and_nothing_is_kept(self, served, monkeypatch):
+        """The build reads tens of megabytes on a server that has been killed for stacked peaks."""
+        import threading
+        from src import heavy
+        monkeypatch.setattr(wf, "BUILD_WAIT", 0.05)
+        held, done = threading.Event(), threading.Event()
+
+        def another_step():                                              # in its own thread: the guard is re-entrant
+            with heavy._lock:
+                held.set()
+                done.wait(5)
+
+        step = threading.Thread(target=another_step)
+        step.start()
+        assert held.wait(2)
+        try:
+            out = wf.what_followed("CLSK")
+        finally:
+            done.set()
+            step.join()
+        assert out["ok"] is False and out["note"] == wf.BUSY and out["retry"] is True and served["fetches"] == 0
+        assert wf.what_followed("CLSK")["ok"] is True and served["fetches"] == 1
+
+    def test_the_build_runs_as_a_heavy_step(self, served, monkeypatch):
+        from src import heavy
+        ran = []
+        real = heavy.try_run
+        monkeypatch.setattr(heavy, "try_run", lambda name, wait, fn, *a, **k: ran.append((name, wait)) or real(name, wait, fn, *a, **k))
+        assert wf.what_followed("CLSK")["ok"] is True
+        assert ran == [("what followed", wf.BUILD_WAIT)]
+
+    def test_a_request_that_waited_for_another_requests_build_uses_it(self, served):
+        import threading
+        answers = []
+        assert wf._build_lock.acquire()
+        try:
+            waiting = threading.Thread(target=lambda: answers.append(wf.what_followed("CLSK")))
+            waiting.start()
+            waiting.join(timeout=0.3)                                    # it is waiting for the lock
+            assert waiting.is_alive() and answers == []
+            built = {"symbol": "CLSK", "covered": True, "ok": True, "made_by": "the other request"}
+            wf._cache["CLSK"] = (wf.time.time() + 600, built)
+        finally:
+            wf._build_lock.release()
+        waiting.join(timeout=5)
+        assert answers == [built] and served["fetches"] == 0
+
     def test_the_route(self, served):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
@@ -506,61 +666,116 @@ class TestTheAnswer:
 
 
 class TestFetch:
-    """The data layer with Alpaca replaced: which sessions are used and where the coin's price is read."""
+    """The data layer with Alpaca replaced: which sessions are used, where the coin's price is read,
+    and how much is downloaded."""
 
-    def setup(self, monkeypatch, last_in_progress=False):
+    @pytest.fixture
+    def alpaca(self, monkeypatch):
         d = days(8, end=date(2026, 12, 24))                              # ... 12-22, 12-23, 12-24 (an early close)
-        bars = pd.DataFrame({"close": [10.0 + i for i in range(8)]},
-                            index=pd.DatetimeIndex([datetime(x.year, x.month, x.day, 5) for x in d]).tz_localize("UTC"))
-        closes_at = {x: datetime(x.year, x.month, x.day, 13 if x == date(2026, 12, 24) else 16, tzinfo=ET) for x in d}
-        asked = {}
+        frame = pd.DataFrame({"close": [10.0 + i for i in range(8)]},
+                             index=pd.DatetimeIndex([datetime(x.year, x.month, x.day, 5) for x in d]).tz_localize("UTC"))
+        state = {"days": d, "bars": frame, "in_progress": False, "calendar": [], "coin": [], "fail_coin": False,
+                 "no_bar_on": d[2]}
 
-        def get_bars(symbol, days=0, **kw):
-            asked["bars"] = (symbol, days)
-            return bars
+        def closes_for(start, end):
+            state["calendar"].append((start, end))
+            return {x: datetime(x.year, x.month, x.day, 13 if x == date(2026, 12, 24) else 16, tzinfo=ET)
+                    for x in d if start <= x <= end}
 
-        def session_closes(start, end):
-            asked["calendar"] = (start, end)
-            return {k: v for k, v in closes_at.items() if start <= k <= end}
-
-        def coin_hourly(coin, start, end):
-            asked["coin"] = (coin, start, end)
-            rows = {}
+        def coin_raw(coin, start, end):
+            state["coin"].append((coin, start, end))
+            if state["fail_coin"]:
+                raise ConnectionError("crypto feed down")
+            rows = []
             for x in d:
-                if x == d[2]:
+                if x == state["no_bar_on"]:
                     continue                                             # the coin has no bar at this session's close
                 for hour in (13, 16):
-                    rows[datetime(x.year, x.month, x.day, hour, tzinfo=ET)] = (1000.0 * x.day + hour, 0.0)
-            return hourly(rows)
+                    when = datetime(x.year, x.month, x.day, hour, tzinfo=ET)
+                    if start <= when <= end:
+                        rows.append(bar(when, 1000.0 * x.day + hour, 0.0))
+            return rows
 
         from src.data import client
         from src.scanner import recent_performance as rp
-        monkeypatch.setattr(client, "get_bars", get_bars)
-        monkeypatch.setattr(wf, "_session_closes", session_closes)
-        monkeypatch.setattr(wf, "_coin_hourly", coin_hourly)
-        monkeypatch.setattr(rp, "_in_progress", lambda last, now=None: last_in_progress)
-        return d, asked
+        monkeypatch.setattr(client, "get_bars", lambda symbol, days=0, **kw: state["bars"])
+        monkeypatch.setattr(wf, "_session_closes", closes_for)
+        monkeypatch.setattr(wf, "_coin_raw", coin_raw)
+        monkeypatch.setattr(wf, "_calendar", {})
+        monkeypatch.setattr(wf, "_coin_prices", {})
+        monkeypatch.setattr(rp, "_in_progress", lambda last, now=None: state["in_progress"])
+        return state
 
-    def test_the_coin_is_read_at_each_sessions_own_close_early_closes_included(self, monkeypatch):
-        d, asked = self.setup(monkeypatch)
+    def test_the_coin_is_read_at_each_sessions_own_close_early_closes_included(self, alpaca):
+        d = alpaca["days"]
         closes, coin = wf._fetch("CLSK", "BTC/USD", None)
-        assert list(closes.index) == d and asked["bars"] == ("CLSK", wf.HISTORY_DAYS)
+        assert list(closes.index) == d
         assert coin[date(2026, 12, 23)] == 1000.0 * 23 + 16              # 16:00 on an ordinary day
         assert coin[date(2026, 12, 24)] == 1000.0 * 24 + 13              # 13:00 on the early close, not 16:00
-        assert d[2] not in coin and len(coin) == 7                       # no bar then: left out, not filled
-        assert asked["coin"][0] == "BTC/USD"
-        assert asked["coin"][1] <= datetime(d[0].year, d[0].month, d[0].day, 16, tzinfo=ET)
-        assert asked["coin"][2] >= datetime(2026, 12, 24, 13, tzinfo=ET)
+        assert alpaca["no_bar_on"] not in coin and len(coin) == 7        # no bar then: left out, not filled
+        assert alpaca["calendar"] == [(d[-1] - timedelta(days=wf.HISTORY_DAYS + 10), d[-1])]
+        (asked_coin, start, end), = alpaca["coin"]
+        assert asked_coin == "BTC/USD"
+        assert start <= datetime(d[0].year, d[0].month, d[0].day, 15, tzinfo=ET)       # the hour before the first close too
+        assert end >= datetime(2026, 12, 24, 13, tzinfo=ET)
 
-    def test_a_session_still_under_way_is_left_out(self, monkeypatch):
-        d, asked = self.setup(monkeypatch, last_in_progress=True)
+    def test_a_session_still_under_way_is_left_out(self, alpaca):
+        alpaca["in_progress"] = True
+        d = alpaca["days"]
         closes, coin = wf._fetch("CLSK", "BTC/USD", None)
         assert list(closes.index) == d[:-1] and date(2026, 12, 24) not in coin
-        assert asked["calendar"] == (d[0], d[-2])
+        assert alpaca["calendar"][0][1] == d[-2]                          # the calendar ends at the last completed session
 
-    def test_no_bars_at_all_is_a_failure_not_an_empty_card(self, monkeypatch):
-        self.setup(monkeypatch)
-        from src.data import client
-        monkeypatch.setattr(client, "get_bars", lambda symbol, days=0, **kw: pd.DataFrame())
+    def test_no_bars_at_all_is_a_failure_not_an_empty_card(self, alpaca):
+        alpaca["bars"] = pd.DataFrame()
         with pytest.raises(ValueError):
             wf._fetch("CLSK", "BTC/USD", None)
+
+    def test_every_stock_of_a_coin_shares_one_read_of_it(self, alpaca):
+        """Five years of hourly bars were downloaded again for each of the fourteen bitcoin stocks."""
+        first = wf._fetch("CLSK", "BTC/USD", None)[1]
+        second = wf._fetch("MARA", "BTC/USD", None)[1]
+        assert first == second and len(alpaca["coin"]) == 1 and len(alpaca["calendar"]) == 1
+        wf._fetch("BMNR", "ETH/USD", None)
+        assert [c[0] for c in alpaca["coin"]] == ["BTC/USD", "ETH/USD"] and len(alpaca["calendar"]) == 1
+
+    def test_a_new_completed_session_is_read_for_once(self, alpaca):
+        alpaca["in_progress"] = True                                     # 12-24 still under way: read up to 12-23
+        wf._fetch("CLSK", "BTC/USD", None)
+        alpaca["in_progress"] = False                                    # 12-24 has closed
+        coin = wf._fetch("CLSK", "BTC/USD", None)[1]
+        assert date(2026, 12, 24) in coin and len(alpaca["coin"]) == 2 and len(alpaca["calendar"]) == 2
+        wf._fetch("MARA", "BTC/USD", None)
+        assert len(alpaca["coin"]) == 2
+
+    def test_a_failed_read_of_the_coin_is_not_kept(self, alpaca):
+        alpaca["fail_coin"] = True
+        with pytest.raises(ConnectionError):
+            wf._fetch("CLSK", "BTC/USD", None)
+        alpaca["fail_coin"] = False
+        assert len(wf._fetch("CLSK", "BTC/USD", None)[1]) == 7
+
+    def test_an_empty_calendar_is_a_failure(self, alpaca, monkeypatch):
+        monkeypatch.setattr(wf, "_session_closes", lambda start, end: {})
+        with pytest.raises(ValueError):
+            wf._fetch("CLSK", "BTC/USD", None)
+
+
+def test_the_coins_bars_are_read_a_year_at_a_time_and_every_session_is_covered(monkeypatch):
+    """One request for five years of hourly bars held about 44,000 rows at once."""
+    sessions = days(1250, end=date(2026, 12, 18))
+    closes_at = {x: datetime(x.year, x.month, x.day, 16, tzinfo=ET) for x in sessions}
+    asked = []
+
+    def coin_raw(coin, start, end):
+        asked.append((start, end))
+        return [bar(c, float(i + 1), 0.0) for i, (x, c) in enumerate(closes_at.items()) if start <= c <= end]
+
+    monkeypatch.setattr(wf, "_coin_raw", coin_raw)
+    monkeypatch.setattr(wf, "_coin_prices", {})
+    prices = wf._coin_closes("BTC/USD", sessions[-1], closes_at)
+    assert set(prices) == set(sessions)                                   # no session falls between two reads
+    assert prices[sessions[0]] == 1.0 and prices[sessions[-1]] == 1250.0
+    assert 5 <= len(asked) <= 6
+    assert all((end - start).days <= wf.COIN_CHUNK_DAYS + 1 for start, end in asked)
+    assert all(a[1] < b[0] for a, b in zip(asked, asked[1:]))             # the reads do not overlap
