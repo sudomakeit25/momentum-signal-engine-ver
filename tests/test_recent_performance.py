@@ -821,6 +821,19 @@ class TestARunThatBeganBeforeTheTable:
         assert [b["began_earlier"] for b in t["blocks"]] == [True, False, False, False]
         assert t["longest_red"]["days"] == 3 and t["longest_red"]["began_earlier"] is False
 
+    @pytest.mark.parametrize("before, move", [(+0.004, 1.0), (-0.004, -1.0)])
+    def test_a_day_before_printed_as_level_is_level(self, before, move):
+        """The day before the table moved too little to print (+0.00%), so the
+        table would show it level: the run did not begin there. Found in
+        review: read before rounding, it counted as the run's own colour."""
+        s = rp.summarize(bars(flat_then([before] + [move] * 4)), 4)
+        t = s["turns"]
+        assert _shape(t) == [("green" if move > 0 else "red", 4)]
+        assert t["blocks"][0]["began_earlier"] is False
+        # and one that does print (0.01%) is the run's colour
+        s = rp.summarize(bars(flat_then([before * 3] + [move] * 4)), 4)
+        assert s["turns"]["blocks"][0]["began_earlier"] is True
+
     def test_a_level_first_day_is_no_run_whatever_came_before(self):
         _, t = _turns([0, 0, 1], sessions=2)
         assert _shape(t) == [("level", 1), ("green", 1)]
@@ -844,13 +857,22 @@ class TestARunThatBeganBeforeTheTable:
 
 
 class TestTheTableSurvives:
-    def test_the_table_is_answered_when_the_runs_cannot_be_worked_out(self, monkeypatch):
+    def test_the_table_is_answered_when_the_runs_cannot_be_worked_out(self, monkeypatch, mse_logs):
         def boom(*a, **kw):
             raise RuntimeError("no runs today")
         monkeypatch.setattr(rp, "turns", boom)
         s = rp.summarize(bars(flat_then(SHOWN)), 10)
         assert s["turns"] is None
         assert len(s["rows"]) == 10 and s["up_days"] == 6 and s["down_days"] == 4
+        # and it is not silent: the log says what went wrong
+        # (one record can be seen twice: by the app's logger and again by the root logger)
+        said = list({id(r): r for r in mse_logs.records if "could not be worked out" in r.getMessage()}.values())
+        assert len(said) == 1 and said[0].levelname == "WARNING" and "no runs today" in said[0].getMessage()
+
+    def test_nothing_is_logged_when_the_runs_work(self, mse_logs):
+        s = rp.summarize(bars(flat_then(SHOWN)), 10)
+        assert s["turns"] is not None
+        assert not [r for r in mse_logs.records if "could not be worked out" in r.getMessage()]
 
     @pytest.mark.parametrize("at", [-1, -4, -11, 20])
     def test_an_infinite_close_is_not_a_price(self, at):

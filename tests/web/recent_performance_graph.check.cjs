@@ -58,32 +58,66 @@ const { renderToStaticMarkup } = fromFrontend("react-dom/server");
 const g = load(path.join(frontend, "src", "lib", "recent-performance-graph.ts"));
 const { DayGraph } = load(path.join(frontend, "src", "components", "chart", "recent-performance-graph.tsx"));
 
-// The card itself, drawn as it is once its answer has arrived. The card asks
-// for nothing until an effect has run in the browser, and effects do not run
-// in a server render, so for this one file: the hook that fetches is replaced
-// by one that hands back an answer, effects are skipped, and the card's "the
-// browser has been read" flag (its only useState(false)) starts true. If the
-// card changes so that this no longer reaches the loaded state, the checks
-// below fail, because they need the graph on the page.
-let cardAnswer = null;
-const asked = [];
+// The card itself, drawn the way a browser gets to it: drawn once, its
+// effects run, drawn again with what they changed. A server render does
+// neither of the last two, so for this one file React's useState and
+// useEffect are stood in for by the few lines below (state kept between the
+// two draws, effects collected and run after the first), and the hook that
+// fetches is replaced by one that records what it was asked and hands back
+// an answer. The card asks for nothing until it has read the browser's
+// storage, so a card that never gets that far draws no graph here either.
+// Not covered: clicks (the Sessions buttons), which need a browser.
+const STORED_SIZE = "mse-recent-performance-sessions";
+const card = { answer: null, asked: [], slots: [], at: 0, effects: [], first: "" };
 const { RecentPerformancePanel } = load(path.join(frontend, "src", "components", "chart", "recent-performance-panel.tsx"), {
   "@/hooks/use-recent-performance": {
     useRecentPerformance: (symbol, sessions) => {
-      asked.push([symbol, sessions]);
-      return cardAnswer;
+      card.asked.push([symbol, sessions]);
+      // with no symbol the real query is switched off: it has nothing and is not loading
+      return symbol ? card.answer : { data: undefined, isLoading: false, isError: false, error: null };
     },
   },
   react: {
     ...React,
-    useEffect: () => {},
-    useState: (init) => (init === false ? [true, () => {}] : React.useState(init)),
+    useState: (init) => {
+      const i = card.at;
+      card.at += 1;
+      if (!(i in card.slots)) card.slots[i] = typeof init === "function" ? init() : init;
+      return [card.slots[i], (v) => { card.slots[i] = typeof v === "function" ? v(card.slots[i]) : v; }];
+    },
+    useEffect: (fn) => { card.effects.push(fn); },
   },
 });
-function drawCard(data, extra = {}) {
-  cardAnswer = { data, isLoading: false, isError: false, error: null, ...extra };
-  return renderToStaticMarkup(React.createElement(RecentPerformancePanel, { symbol: "CLSK" }));
+/** The card as a browser has it after loading. `stored` is what the browser's
+ *  storage holds for the table's size (left out: there is no storage at all).
+ *  card.first is the first draw, card.asked every request the card made. */
+function drawCard(data, extra = {}, stored) {
+  card.answer = { data, isLoading: false, isError: false, error: null, ...extra };
+  card.asked = [];
+  card.slots = [];
+  const once = () => {
+    card.at = 0;
+    card.effects = [];
+    return renderToStaticMarkup(React.createElement(RecentPerformancePanel, { symbol: "CLSK" }));
+  };
+  card.first = once();
+  const effects = card.effects;
+  if (stored !== undefined) {
+    global.window = { localStorage: { getItem: (key) => (key === STORED_SIZE ? stored : null), setItem() {} } };
+  }
+  try {
+    for (const fn of effects) fn();
+  } finally {
+    delete global.window;
+  }
+  return once();
 }
+
+// the hook that really fetches, with the query library and the fetch helper stood in
+const realHook = load(path.join(frontend, "src", "hooks", "use-recent-performance.ts"), {
+  "@tanstack/react-query": { useQuery: (options) => options },
+  "@/lib/api": { apiFetch: (address, params) => ({ address, params }) },
+});
 
 let n = 0;
 function check(name, fn) {
@@ -173,6 +207,18 @@ function drawnRuns(html) {
   }
   return out;
 }
+// ---- reading the elements the component returns (it uses no hooks, so it can be called as a function) ----
+const kids = (e) => [].concat(e && e.props ? e.props.children ?? [] : []).flat(Infinity).filter((c) => c && typeof c === "object");
+const classes = (e) => String((e.props && e.props.className) || "").split(/\s+/).filter(Boolean).sort().join(" ");
+const exactly = (text) => text.split(/\s+/).filter(Boolean).sort().join(" ");
+function findAll(e, test, parent = null, out = []) {
+  if (!e || typeof e !== "object") return out;
+  if (test(e)) out.push([e, parent]);
+  for (const c of kids(e)) findAll(c, test, e, out);
+  return out;
+}
+const partOf = (tree, name) => findAll(tree, (e) => e.props["data-part"] === name)[0] || [null, null];
+
 /** Classes that take width away from an element or put space beside it. */
 const SPACING = /(^|\s)(p|px|pl|pr|ps|pe|m|mx|ml|mr|ms|me|gap|gap-x|space-x|border|border-x|border-l|border-r|w|basis)-/;
 
@@ -287,6 +333,29 @@ check("a block that began before the table says so", () => {
   // an answer from a server that does not send the mark
   const old = { colour: "green", days: 1, start: "2026-12-11", end: "2026-12-11", change_pct: 2 };
   assert.strictEqual(g.blockText(old, day), "1 green day, d11: +2.0%");
+});
+check("a block whose last day is still trading is not said to have closed", () => {
+  // found in review: "1 day closed level, Dec 24" beside "Today is level so far."
+  const lv = block("level", 1, "2026-12-14", "2026-12-14", 0);
+  assert.strictEqual(g.blockText(lv, day, true), "1 day level, d14, counting today so far");
+  assert.strictEqual(g.blockText(block("level", 2, "2026-12-14", "2026-12-15", 0), day, true), "2 days level, d14 to d15, counting today so far");
+  assert.strictEqual(g.blockText(G1, day, true), "4 green days, d15 to d18: +29.4%, counting today so far");
+  assert.strictEqual(g.blockText(block("red", 4, "2026-12-11", "2026-12-16", -7.8, true), day, true),
+    "4 red days, d11 to d16: -7.8%; it began before the first day shown, counting today so far");
+  assert.strictEqual(g.blockText(block("unknown", 1, "2026-12-14", "2026-12-14", null), day, true), "1 day with no known change, d14");
+  assert.strictEqual(g.blockText(lv, day, false), "1 day closed level, d14");
+  assert.strictEqual(g.blockText(lv, day), "1 day closed level, d14");
+});
+check("a small move in the longest run is still printed", () => {
+  const r = block("red", 1, "2026-12-23", "2026-12-23", -0.04);
+  const gr = block("green", 1, "2026-12-24", "2026-12-24", 0.03);
+  assert.deepStrictEqual(g.turnsText({ blocks: [r, gr], switches: 1, longest_green: gr, longest_red: r, current: gr }, 2, day), [
+    "Changed direction 1 time in 2 sessions.",
+    "Longest green run: 1 day, d24 (+0.03%).",
+    "Longest red run: 1 day, d23 (-0.04%).",
+    "The last session was green.",
+  ]);
+  assert.strictEqual(g.blockText(r, day), "1 red day, d23: -0.04%");
 });
 check("the sentences for the screenshot's ten sessions", () => {
   assert.deepStrictEqual(g.turnsText(SHOWN_TURNS, 10, day), [
@@ -438,6 +507,28 @@ check("the strip: a block per run, as wide as its days, counted for green and re
   const un = block("unknown", 2, "2026-12-16", "2026-12-17", null);
   const mixed = g.graphModel(answer([1, 1, 0, null, null], { blocks: [block("green", 2, "2026-12-11", "2026-12-14", 2), lv, un], switches: 0, longest_green: null, longest_red: null, current: null }), fmt);
   assert.deepStrictEqual(mixed.runs.map((r) => r.label), ["2", "", ""]);
+});
+check("the sentence counts the sessions that are drawn, whatever their number", () => {
+  // found in review: the count was pinned only at ten
+  for (const n of [1, 2, 20, 30, 40]) {
+    const changes = Array.from({ length: n }, () => 1);
+    const d = answer(changes, null);
+    const all = block("green", n, d.rows[0].date, d.rows[n - 1].date, 5);
+    d.turns = { blocks: [all], switches: 0, longest_green: all, longest_red: null, current: all };
+    const m = g.graphModel(d, fmt);
+    assert.ok(m.sentence.startsWith(`Did not change direction in ${n} session${n === 1 ? "" : "s"}.`), m.sentence);
+    assert.strictEqual(m.label, `Daily change over ${n} session${n === 1 ? "" : "s"}: ${n} up, 0 down.`);
+  }
+});
+check("only the newest block is told its day is still trading", () => {
+  const trading = g.graphModel({ ...SHOWN_ANSWER, in_progress: true }, fmt);
+  assert.deepStrictEqual(trading.runs.map((r) => r.title.endsWith(", counting today so far")), [false, false, false, true]);
+  assert.strictEqual(trading.runs[3].title, "2 green days, d23 to d24: +10.7%, counting today so far");
+  assert.ok(g.graphModel(SHOWN_ANSWER, fmt).runs.every((r) => !r.title.includes("so far")));
+  const lv = block("level", 1, "2026-12-15", "2026-12-15", 0);
+  const gr = block("green", 2, "2026-12-11", "2026-12-14", 2);
+  const level = g.graphModel(answer([1, 1, 0], { blocks: [gr, lv], switches: 0, longest_green: gr, longest_red: null, current: null }, { in_progress: true }), fmt);
+  assert.deepStrictEqual(level.runs.map((r) => r.title), ["2 green days, d11 to d14: +2.0%", "1 day level, d15, counting today so far"]);
 });
 check("no runs from the server: bars, no strip, no run sentence", () => {
   for (const turns of [undefined, null]) {
@@ -602,6 +693,100 @@ check("the strip lines up with the bars: nothing takes width from a block or a c
   // the gap between neighbours is drawn inside the block, as it is inside a bar's column
   for (const r of runs) assert.ok(/\binset-x-px\b/.test(r.box) && /\babsolute\b/.test(r.box), r.box);
 });
+check("the layout that keeps the strip under its bars, stated exactly", () => {
+  // Found in review: forbidding the spellings of the last bug (a padding
+  // class on a block) let the same bug through under another spelling (a
+  // bare border, a divider on the row, a smallest width, a label put in the
+  // row, a row drawn right to left). So the shape is stated instead: which
+  // element holds which, and exactly which classes each one carries. This
+  // check fails on any restyle of these elements, and that is meant: whoever
+  // changes them has to look at the page at 40 sessions on a phone, where
+  // the strip and the bars were measured within a tenth of a pixel.
+  const d = SHOWN_ANSWER;
+  const m = g.graphModel(d, fmt);
+  const tree = DayGraph({ d, fmt });
+  assert.strictEqual(classes(tree), exactly("space-y-2"), "the graph's own box");
+  const [barsRow, barsParent] = partOf(tree, "bars");
+  const [runsRow, runsParent] = partOf(tree, "runs");
+  const [numbersRow, numbersParent] = partOf(tree, "day-numbers");
+  // the three rows share one parent, so they share one width
+  assert.ok(barsParent && barsParent === runsParent && barsParent === numbersParent, "the rows have one parent");
+  assert.strictEqual(classes(barsParent), exactly("min-w-0 flex-1"));
+  assert.deepStrictEqual(kids(barsParent), [barsRow, runsRow, numbersRow], "the rows and nothing else, in this order");
+  // beside the scale, in a plain row
+  const [, plotRow] = findAll(tree, (e) => e === barsParent)[0];
+  assert.strictEqual(classes(plotRow), exactly("flex"));
+  const [scale, plot] = kids(plotRow);
+  assert.strictEqual(kids(plotRow).length, 2);
+  assert.strictEqual(plot, barsParent);
+  assert.strictEqual(classes(scale), exactly("relative mr-2 h-28 w-11 shrink-0 text-right text-[10px] tabular-nums leading-none text-zinc-500"));
+
+  // the bars' row: the zero line, then one column per day, and nothing else
+  assert.strictEqual(classes(barsRow), exactly("relative flex h-28"), "the bars' row");
+  const [line, ...cols] = kids(barsRow);
+  assert.strictEqual(classes(line), exactly("pointer-events-none absolute inset-x-0 border-t border-zinc-700"));
+  assert.deepStrictEqual(line.props.style, { top: m.zeroTop }, "the zero line is where the bars start");
+  assert.deepStrictEqual(cols.map((c) => c.props["data-day"]), DATES);
+  cols.forEach((c, i) => {
+    assert.strictEqual(classes(c), exactly("relative h-full min-w-0 flex-1"), "a bar's column");
+    assert.strictEqual(c.props.style, undefined);
+    const [bar, ...more] = kids(c);
+    assert.strictEqual(more.length, 0);
+    const up = SHOWN[i] > 0;
+    assert.strictEqual(classes(bar), exactly(`absolute inset-x-px min-h-[2px] rounded-sm ${up ? "bg-emerald-500" : "bg-red-500"}${d.rows[i].big ? " ring-1 ring-inset ring-amber-300" : ""}`), "a bar");
+    assert.deepStrictEqual(bar.props.style, m.bars[i].style);
+  });
+
+  // the strip's row: one block per run, and nothing else
+  assert.strictEqual(classes(runsRow), exactly("mt-1 flex h-5"), "the strip's row");
+  const blocks = kids(runsRow);
+  assert.deepStrictEqual(blocks.map((b) => b.props["data-run"]), ["red", "green", "red", "green"]);
+  blocks.forEach((b, i) => {
+    assert.strictEqual(classes(b), exactly("relative h-full min-w-0"), "a strip block");
+    assert.deepStrictEqual(b.props.style, { flex: `${d.turns.blocks[i].days} 1 0%` });
+    const [box, count, ...more] = kids(b);
+    assert.strictEqual(more.length, 0);
+    const green = d.turns.blocks[i].colour === "green";
+    assert.strictEqual(classes(box), exactly(`absolute inset-x-px inset-y-0 rounded-sm ${green ? "bg-emerald-500/20" : "bg-red-500/20"}`));
+    assert.strictEqual(classes(count), exactly(`absolute inset-0 flex items-center justify-center text-[10px] tabular-nums leading-none ${green ? "text-emerald-300" : "text-red-300"}`));
+    assert.strictEqual(count.props.children, String(d.turns.blocks[i].days));
+  });
+
+  // the day numbers: one per day, shared out as the columns are
+  assert.strictEqual(classes(numbersRow), exactly("mt-1 flex text-[10px] tabular-nums leading-none text-zinc-600"));
+  const numbers = kids(numbersRow);
+  assert.strictEqual(numbers.length, 10);
+  for (const n of numbers) assert.strictEqual(classes(n), exactly("min-w-0 flex-1 text-center"));
+
+  // the scale is as tall as the plot and its 0% sits on the zero line
+  const [zero] = findAll(scale, (e) => e.props.children === "0%")[0];
+  assert.strictEqual(classes(zero), exactly("absolute right-0 -translate-y-1/2"));
+  assert.deepStrictEqual(zero.props.style, { top: m.zeroTop });
+});
+check("the shapes of a level day and of a bar still forming, stated exactly", () => {
+  const lv = block("level", 1, "2026-12-14", "2026-12-14", 0);
+  const d = answer([2, 0, null, -2], null, { in_progress: true });
+  const tree = DayGraph({ d, fmt });
+  const [barsRow] = partOf(tree, "bars");
+  const [, ...cols] = kids(barsRow);
+  assert.strictEqual(cols.length, 4);
+  const marks = cols.map((c) => kids(c));
+  assert.strictEqual(classes(marks[0][0]), exactly("absolute inset-x-px min-h-[2px] rounded-sm bg-emerald-500"));
+  assert.strictEqual(classes(marks[1][0]), exactly("absolute inset-x-px h-0.5 -translate-y-1/2 bg-zinc-500"), "the mark of a level day");
+  assert.deepStrictEqual(marks[1][0].props.style, { top: "50%" });
+  assert.strictEqual(marks[2].length, 0, "an unknown day has an empty column");
+  assert.strictEqual(classes(marks[3][0]), exactly("absolute inset-x-px min-h-[2px] rounded-sm bg-red-500 opacity-60"), "the bar still forming");
+  // with no runs and four days there are day numbers and no strip
+  assert.strictEqual(partOf(tree, "runs")[0], null);
+  // 20 days: the numbers are for wide screens only
+  const twenty = DayGraph({ d: answer(Array.from({ length: 20 }, (_, i) => (i % 2 ? 1 : -1)), null), fmt });
+  assert.strictEqual(classes(partOf(twenty, "day-numbers")[0]), exactly("mt-1 hidden sm:flex text-[10px] tabular-nums leading-none text-zinc-600"));
+  // a grey block: level, or a name this page does not know
+  const grey = DayGraph({ d: answer([0], { blocks: [lv], switches: 0, longest_green: null, longest_red: null, current: null }), fmt });
+  const [box, count] = kids(kids(partOf(grey, "runs")[0])[0]);
+  assert.strictEqual(classes(box), exactly("absolute inset-x-px inset-y-0 rounded-sm bg-zinc-700/30"));
+  assert.strictEqual(classes(count), exactly("absolute inset-0 flex items-center justify-center text-[10px] tabular-nums leading-none text-zinc-500"));
+});
 check("the days in the strip add up to the bars above it", () => {
   for (const d of [SHOWN_ANSWER]) {
     const html = draw(d);
@@ -678,6 +863,18 @@ function cardParts(html) {
     graphCloses: tagsWith(html, "data-day").map((t) => (attr(t, "title").match(/close \$([\d.]+)/) || [])[1]),
     tableRows: (body.match(/<tr/g) || []).length,
     tableCloses: [...body.matchAll(/>\$([\d.]+)<\/td>/g)].map((m) => m[1]),
+    // the table's Day column, top to bottom: what it prints and the colour it prints it in
+    tableDays: body.split("<tr").slice(1).map((row) => {
+      const cells = [...row.matchAll(/<td class="([^"]*)"[^>]*>(.*?)<\/td>/g)];
+      const tone = /text-emerald-400/.test(cells[2][1]) ? "up" : /text-red-400/.test(cells[2][1]) ? "down" : "other";
+      return [cells[2][2], tone];
+    }),
+    // the bars, left to right: the change in their words, and what is drawn
+    graphDays: tagsWith(html, "data-day").map((t) => {
+      const at = html.indexOf(t) + t.length;
+      const drawn = (html.slice(at, at + 400).match(/^<div data-bar="([a-z]+)"/) || [])[1];
+      return [(attr(t, "title").match(/: ([^,]+), close/) || [])[1], drawn === "up" || drawn === "down" ? drawn : "other"];
+    }),
     newestDate: (body.match(/<td class="[^"]*\bwhitespace-nowrap\b[^"]*">([^<]+)</) || [])[1],
   };
 }
@@ -703,10 +900,38 @@ check("the card's graph writes a day as the table does", () => {
   assert.ok(html.includes(` to ${c.newestDate}, oldest on the left`), `caption does not end on "${c.newestDate}"`);
   assert.ok(html.includes(`title="${c.newestDate}: +6.44%, close $5.29"`), "the newest bar's words");
 });
-check("the card asks for the symbol it was given, ten sessions to begin with", () => {
-  asked.length = 0;
-  drawCard(CARD);
-  assert.deepStrictEqual(asked, [["CLSK", 10]]);
+check("each bar says what the table's Day column says for that day, in the same colour", () => {
+  const c = cardParts(drawCard(CARD));
+  assert.strictEqual(c.tableDays.length, 10);
+  assert.deepStrictEqual(c.graphDays, [...c.tableDays].reverse());
+  assert.deepStrictEqual(c.graphDays.map((x) => x[1]), SHOWN.map((x) => (x > 0 ? "up" : "down")));
+  assert.deepStrictEqual(c.graphDays[9], ["+6.44%", "up"]);
+  // with a level day and a day with no known change in the table
+  const odd = { ...CARD, rows: CARD.rows.map((r, i) => (i === 3 ? { ...r, change_pct: 0 } : i === 5 ? { ...r, change_pct: null } : r)), turns: null };
+  const o = cardParts(drawCard(odd));
+  assert.deepStrictEqual(o.graphDays, [...o.tableDays].reverse());
+  assert.deepStrictEqual([o.graphDays[3], o.graphDays[5]], [["+0.00%", "other"], ["--", "other"]]);
+});
+check("the card asks for nothing until it has read the browser, then for its symbol and ten sessions", () => {
+  const html = drawCard(CARD);
+  assert.deepStrictEqual(card.asked, [["", 10], ["CLSK", 10]]);
+  assert.ok(!card.first.includes("data-graph"), "the first draw has no answer to draw");
+  assert.strictEqual(cardParts(html).graphs, 1);
+});
+check("the card asks for the size chosen last time in this browser", () => {
+  drawCard(CARD, {}, "40");
+  assert.deepStrictEqual(card.asked, [["", 10], ["CLSK", 40]]);
+  for (const kept of [null, "", "15", "40.0", "junk"]) {
+    drawCard(CARD, {}, kept);
+    assert.deepStrictEqual(card.asked, [["", 10], ["CLSK", 10]], `stored ${JSON.stringify(kept)}`);
+  }
+});
+check("the card's request: the route's address, the size asked for, and nothing without a symbol", () => {
+  const q = realHook.useRecentPerformance("BRK B", 40);
+  assert.deepStrictEqual(q.queryKey, ["recent-performance", "BRK B", 40]);
+  assert.deepStrictEqual(q.queryFn(), { address: "/recent-performance/BRK%20B", params: { sessions: 40 } });
+  assert.strictEqual(q.enabled, true);
+  assert.strictEqual(realHook.useRecentPerformance("", 10).enabled, false);
 });
 check("the card with no runs from the server still draws the bars and the table", () => {
   for (const turns of [null, undefined]) {
@@ -771,7 +996,8 @@ if (answersFile) {
       const s = d.turns.switches;
       const coloured = d.turns.blocks.some((b) => b.colour === "green" || b.colour === "red");
       const first = !coloured ? "No green or red day in" : s === 0 ? "Did not change direction in" : `Changed direction ${s} time${s === 1 ? "" : "s"} in`;
-      assert.ok(m.sentence.startsWith(first), `${name}: ${m.sentence}`);
+      const n = d.rows.length;
+      assert.ok(m.sentence.startsWith(`${first} ${n} session${n === 1 ? "" : "s"}.`), `${name}: ${m.sentence}`);
       for (const b of [d.turns.longest_green, d.turns.longest_red]) {
         if (b && b.began_earlier) assert.ok(m.sentence.includes("it began before the first day shown"), m.sentence);
       }
@@ -797,6 +1023,8 @@ if (answersFile) {
       const closes = d.rows.map((r) => r.close.toFixed(2));
       assert.deepStrictEqual(c.graphCloses, closes);
       assert.deepStrictEqual(c.tableCloses, [...closes].reverse());
+      assert.deepStrictEqual(c.graphDays, [...c.tableDays].reverse());
+      assert.deepStrictEqual(card.asked, [["", 10], ["CLSK", 10]]);
       assert.strictEqual(tagsWith(html, "data-bar").filter((t) => attr(t, "data-bar") === "up").length, d.up_days);
       assert.strictEqual(tagsWith(html, "data-bar").filter((t) => attr(t, "data-bar") === "down").length, d.down_days);
       const runs = drawnRuns(html);

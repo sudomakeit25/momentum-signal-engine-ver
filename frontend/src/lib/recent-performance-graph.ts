@@ -75,15 +75,22 @@ export function span(b: TurnBlock, day: Day): string {
   return b.start === b.end ? day(b.start) : `${day(b.start)} to ${day(b.end)}`;
 }
 
-/** What a block of the strip says when pointed at. */
-export function blockText(b: TurnBlock, day: Day): string {
+/** What a block of the strip says when pointed at. `forming` is true for the
+ *  newest block while its last day is still trading. */
+export function blockText(b: TurnBlock, day: Day, forming = false): string {
   const when = span(b, day);
   const move = b.change_pct == null ? "" : `: ${signedPct(b.change_pct)}`;
   // the table shows only part of a run that was already under way on its first day
   const earlier = b.began_earlier ? "; it began before the first day shown" : "";
-  if (b.colour === "green") return `${count(b.days, "green day", "green days")}, ${when}${move}${earlier}`;
-  if (b.colour === "red") return `${count(b.days, "red day", "red days")}, ${when}${move}${earlier}`;
-  if (b.colour === "level") return `${count(b.days, "day", "days")} closed level, ${when}`;
+  // its last day is not over, so nothing is said to have closed
+  const soFar = forming ? ", counting today so far" : "";
+  if (b.colour === "green") return `${count(b.days, "green day", "green days")}, ${when}${move}${earlier}${soFar}`;
+  if (b.colour === "red") return `${count(b.days, "red day", "red days")}, ${when}${move}${earlier}${soFar}`;
+  if (b.colour === "level") {
+    return forming
+      ? `${count(b.days, "day", "days")} level, ${when}${soFar}`
+      : `${count(b.days, "day", "days")} closed level, ${when}`;
+  }
   return `${count(b.days, "day", "days")} with no known change, ${when}`;
 }
 
@@ -214,12 +221,14 @@ export function graphModel(d: GraphInput, fmt: Fmt): GraphModel | null {
   });
 
   const t = d.turns ?? null;
-  const runs: GraphRun[] = (t?.blocks ?? []).map((b) => ({
+  const blocks = t?.blocks ?? [];
+  const runs: GraphRun[] = blocks.map((b, i) => ({
     key: b.start,
     flex: `${b.days} 1 0%`,
     colour: b.colour,
     label: coloured(b) ? String(b.days) : "",
-    title: blockText(b, fmt.shortDay),
+    // the newest block holds the day that is still trading
+    title: blockText(b, fmt.shortDay, forming && i === blocks.length - 1),
   }));
 
   const lines = t ? turnsText(t, rows.length, fmt.shortDay, forming) : [];
