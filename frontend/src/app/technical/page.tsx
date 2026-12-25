@@ -50,15 +50,28 @@ export default function TechnicalPage() {
       {isLoading && <Skeleton className="h-40 w-full bg-zinc-800" />}
 
       {/* A failed request, and an answer that is an error (an unknown symbol, too little history) */}
-      {active && !isLoading && current.error && (
+      {active && !isLoading && current.error && !current.data && (
         <ErrorState
           message={`${toolLabel} for ${active} could not be loaded: ${(current.error as Error).message}`}
           onRetry={() => current.refetch()}
         />
       )}
+      {/* a refresh that failed with an earlier answer still shown: one line, not the red box over the data */}
+      {active && !isLoading && current.error && current.data && (
+        <p className="text-xs text-amber-400">
+          Not refreshed: {(current.error as Error).message}. Showing the last answer.
+        </p>
+      )}
+      {/* a request that has not started (the browser is offline) drew nothing under the buttons */}
+      {active && !isLoading && !current.error && !current.data && current.isPaused && (
+        <div className="rounded-lg border border-zinc-800 p-6 text-center text-sm text-zinc-400">
+          Waiting for a network connection to load {toolLabel.toLowerCase()} for {active}.
+        </div>
+      )}
       {tool !== "ichimoku" && active && !isLoading && current.data && !!current.data.error && (
         <div className="rounded-lg border border-zinc-800 p-6 text-center text-sm text-zinc-400">
-          No {toolLabel.toLowerCase()} for {active}: {String(current.data.error).toLowerCase()}.
+          {/* the server's words as they are (lower-cased, an exception's text was unreadable), with one full stop */}
+          No {toolLabel.toLowerCase()} for {active}: {String(current.data.error).replace(/[.\s]+$/, "")}.
         </div>
       )}
 
@@ -85,7 +98,8 @@ export default function TechnicalPage() {
       {tool === "volume_profile" && vp.data && !vp.data.error && (
         <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3">
           <div className="flex items-center gap-4 text-xs">
-            <span className="text-zinc-500">POC: <span className="text-amber-400 font-mono">${String(vp.data.poc)}</span></span>
+            {/* no volume in the window: the server names no row, and "POC: $0" is not a price */}
+            <span className="text-zinc-500">POC: <span className="text-amber-400 font-mono">{vp.data.poc_index === null ? "none (no volume traded)" : `$${String(vp.data.poc)}`}</span></span>
             <span className="text-zinc-500">VA High: <span className="text-zinc-300 font-mono">${String(vp.data.value_area_high)}</span></span>
             <span className="text-zinc-500">VA Low: <span className="text-zinc-300 font-mono">${String(vp.data.value_area_low)}</span></span>
           </div>
@@ -143,7 +157,7 @@ export default function TechnicalPage() {
           </div>
           <p className="mt-2 text-xs text-zinc-500 text-center">Current: ${String(piv.data.current_price)} ({String(piv.data.position)})</p>
           {typeof piv.data.based_on === "string" && (
-            <p className="mt-1 text-[11px] text-zinc-600 text-center">From the high, low and close of the session of {piv.data.based_on}.</p>
+            <p className="mt-1 text-[11px] text-zinc-600 text-center">From the high, low and close of the last completed session, {piv.data.based_on}.</p>
           )}
         </div>
       )}
