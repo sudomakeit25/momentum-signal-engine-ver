@@ -17,9 +17,13 @@ from src.signals.indicators import ema
 
 
 def history(n=900, seed=7):
-    """`n` daily bars ending today: a slow climb with noise."""
+    """`n` daily bars ending on the last weekday: a slow climb with noise.
+    (Ending "today" gave n - 1 bars on a Saturday or Sunday, and the file
+    could not even be collected at a weekend.)"""
     rng = np.random.default_rng(seed)
-    idx = pd.bdate_range(end=pd.Timestamp.now(tz="UTC").normalize(), periods=n) + pd.Timedelta(hours=5)
+    end = pd.offsets.BDay().rollback(pd.Timestamp.now(tz="UTC").normalize())
+    idx = pd.bdate_range(end=end, periods=n) + pd.Timedelta(hours=5)
+    assert len(idx) == n
     close = 50 + np.linspace(0, 40, n) + rng.normal(0, 1.0, n).cumsum() * 0.3
     close = np.maximum(close, 5.0)
     return pd.DataFrame({"open": close * 0.995, "high": close * 1.01, "low": close * 0.99, "close": close,
