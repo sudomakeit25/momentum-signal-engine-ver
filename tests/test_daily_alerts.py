@@ -318,6 +318,7 @@ def daily(world, monkeypatch):
     d.cannot = set()                             # the symbols whose signals cannot be worked out (it raises)
     d.ran, d.handed, d.days, d.served, d.scored, d.cards = [], [], [], [], [], []
     d.asks = {"spy": [], "bars": [], "scan": [], "cyclical": [], "signals": []}
+    d.args = {}                                  # step -> what it was called with each time: (args, keywords)
     d.cache = {}
     d.timed = {}                                 # the heavy steps, as /health/memory lists them
     real_alerts = main._daily_alerts
@@ -381,7 +382,11 @@ def daily(world, monkeypatch):
         return datetime(year, month, day, hour, minute, tzinfo=ZoneInfo("America/New_York"))
 
     def step(name, answer):
-        return lambda *a, **kw: did(name) or answer
+        def stand_in(*a, **kw):
+            did(name)
+            d.args.setdefault(name, []).append((a, kw))
+            return answer() if callable(answer) else answer
+        return stand_in
 
     world.stored = ({"ZZZ:BUY"}, TODAY)          # an ordinary day already under way
     monkeypatch.setattr(main, "_scan_cache", d.cache)
@@ -406,7 +411,7 @@ def daily(world, monkeypatch):
     monkeypatch.setattr(advanced_signals, "scan_short_squeeze", step("short squeeze", []))
     monkeypatch.setattr(catalyst_watch, "scan_catalyst_watch",
                         step("catalyst watch", {"upcoming": [], "reacting": []}))
-    monkeypatch.setattr(premarket, "scan_premarket_gaps", lambda *a, **kw: did("pre-market gaps") or d.gaps)
+    monkeypatch.setattr(premarket, "scan_premarket_gaps", step("pre-market gaps", lambda: d.gaps))
     monkeypatch.setattr(premarket, "scorecard_alerts", lambda result: [("gap", g["symbol"]) for g in result["gaps"]])
     monkeypatch.setattr(scorecard, "refresh_outcomes", step("scorecard outcomes", 2))
     monkeypatch.setattr(buy_check_shadow, "refresh_due", step("buy now due", True))
@@ -446,6 +451,29 @@ def _times(logs, text):
     return len({id(r) for r in logs.records if text in r.getMessage()})
 
 
+def _said(logs, text):
+    """Each different thing said that has `text` in it."""
+    return sorted({r.getMessage() for r in logs.records if text in r.getMessage()})
+
+
+def _guard_is_held():
+    """Whether a heavy step is under way. The guard is re-entrant, so it is
+    asked from another thread."""
+    import threading
+    from src import heavy
+    free = []
+
+    def ask():
+        free.append(heavy._lock.acquire(blocking=False))
+        if free[0]:
+            heavy._lock.release()
+
+    asker = threading.Thread(target=ask)
+    asker.start()
+    asker.join()
+    return not free[0]
+
+
 class TestEveryCycleOfTheDailyLoop:
     def test_every_cycle_does_every_step(self, daily, world, mse_logs):
         """The hourly cyclical scan kept its symbols in the name the loop
@@ -480,6 +508,40 @@ class TestEveryCycleOfTheDailyLoop:
         # default view's name states (scan_20_5.0_500.0_500000)
         assert daily.asks["scan"] == [(["AMD", "NVDA"], {"top_n": 2, "min_price": 5.0, "max_price": 10_000.0,
                                                          "min_volume": 500_000, "return_bars": True})] * 2
+
+    def test_the_bars_and_the_scan_are_read_as_one_heavy_step(self, daily, monkeypatch):
+        """Under the guard that lets one heavy step run at a time: the cycle's
+        largest read must not overlap another loop's heavy step on the host's
+        512 MB."""
+        from src.data import client
+        from src.scanner import screener
+        held = []
+
+        def watched(inner, name):
+            def stand_in(*a, **kw):
+                held.append((name, _guard_is_held()))
+                return inner(*a, **kw)
+            return stand_in
+
+        monkeypatch.setattr(client, "get_bars", watched(client.get_bars, "spy"))
+        monkeypatch.setattr(client, "get_multi_bars", watched(client.get_multi_bars, "bars"))
+        monkeypatch.setattr(screener, "scan_universe", watched(screener.scan_universe, "scan"))
+        daily.run(1)
+        assert held == [("spy", True), ("bars", True), ("scan", True)]
+        assert _guard_is_held() is False                                           # and let go of afterwards
+        assert _steps(daily) == [EVERY_CYCLE]
+
+    def test_every_other_step_is_called_with_nothing_of_its_own(self, daily):
+        """The catalyst watch, the pre-market gaps and the profile warm-up keep
+        their result by what they were asked with (the catalyst watch keeps
+        none at all when it is given a time), so asked with anything of their
+        own they would warm nothing a page reads. The short squeeze keeps one
+        result whatever it was asked with, so asked with its own settings it
+        would hand the page those in place of the defaults. The rest are
+        records and digests, which take nothing."""
+        daily.run(2)
+        others = [s for s in EVERY_CYCLE if s not in ("universe", "bars", "scan", "alerts", "pre-market score")]
+        assert daily.args == {name: [((), {})] * 2 for name in others}
 
     def test_each_heavy_step_is_timed_under_its_own_name(self, daily):
         """/health/memory lists these with when each last ran: it is how a
@@ -530,6 +592,20 @@ class TestWorkingTheSignalsOut:
         assert rows[0].setup_types == ["flag"]                                     # its patterns, each once
         assert (rows[2].signals, rows[2].setup_types, rows[3].signals, rows[3].setup_types) == ([], [], [], [])
         assert _steps(daily) == [EVERY_CYCLE] * 2
+
+    def test_every_row_is_worked_out_and_handed_over_whatever_its_place_or_price(self, daily, world):
+        """More rows than the 20 the Scanner page shows by default, two of
+        them priced above that page's $500: the alerts are not that page."""
+        rows = [Row(f"S{i:02d}", price=700.0 if i in (2, 22) else 10.0 + i) for i in range(25)]
+        daily.batches = [rows]
+        daily.found = {r.symbol: [0] * 60 for r in rows}
+        daily.run(1)
+        every = [f"S{i:02d}:BUY" for i in range(25)]
+        assert sorted(symbol for symbol, _ in daily.asks["signals"]) == [r.symbol for r in rows]
+        assert sorted(daily.handed[0]) == every and sorted(world.sent[0]) == every
+        assert [r.symbol for r in daily.served[0][0][1]] == [r.symbol for r in rows]      # the full results keep all 25
+        assert [r.symbol for r in daily.served[0][1][1]] == [                            # the default view: 20 under $500
+            f"S{i:02d}" for i in range(22) if i != 2][:20]
 
     def test_a_stock_that_cannot_be_worked_out_does_not_lose_the_others(self, daily, world):
         daily.batches = [[Row("BAD"), Row("AMD"), Row("NVDA")]]
@@ -648,6 +724,12 @@ class TestAStepThatBreaks:
         daily.run(1)
         assert _loud(mse_logs) == [("ERROR", "Daily alerts failed (RuntimeError): " + "x" * 200)]
 
+    @pytest.mark.parametrize("step", AFTER_THE_SCAN)
+    def test_what_is_said_of_a_broken_map_step_is_cut_at_200_characters_too(self, step, daily, mse_logs):
+        daily.breaks, daily.says = {step: None}, {step: "y" * 500}
+        daily.run(1)
+        assert _loud(mse_logs) == [("WARNING", SAID[step].split(":")[0] + ": " + "y" * 200)]
+
     def test_the_same_loop_sends_again_once_the_step_works(self, daily, world):
         daily.breaks = {"alerts": {0}}
         daily.run(3)                                     # one loop: the record it holds must have come through
@@ -725,7 +807,40 @@ class TestStepsThatMayBeLeftOut:
         assert world.sent == [["AMD:BUY"]] and _loud(mse_logs) == []
 
 
+class TestWhatTheLoopSaysAsItStarts:
+    def test_how_many_keys_it_starts_from_and_of_which_day(self, daily, mse_logs):
+        daily.run(2)
+        assert _said(mse_logs, "Auto-dispatch boot") == [f"Auto-dispatch boot: loaded 1 seen keys (date={TODAY})"]
+        assert _times(mse_logs, "Auto-dispatch boot") == 1                         # as it starts, not each cycle
+
+    def test_nothing_stored_yet(self, daily, world, mse_logs):
+        world.stored = None
+        daily.run(1)
+        assert _said(mse_logs, "Auto-dispatch boot") == ["Auto-dispatch boot: loaded 0 seen keys (date=none)"]
+
+    def test_a_record_that_could_not_be_read_is_said(self, daily, world, mse_logs):
+        world.stored = "fail"
+        daily.run(1)
+        assert _said(mse_logs, "Auto-dispatch boot") == [
+            "Auto-dispatch boot: loaded 0 seen keys (date=none) [record unreadable]"]
+
+
 class TestTheLoopsClock:
+    def test_the_day_is_written_year_month_day_each_of_them_padded(self, monkeypatch):
+        """Asked on 2 January 2027: a Saturday whose ISO week still belongs to
+        2026, with a month and a day of one figure that are not the same."""
+        import datetime as module
+
+        class SecondOfJanuary(module.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2027, 1, 2, 0, 30, tzinfo=tz)
+
+        with monkeypatch.context() as m:
+            m.setattr(module, "datetime", SecondOfJanuary)
+            got = main._local_day()
+        assert got == "2027-01-02"
+
     def test_the_day_is_the_hosts_own(self, monkeypatch):
         """Asked in two zones picked for this moment: one where it is just
         past midnight and the next one west, where it is still the evening
