@@ -167,6 +167,7 @@ class TestAlertsAndScorecard:
     def test_scorecard_keeps_chop_and_splits_by_it(self, monkeypatch):
         from src.scanner import scorecard as sc
         monkeypatch.setattr(sc, "_mem", None)
+        monkeypatch.setattr(sc, "_KEEP_DAYS", 100_000)     # kept by the real date; NOW is fixed
         sc.log_alerts([{"symbol": "AAA", "kind": "range_breakout", "direction": "up", "price": 10.0, "chop": 90, "choppy": True},
                        {"symbol": "BBB", "kind": "range_breakout", "direction": "up", "price": 10.0, "chop": 30, "choppy": False},
                        {"symbol": "CCC", "kind": "range_breakout", "direction": "up", "price": 10.0}], now=NOW)

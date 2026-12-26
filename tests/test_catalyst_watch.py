@@ -320,7 +320,8 @@ class TestFailures:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from src.api.routes import router
-        today = datetime.now(tz=ET).date().isoformat()
+        # the route reads the real date: the report is on the next session's day, which is today on a weekday
+        today = cw._trading_days(datetime.now(tz=ET).date(), 1, 1)[0].isoformat()
         world["cal"][today] = [cal("NOSI")]
         world["si"] = {"OTHER": si(8.0)}
         world["bars"] = {"NOSI": bars(FLAT)}
@@ -330,7 +331,9 @@ class TestFailures:
     def test_near_equal_thresholds_are_one_scan(self, world):
         """The key held the caller's raw numbers: 200 requests with different
         values ran 200 full scans (up to 1,900 symbols each) and kept 200 results."""
-        world["cal"][datetime.now(tz=ET).date().isoformat()] = [cal("COIL")]
+        # results are kept only for the real date (no `now`): the report is on the next session's day,
+        # which is today on a weekday. (Dated today, nothing was found at a weekend and the test failed.)
+        world["cal"][cw._trading_days(datetime.now(tz=ET).date(), 1, 1)[0].isoformat()] = [cal("COIL")]
         world["si"] = {"COIL": si(8.0)}
         world["bars"] = {"COIL": bars(FLAT)}
         for value in (3.0, 3.01, 3.04, 2.96):

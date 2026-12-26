@@ -129,7 +129,9 @@ def test_gap_recovery_is_muted_by_hand_both_ways():
 def test_read_hourly_and_kept_on_failure(monkeypatch):
     from src.scanner import scorecard
     loads = []
-    monkeypatch.setattr(scorecard, "_load", lambda: loads.append(1) or _records("inverted_v", "down", 0, 40))
+    # muted() counts its 30 days back from the real date: records dated by TODAY ran out on 2027-01-10
+    recent = datetime.now(tz=scorecard.ET).date() - timedelta(days=2)
+    monkeypatch.setattr(scorecard, "_load", lambda: loads.append(1) or _records("inverted_v", "down", 0, 40, day=recent))
     assert ("inverted_v", "down") in am.muted(now=1000.0)
     am.muted(now=1000.0 + am.REFRESH_SECONDS - 1)
     assert len(loads) == 1

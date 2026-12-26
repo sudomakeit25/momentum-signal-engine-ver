@@ -178,8 +178,15 @@ def test_the_loops_run_it():
 
 
 def test_summary_by_verdict(world):
+    """The summary counts 30 days back from the real date, so the verdicts
+    are kept on New York's last weekday (a Saturday or Sunday has no session
+    to keep one in, and this failed all weekend)."""
+    from datetime import timedelta
+    day = datetime.now(tz=ET)
+    while day.weekday() > 4:
+        day -= timedelta(days=1)
     patterns = [pat("AAA", "v_reversal", 98.0, 95.0)]
-    sh.tick(["AAA", "CCC", "DDD"], patterns, {}, now=datetime.now(tz=ET).replace(hour=11, minute=0))
+    sh.tick(["AAA", "CCC", "DDD"], patterns, {}, now=day.replace(hour=11, minute=0, second=0, microsecond=0))
     s = sh.summary()
     assert s["ok"] and s["records"] == 3 and set(s["by_verdict"]) == {"buy", "avoid", "wait"}
     assert s["by_verdict"]["buy"]["alerts"] == 1 and s["latest"]

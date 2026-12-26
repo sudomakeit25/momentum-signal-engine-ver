@@ -135,6 +135,7 @@ class TestScorecard:
         from src.scanner import scorecard as sc
         monkeypatch.setattr(sc, "_get_redis", lambda: None)
         monkeypatch.setattr(sc, "_mem", None)
+        monkeypatch.setattr(sc, "_KEEP_DAYS", 100_000)     # kept by the real date; NOW is fixed
         alerts = gm.detect(market({"RIOT": 4.0, "MARA": 3.5, "CLSK": 6.2}), PREV, now=NOW, group_map=GROUP)
         assert sc.log_alerts(alerts, now=NOW) == 3
         assert sc.log_alerts(alerts, now=NOW) == 0                         # once per stock per day

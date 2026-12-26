@@ -793,6 +793,7 @@ class TestDeepDip:
     def test_evening_alerts_and_logs_to_the_scorecard(self, market, sent, monkeypatch):
         from src.scanner import scorecard as sc
         monkeypatch.setattr(sc, "_mem", None)
+        monkeypatch.setattr(sc, "_KEEP_DAYS", 100_000)     # kept by the real date; AS_OF is fixed
         bars = BARS["AAA"].copy()
         top = float(bars["high"].iloc[-10:].max())
         i = len(bars) - 1
