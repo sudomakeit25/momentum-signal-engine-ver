@@ -37,7 +37,7 @@ export default function RootLayout({
         <Providers>
           <CommandPalette />
           <Sidebar />
-          <main className="min-h-screen p-4 pt-18 md:ml-60 md:p-6 md:pt-6">
+          <main className="min-h-screen p-4 pt-[4.5rem] md:ml-60 md:p-6 md:pt-6">
             <TickerBar />
             {children}
           </main>
