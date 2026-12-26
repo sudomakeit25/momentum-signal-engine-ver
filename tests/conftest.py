@@ -30,8 +30,8 @@ And no test may leave the app's background work running after it.
 
 import errno
 import ipaddress
+import os
 import socket
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -89,8 +89,11 @@ def _refused(host) -> str:
     name = _text(host)
     NETWORK_TRIED.append((name, threading.current_thread().name))
     if _run.get("over"):            # no test and no summary will name it any more
-        print(f"the network was tried after the run ended (refused): {name} [{threading.current_thread().name}]",
-              file=sys.__stderr__, flush=True)
+        line = f"the network was tried after the run ended (refused): {name} [{threading.current_thread().name}]\n"
+        try:                        # straight to the screen: a print from a thread while Python shuts down can crash it
+            os.write(2, line.encode("utf-8", "replace"))
+        except OSError:
+            pass
     return f"tests may not use the network: {name}"
 
 
@@ -190,6 +193,13 @@ def pytest_configure(config):
     patches.setenv("NO_PROXY", "*")
     patches.setenv("no_proxy", "*")
     _run["in_place"] = True
+
+
+def pytest_sessionstart(session):
+    """A second run in the same process (pytest.main called twice) answers
+    for its own attempts only."""
+    for of_the_last_run in ("in_tests", "over", "tried"):
+        _run.pop(of_the_last_run, None)
 
 
 def not_yet_answered_for() -> list[str]:

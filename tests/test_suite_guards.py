@@ -586,6 +586,34 @@ class TestNothingLeavesThisMachine:
             said + "at-work.invalid [a-pool_0]", said + "thread.invalid [a-worker]", said + "waiting.invalid [a-pool_0]"]
         assert code == 0                    # given before they tried: this is all that can be said by then
 
+    def test_two_runs_in_one_process_each_answer_for_their_own_attempts(self, tmp_path):
+        (tmp_path / "test_tries.py").write_text(CHILD_STOPS + textwrap.dedent("""
+            import pytest
+
+            @pytest.mark.parametrize("host", ["one.invalid", "two.invalid"])
+            def test_it_tries(host):
+                assert socket.getaddrinfo is conftest.refuse_lookup
+                with pytest.raises(OSError):
+                    socket.getaddrinfo(host, 443)
+        """))
+        (tmp_path / "test_clean.py").write_text("def test_it_tries_nothing():\n    pass\n")
+        (tmp_path / "runs.py").write_text(textwrap.dedent("""
+            import sys
+            import pytest
+            for name in ("test_clean.py", "test_tries.py", "test_clean.py"):
+                print("RUN", name, flush=True)
+                code = pytest.main([name, "-q", "-p", "no:cacheprovider", "-p", "tests.conftest", "--rootdir", ".", "-c", "/dev/null"])
+                print("CODE", int(code), flush=True)
+        """))
+        r = subprocess.run([sys.executable, "runs.py"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                           capture_output=True, text=True, timeout=120)
+        before, tries, after = (r.stdout + r.stderr).split("RUN ")[1:4]
+        assert "CODE 0" in before and "CODE 1" in tries and "CODE 0" in after, r.stdout[-2500:]
+        for host in ("one.invalid", "two.invalid"):                # each test that tried is named, not the last alone
+            assert f"the network was tried in test_tries.py::test_it_tries[{host}] (refused): {host} [MainThread]" in tries
+        assert "the network was tried" not in before and "the network was tried" not in after
+        assert "after the run ended" not in r.stdout + r.stderr
+
     def test_an_attempt_in_a_test_expected_to_fail_fails_the_run(self, tmp_path):
         """The failure the attempt causes is taken for the expected one."""
         code, out = child_run(tmp_path, """
