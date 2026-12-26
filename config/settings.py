@@ -154,6 +154,13 @@ class Settings(BaseSettings):
     # six and the watchlist. Sent to Telegram when auto alerts are on.
     event_alerts_enabled: bool = True
 
+    # One Telegram message before the open with what the app's pages say about
+    # the day (src/notifications/morning_message.py). New York time, from 04:00
+    # to 09:25 (another time is taken as 08:30); trading days, while auto
+    # alerts are on.
+    morning_message_enabled: bool = True
+    morning_message_et: str = "08:30"
+
     # Upstash Redis (persistent config storage)
     upstash_redis_rest_url: str = ""
     upstash_redis_rest_token: str = ""

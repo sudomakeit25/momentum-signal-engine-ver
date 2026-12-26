@@ -97,7 +97,23 @@ def test_followed_has_the_coin_stocks_the_map_s_six_and_the_watchlist(env):
     who = ev.followed()
     assert who["stocks"][0] == "CLSK" and who["stocks"].count("CLSK") == 1
     assert {"MSTR", "MARA", "RIOT", "BMNR", "SBET", "NVDA", "AVGO", "TSLA", "PLTR"} <= set(who["stocks"])
-    assert who["others"] == ["SPY", "BTC/USD"]
+    assert who["others"] == ["SPY", "BTC/USD"] and who["known"] is True
+
+
+def test_a_watchlist_never_read_is_asked_for_again_soon_and_is_not_called_empty(env, monkeypatch):
+    from src.data import redis_store
+    answers = [ConnectionError("down"), ["PLTR"]]
+
+    def read():
+        got = answers.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+    monkeypatch.setattr(redis_store, "watchlist_for_update", read)
+    assert ev.followed()["known"] is False and "CLSK" in ev.followed()["stocks"] and len(answers) == 1      # not asked twice at once
+    pass_time(env, 30)
+    who = ev.followed()
+    assert who["known"] is True and "PLTR" in who["stocks"]
 
 
 def test_a_long_watchlist_is_followed_to_its_last_stock(env):
@@ -1038,3 +1054,39 @@ def test_the_page_says_what_was_not_read_yet(env, monkeypatch):
     env["feed"].update(ok=False)
     got = ev.view(MONDAY)
     assert got["waiting"] == ["CLSK", "MARA"] and got["filings"] == [] and got["halts"]["ok"] is False
+
+
+# ---- what the morning message asks
+
+def test_which_filings_are_not_known_up_to_now(env, monkeypatch):
+    now, off_hours = at(8, 30), at(23, 0)
+    read = {"CLSK": now, "MARA": now - timedelta(minutes=40), "HUT": now - timedelta(minutes=41), "RIOT": now}
+    monkeypatch.setattr(ev, "_mem", {**ev._start(), "companies": {s: {"filings": []} for s in read},
+                                     "read_at": {s: t.isoformat(timespec="minutes") for s, t in read.items()}, "errors": {"RIOT": "HTTP 403"}})
+    stocks = ["CLSK", "MARA", "HUT", "RIOT", "NVDA"]
+    assert ev.behind(stocks, now) == ["HUT", "RIOT", "NVDA"]                # read too long ago, failed at the last attempt, never read
+    assert ev.behind(stocks, off_hours) == ["RIOT", "NVDA"]                 # at night the SEC takes nothing in and lists are read rarely
+    assert ev.lists() == ev._mem["companies"] and ev.lists() is not ev._mem["companies"]
+
+
+def test_a_stock_no_longer_followed_is_forgotten_and_read_at_once_when_it_is_again(env, monkeypatch):
+    env["filings"] = {"MARA": [], "RIOT": FeedError("HTTP 503")}
+    only(monkeypatch, "CLSK", "MARA", "RIOT")
+    ev.filings_turn(at(8, 30))
+    assert ev.behind(["CLSK", "MARA", "RIOT"], at(8, 31)) == ["RIOT"]
+    only(monkeypatch, "CLSK")
+    pass_time(env, 60)
+    ev.filings_turn(at(8, 31))
+    assert ev.behind(["CLSK", "MARA", "RIOT"], at(8, 32)) == ["MARA", "RIOT"] and ev._mem["errors"] == {}
+    only(monkeypatch, "CLSK", "MARA", "RIOT")
+    env["reads"].clear()
+    pass_time(env, 60)
+    ev.filings_turn(at(8, 32))
+    assert env["reads"] == ["MARA", "RIOT"] and ev.behind(["CLSK", "MARA", "RIOT"], at(8, 33)) == ["RIOT"]
+
+
+def test_the_real_turn_leaves_nothing_behind(env, monkeypatch):
+    """A list read just now is known; one that failed is not, until it is read again."""
+    only(monkeypatch, "CLSK")
+    ev.filings_turn(at(8, 30))
+    assert ev.behind(["CLSK"], at(8, 31)) == [] and list(ev.lists()) == ["CLSK"]

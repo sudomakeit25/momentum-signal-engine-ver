@@ -3589,6 +3589,15 @@ def filings_route():
     return event_alerts.view()
 
 
+@router.get("/morning-message")
+def morning_message_route():
+    """The Telegram message sent before the open, as it would read now, when
+    the last one went and what holds the next one back
+    (src/notifications/morning_message.py). Sends nothing."""
+    from src.notifications import morning_message
+    return morning_message.preview()
+
+
 @router.get("/btc-open")
 def btc_open_route():
     """The crypto miners' opening gaps from bitcoin's move since the last

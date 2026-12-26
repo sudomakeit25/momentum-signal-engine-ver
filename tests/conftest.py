@@ -42,7 +42,8 @@ import pytest
 # checks this list against the source, and that the only threads without a
 # name are the loops started in main.lifespan). One left running after its
 # test goes on with the real settings once the test's stand-ins are undone.
-APP_THREADS = ("btc-open-redis", "btc-open-refresh", "overnight-refresh", "public-feed", "v-bottoms", "what-followed", "whole-market")
+APP_THREADS = ("btc-open-redis", "btc-open-refresh", "morning-message", "morning-part", "overnight-refresh", "public-feed", "v-bottoms",
+               "what-followed", "whole-market")
 LEFT_RUNNING_WAIT = 2.0     # seconds a thread started in a test is given to finish
 
 # Every attempt to reach another machine that was refused in this run:
@@ -254,12 +255,14 @@ def mse_logs(caplog):
     "mse.notifications" from propagating to the root logger, where caplog
     listens, so without this a test that checks something is NOT logged
     passes without seeing any log at all. Pair every absence check with a
-    presence check."""
+    presence check. Each line is seen once, whether main.py was imported or
+    not: a logger that still propagates gets no handler of its own."""
     import logging
     loggers = [logging.getLogger(n) for n in ("mse", "mse.notifications")]
     levels = [lg.level for lg in loggers]
     for lg in loggers:
-        lg.addHandler(caplog.handler)
+        if not lg.propagate:
+            lg.addHandler(caplog.handler)
         lg.setLevel(logging.DEBUG)
     caplog.set_level(logging.DEBUG)
     try:

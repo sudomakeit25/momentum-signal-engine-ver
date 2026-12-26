@@ -50,6 +50,7 @@ FIRST_EVERY, OTHERS_EVERY = 5 * 60, 15 * 60           # seconds between readings
 CLOSED_EVERY = 6 * 3600                 # the same outside those hours
 PER_TURN = 4                            # stocks read in one turn
 FAILED_AGAIN = 10 * 60                  # a stock that could not be read is tried again after this
+STALE = timedelta(minutes=40)           # a list this old in the SEC's hours: two readings were missed
 LATE = timedelta(days=5)                # an older filing is noted, not sent (covers a holiday weekend)
 HALTS_FROM, HALTS_UNTIL = dtime(4, 0), dtime(20, 0)
 LINES_MAX = 5                           # filings in one message
@@ -57,7 +58,7 @@ LINES_MAX = 5                           # filings in one message
 SEEN_KEY = "mse:event_alerts:seen"
 SEEN_KEEP_SECONDS = 30 * 86400
 HALT_KEEP = timedelta(days=10)
-READ_AGAIN = 30                         # seconds after a failed read of what was seen
+READ_AGAIN = 30                         # seconds after a failed read of what was seen, or of a watchlist never read
 FOLLOWED_KEEP = 10 * 60                 # seconds one reading of the watchlist serves
 NOTED_MAX = 400                         # filings remembered per company
 HALTS_SENT = 200                        # rows in the page's answer (a halt of the whole market can list every stock)
@@ -72,7 +73,8 @@ def _start() -> dict:
             "companies": {}, "read_at": {}, "asked": {}, "errors": {},
             "untold": [],               # stocks whose last reading was not yet held against what was seen
             "unsure": set(),            # what the last reading of the halts gave and the next must give too
-            "watchlist": [], "followed": None, "followed_at": 0.0}
+            "watchlist": None,          # None until it was read once
+            "followed": None, "followed_at": 0.0}
 
 
 _mem: dict = _start()
@@ -86,9 +88,9 @@ def _now() -> datetime:
 
 def followed() -> dict:
     """{"stocks": those whose filings can be read, "others": followed for
-    halts only}. While the watchlist cannot be read, the one last read
-    counts."""
-    if _mem["followed"] is not None and time.monotonic() - _mem["followed_at"] < FOLLOWED_KEEP:
+    halts only, "known": whether the watchlist was ever read}. While the
+    watchlist cannot be read, the one last read counts."""
+    if _mem["followed"] is not None and time.monotonic() - _mem["followed_at"] < (FOLLOWED_KEEP if _mem["followed"]["known"] else READ_AGAIN):
         return _mem["followed"]
     from src.data.redis_store import watchlist_for_update
     from src.scanner.btc_open import BTC, DRIVERS, ETH
@@ -97,8 +99,9 @@ def followed() -> dict:
         _mem["watchlist"] = [s for s in watchlist_for_update() if isinstance(s, str)]
     except Exception as e:
         logger.warning("Event alerts: the watchlist could not be read, the last one counts: %s", str(e)[:120])
-    names = list(dict.fromkeys([*EVERY_FILING, *DRIVERS[BTC], *DRIVERS[ETH], *FOCUS, *_mem["watchlist"]]))
-    who = {"stocks": [s for s in names if s in sec_filings.CIKS], "others": [s for s in names if s not in sec_filings.CIKS]}
+    names = list(dict.fromkeys([*EVERY_FILING, *DRIVERS[BTC], *DRIVERS[ETH], *FOCUS, *(_mem["watchlist"] or [])]))
+    who = {"stocks": [s for s in names if s in sec_filings.CIKS], "others": [s for s in names if s not in sec_filings.CIKS],
+           "known": _mem["watchlist"] is not None}
     _mem.update(followed=who, followed_at=time.monotonic())
     return who
 
@@ -228,8 +231,9 @@ def filings_turn(now: datetime | None = None) -> list[str]:
     """Read the stocks that are due and send what is new; the ids sent."""
     now = (now or _now()).astimezone(ET)
     stocks = followed()["stocks"]
-    for gone in [s for s in _mem["companies"] if s not in stocks]:
-        _mem["companies"].pop(gone, None)
+    for part in ("asked", "companies", "errors", "read_at"):            # one no longer followed is read at once when it is again
+        for gone in [s for s in _mem[part] if s not in stocks]:
+            _mem[part].pop(gone, None)
     for sym in _due(stocks, now, time.monotonic()):
         _mem["asked"][sym] = time.monotonic()
         try:
@@ -270,6 +274,20 @@ def _tell_filings(now: datetime) -> list[str]:
             seen["filings"][number] = (fresh + (known or []))[:NOTED_MAX]
             _save_seen()
     return done
+
+
+def lists() -> dict:
+    """{stock: what was last read of its filings}, for the morning message."""
+    return dict(_mem["companies"])
+
+
+def behind(stocks: list[str], now: datetime) -> list[str]:
+    """The stocks whose filings are not known up to now: not read yet, not
+    read at the last attempt, or, while the SEC takes filings in, read longer
+    ago than STALE."""
+    errors, read_at = dict(_mem["errors"]), dict(_mem["read_at"])
+    return [s for s in stocks if s in errors or s not in read_at
+            or (_taking_filings(now) and now - datetime.fromisoformat(read_at[s]) > STALE)]
 
 
 # ---------------------------------------------------------------- halts
@@ -409,7 +427,9 @@ def turn(now: datetime | None = None) -> list[str]:
 
 
 def run(stop: threading.Event) -> None:
-    """Background thread started from the app's lifespan. Never raises."""
+    """Background thread started from the app's lifespan. Also gives the
+    morning message (morning_message.py) its minute. Never raises."""
+    from src.notifications import morning_message
     if stop.wait(START_DELAY):
         return
     while not stop.is_set():
@@ -417,6 +437,7 @@ def run(stop: threading.Event) -> None:
             sent = turn()
             if sent:
                 logger.info("Event alerts: %s", ", ".join(sent))
+        morning_message.minute()
         stop.wait(TICK)
 
 

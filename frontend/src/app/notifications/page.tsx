@@ -6,6 +6,7 @@ import { Bell, Send, Check, AlertCircle, MessageSquare, Smartphone, Zap, Mail } 
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { MorningMessageCard } from "@/components/notifications/morning-message-card";
 import { PriceAlertsCard } from "@/components/notifications/price-alerts-card";
 
 interface NotificationConfig {
@@ -370,8 +371,8 @@ export default function NotificationsPage() {
               scan&apos;s). Not sent: the other intraday patterns and the movers setups (still scored on the
               Scorecard), the daily scan&apos;s signals (still tracked on the Leaderboard) and the setup watches (box
               forming, VWAP tag). Still sent: daily V
-              bottoms, the CLSK alerts, overnight picks, the probability-map alerts, and company filings and trading
-              halts. The paper auto-trader is not affected.{" "}
+              bottoms, the CLSK alerts, overnight picks, the probability-map alerts, company filings and trading halts,
+              and the morning message. The paper auto-trader is not affected.{" "}
               <Link href="/v-reversals" className="text-cyan-400 hover:underline">
                 V-Reversals page
               </Link>
@@ -438,6 +439,8 @@ export default function NotificationsPage() {
           {tgTestStatus === "sending" ? "Sending..." : "Send test message"}
         </Button>
       </div>
+
+      <MorningMessageCard />
 
       <PriceAlertsCard apiBase={apiBase} keyHeaders={keyHeaders} say={say} refused={refused} />
 

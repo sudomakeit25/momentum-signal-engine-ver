@@ -34,7 +34,7 @@ _SYMBOL = re.compile(r"[A-Z][A-Z0-9.\-/=+^]{0,14}\Z")
 VOLATILITY, MARKET_WIDE = "volatility", "market"
 _PAUSE = "a volatility pause after a fast price move, usually five minutes"
 PAUSES = ("LUDP", "LUDS", "M", "T5", "T7")
-MARKET_ENDING = "MWCQ"
+MARKET_ENDING, MARKET_STILL = "MWCQ", "MWC0"
 # Nasdaq's codes (nasdaqtrader.com, "Trade Halt Codes", read 2026-12-26). The
 # ones that say a halt is ending carry its time to resume in the same row.
 REASONS = {
@@ -57,7 +57,7 @@ REASONS = {
     "MWC1": "the whole market is halted after a 7% fall in the S&P 500",
     "MWC2": "the whole market is halted after a 13% fall in the S&P 500",
     "MWC3": "the whole market is halted for the day after a 20% fall in the S&P 500",
-    "MWC0": "the whole market is still halted from the day before",
+    MARKET_STILL: "the whole market is still halted from the day before",
     MARKET_ENDING: "the halt of the whole market is ending",
     "D": "removed from the exchange",
     "R4": "the exchange's questions about its listing are settled, and trading is to resume",
