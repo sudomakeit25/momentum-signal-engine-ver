@@ -7,10 +7,10 @@ for the service's own public address every few minutes on weekdays inside a
 New York time window, which counts as traffic.
 
 It can only keep an awake service awake. Nothing here runs while the
-service is asleep, so something outside has to wake it first: a call of the
-web app's `/api/wake` (`frontend/src/app/api/wake/route.ts`), or
-`.github/workflows/wake.yml`, which GitHub starts only two or three times a
-day, late in the morning.
+service is asleep, so something outside has to wake it first: Vercel calls
+the web app's `/api/wake` in each hour of the trading day
+(`frontend/vercel.json`), and GitHub starts `.github/workflows/wake.yml`,
+though only two or three times a day, late in the morning.
 (cron-job.org's pings did not get through: Render answered them with a 503
 while the service slept, 26 times running on 2026-12-26, after which the
 job was switched off. Why is not known. Other requests, one of them under

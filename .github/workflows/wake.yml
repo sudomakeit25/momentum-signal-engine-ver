@@ -6,6 +6,10 @@ name: Wake backend
 # (src/keepalive.py) holds it awake until 16:45 New York time. The repeat
 # runs are the recovery path after a restart or a missed run.
 #
+# This is the second way. GitHub starts only two or three of the 28 runs a
+# day, the first at about 10:40 New York time (December 2026). Vercel calls
+# the web app's /api/wake between 4:00 and 5:00 (frontend/vercel.json).
+#
 # GitHub schedules are in UTC and can start late. The hours below cover
 # 4:00 to 16:00 New York time in both winter and summer; the step itself
 # checks the New York clock so nothing is requested outside that window.

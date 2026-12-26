@@ -6,10 +6,11 @@ process.env.NEXT_PUBLIC_API_URL = "https://backend.example";
 const route = load(src("app", "api", "wake", "route.ts"));
 let n = 0;
 
-/** What the route answers when the backend gives `answers` in turn ({status, takes} in seconds, or an error); the last goes on for ever. */
-async function wake(answers) {
+/** What the route answers when the backend gives `answers` in turn ({status, takes} in seconds, or an error); the last goes on for ever.
+ * It is called by `agent`, at `at`. */
+async function wake(answers, agent = "curl/8.7.1", at = "2026-12-28T18:00:00Z") {
   const asked = [], pauses = [], log = [], real = { now: Date.now, fetch: global.fetch, timeout: AbortSignal.timeout, set: global.setTimeout, error: console.error };
-  let clock = 1_700_000_000_000;
+  let clock = Date.parse(at);
   const start = clock;
   Date.now = () => clock;
   AbortSignal.timeout = (ms) => ({ ms });
@@ -25,7 +26,7 @@ async function wake(answers) {
     return new Response(null, { status: answer.status, headers: answer.says ? { "x-render-routing": answer.says } : {} });
   };
   try {
-    const r = await route.GET();
+    const r = await route.GET(new Request("https://web.example/api/wake", { headers: { "User-Agent": agent } }));
     return { status: r.status, body: await r.json(), kept: r.headers.get("cache-control"), asked, pauses, log, took: (clock - start) / 1000 };
   } finally {
     Object.assign(Date, { now: real.now });
@@ -58,6 +59,14 @@ const checks = {
       const got = await wake([answer]);
       assert.deepStrictEqual([got.status, got.body, got.log], [503, { awake: false, error }, [`The backend did not wake: ${error}`]]);
       assert.ok(got.took >= 50 && got.took < route.maxDuration - 3 && got.asked.length <= 12, `${error}: ${got.took} s, ${got.asked.length} requests`);
+    }
+  },
+  "Vercel's call before four in New York is turned away, in winter and summer; one by hand is not": async () => {
+    const asks = async (at, agent) => { const got = await wake([{ status: 200 }], agent, at); return [got.status, got.asked.length, got.body.skipped ?? null, got.log]; };
+    const [away, asked] = [[200, 0, "before 4:00 in New York", []], [200, 1, null, []]];
+    for (const [at, expected] of [["2026-12-28T08:00:00Z", away], ["2026-12-28T08:59:59Z", away], ["2026-12-28T09:00:00Z", asked], ["2027-06-28T07:59:59Z", away], ["2027-06-28T08:00:00Z", asked],
+      ["2026-12-28T05:00:00Z", away], ["2026-12-28T20:59:00Z", asked], ["2026-12-29T03:00:00Z", asked]]) {                // midnight, the last job, ten in the evening
+      assert.deepStrictEqual([await asks(at, "vercel-cron/1.0"), await asks(at)], [expected, asked], at);
     }
   },
   // The edge runtime would end it after 25 seconds.
