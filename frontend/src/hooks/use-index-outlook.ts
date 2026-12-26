@@ -83,8 +83,10 @@ export function useIndexOutlook() {
   return useQuery({
     queryKey: ["index-outlook"],
     queryFn: () => apiFetch<IndexOutlook>("/market/outlook"),
-    // A whole answer is asked for again when the server's copy is due; one with an index missing, sooner.
+    // A whole answer is asked for again when the server's copy is due; one with an index missing, sooner. So is a
+    // failed request, whatever answer came before it: the page shows the failure, not that answer.
     staleTime: (query) => (isWhole(query.state.data) ? 10 * 60 * 1000 : 60 * 1000),
-    refetchInterval: (query) => (isWhole(query.state.data) ? 10 * 60 * 1000 : 2 * 60 * 1000),
+    refetchInterval: (query) =>
+      query.state.status !== "error" && isWhole(query.state.data) ? 10 * 60 * 1000 : 2 * 60 * 1000,
   });
 }

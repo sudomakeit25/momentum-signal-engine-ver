@@ -620,6 +620,12 @@ function runChecks(answersFile) {
     assert.ok(plain(failed).includes("Failed to load data.") && plain(failed).includes("Try again"));
     assert.ok(!failed.includes("data-index"));
 
+    // "within two minutes" is the hook's own figure after a failure, with an earlier answer in hand or none
+    assert.ok(plain(failed).includes("Failed to load data. The page asks again within two minutes."));
+    for (const data of [undefined, { ...ANSWER, indexes: [CARD, CARD] }]) {
+      assert.strictEqual(realHook.useIndexOutlook().refetchInterval({ state: { data, status: "error" } }), 2 * 60 * 1000);
+    }
+
     // an error wins over an old answer: the cards on show would be of unknown age
     const stale = drawPage({ data: ANSWER, isLoading: false, isError: true });
     assert.ok(plain(stale).includes("Failed to load data.") && !stale.includes("data-index"));
@@ -689,7 +695,7 @@ function runChecks(answersFile) {
     assert.deepStrictEqual(Object.keys(q).sort(), ["queryFn", "queryKey", "refetchInterval", "staleTime"]);
     assert.deepStrictEqual(q.queryKey, ["index-outlook"]);
     assert.deepStrictEqual(q.queryFn(), { address: "/market/outlook", params: undefined });
-    const of = (data) => ({ state: { data } });
+    const of = (data) => ({ state: { data, status: data ? "success" : "pending" } });
     const whole = { ...ANSWER, indexes: [CARD, CARD] };
     assert.strictEqual(q.staleTime(of(whole)), 10 * 60 * 1000);
     assert.strictEqual(q.refetchInterval(of(whole)), 10 * 60 * 1000);
@@ -754,7 +760,7 @@ function runChecks(answersFile) {
     check("the page shows a whole answer just as long as the server counts on", () => {
       // the age a card states for a price so far counts this hold (the route's _OUTLOOK_PAGE_HOLDS)
       const q = realHook.useIndexOutlook();
-      const whole = { state: { data: { ...ANSWER, indexes: [CARD, CARD] } } };
+      const whole = { state: { data: { ...ANSWER, indexes: [CARD, CARD] }, status: "success" } };
       assert.strictEqual(q.refetchInterval(whole), pageHolds * 1000);
       assert.strictEqual(q.staleTime(whole), pageHolds * 1000);
     });

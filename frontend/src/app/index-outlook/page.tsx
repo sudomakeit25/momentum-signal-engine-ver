@@ -28,7 +28,7 @@ export default function IndexOutlookPage() {
 
       {isError ? (
         <div className="rounded-lg border border-red-800/30 bg-red-900/10 p-8 text-center">
-          <p className="text-sm text-zinc-300">Failed to load data.</p>
+          <p className="text-sm text-zinc-300">Failed to load data. The page asks again within two minutes.</p>
           <button
             onClick={() => queryClient.invalidateQueries({ queryKey: ["index-outlook"] })}
             className="mt-3 text-xs text-cyan-400 hover:underline"

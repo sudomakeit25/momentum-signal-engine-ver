@@ -476,13 +476,13 @@ def reading(entry: dict, age: int | None = None) -> list[str]:
         lines.append(text)
 
     up, down = entry["levels"]["above"], entry["levels"]["below"]
-    if up or down:
+    if up or down:          # the lists' own figures as they are: rounded once more, 3.155% was said as 3.1%
         text = ""
         if up:
-            text += f"Nearest level above: {up[0]['label']} at ${up[0]['price']:.2f} ({abs(up[0]['distance_pct']):.1f}% away)."
+            text += f"Nearest level above: {up[0]['label']} at ${up[0]['price']:.2f} ({abs(up[0]['distance_pct']):.2f}% away)."
         if down:
             text += (" " if text else "") + (f"Nearest below: {down[0]['label']} at ${down[0]['price']:.2f} "
-                                             f"({abs(down[0]['distance_pct']):.1f}% away).")
+                                             f"({abs(down[0]['distance_pct']):.2f}% away).")
         lines.append(text)
     return lines
 

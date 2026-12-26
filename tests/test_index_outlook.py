@@ -183,8 +183,8 @@ class TestTheRealCaseOf24December:
             "Double Bottom: confirmed by a close above $738.91. Its measured target is $792.79, 7.1% above the close.",
             "RSI is 57.5. It made a higher low (24.9 on Nov 20, then 31.3 on Dec 15) while the price made an equal "
             "low ($684.52 on Nov 20, then $685.53 on Dec 16): a bullish divergence.",
-            "Nearest level above: Downtrend line at $740.75 (0.1% away). Nearest below: 55-day average at $739.78 "
-            "(0.1% away).",
+            "Nearest level above: Downtrend line at $740.75 (0.07% away). Nearest below: 55-day average at $739.78 "
+            "(0.06% away).",
         ]
 
     def test_the_nasdaq_was_above_its_55_day_and_still_under_its_200_day(self):
@@ -1195,11 +1195,15 @@ class TestWhatTheCardSays:
     def test_levels_on_one_side_only(self):
         up = {"price": 103.0, "label": "Downtrend line", "reason": "", "distance_pct": 3.0}
         down = {"price": 98.0, "label": "200-day average", "reason": "", "distance_pct": -2.0}
-        assert io.reading(entry(levels={"above": [up], "below": []}))[-1] == "Nearest level above: Downtrend line at $103.00 (3.0% away)."
-        assert io.reading(entry(levels={"above": [], "below": [down]}))[-1] == "Nearest below: 200-day average at $98.00 (2.0% away)."
+        assert io.reading(entry(levels={"above": [up], "below": []}))[-1] == "Nearest level above: Downtrend line at $103.00 (3.00% away)."
+        assert io.reading(entry(levels={"above": [], "below": [down]}))[-1] == "Nearest below: 200-day average at $98.00 (2.00% away)."
+        up, down = {**up, "distance_pct": 3.15}, {**down, "distance_pct": -3.16}       # the lists' figures, not rounded again
+        assert "(3.15% away). Nearest below" in io.reading(entry(levels={"above": [up], "below": [down]}))[-1]
+        assert io.reading(entry(levels={"above": [up], "below": [down]}))[-1].endswith("(3.16% away).")
+        up, down = {**up, "distance_pct": 3.0}, {**down, "distance_pct": -2.0}
         both = io.reading(entry(levels={"above": [up], "below": [down]}))[-1]
-        assert both == ("Nearest level above: Downtrend line at $103.00 (3.0% away). "
-                        "Nearest below: 200-day average at $98.00 (2.0% away).")
+        assert both == ("Nearest level above: Downtrend line at $103.00 (3.00% away). "
+                        "Nearest below: 200-day average at $98.00 (2.00% away).")
         assert len(io.reading(entry())) == 2                       # no levels: no sentence
 
 
