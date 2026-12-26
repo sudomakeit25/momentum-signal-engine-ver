@@ -1,66 +1,9 @@
-"""Trade journal - track, analyze, and import trades.
+"""Trade journal: performance of the trades entered by hand and kept in Redis.
 
-Stores trades in Redis. Supports manual entry and Alpaca auto-import.
-Computes performance metrics: win rate, expectancy, R-multiples.
+Computes win rate, expectancy and R-multiples.
 """
 
-import logging
-from datetime import datetime, timedelta
-
-from src.data.redis_store import get_trades, save_trade
-
-logger = logging.getLogger("mse.journal")
-
-
-def import_from_alpaca(days: int = 30) -> list[dict]:
-    """Import closed orders from Alpaca as trades.
-
-    Returns list of newly imported trades.
-    """
-    from src.data.client import _get_trading_client
-
-    try:
-        client = _get_trading_client()
-        after = (datetime.now() - timedelta(days=days)).isoformat()
-        orders = client.get_orders(
-            filter={"status": "closed", "after": after, "limit": 100}
-        )
-    except Exception as e:
-        logger.warning("Alpaca order import failed: %s", e)
-        return []
-
-    existing = get_trades()
-    existing_ids = {t.get("alpaca_order_id") for t in existing if t.get("alpaca_order_id")}
-
-    imported = []
-    for order in orders:
-        if order.id in existing_ids:
-            continue
-        if order.filled_qty is None or float(order.filled_qty) == 0:
-            continue
-
-        trade = {
-            "symbol": order.symbol,
-            "side": order.side.value,
-            "shares": float(order.filled_qty),
-            "entry_price": float(order.filled_avg_price) if order.filled_avg_price else 0,
-            "exit_price": None,
-            "stop_loss": None,
-            "target": None,
-            "status": "open",
-            "setup_type": "",
-            "notes": f"Imported from Alpaca",
-            "entry_date": order.filled_at.isoformat() if order.filled_at else order.created_at.isoformat(),
-            "exit_date": None,
-            "pnl": None,
-            "r_multiple": None,
-            "alpaca_order_id": str(order.id),
-        }
-        if save_trade(trade):
-            imported.append(trade)
-
-    logger.info("Imported %d trades from Alpaca", len(imported))
-    return imported
+from src.data.redis_store import get_trades
 
 
 def compute_stats(trades: list[dict] | None = None) -> dict:

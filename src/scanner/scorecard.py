@@ -111,6 +111,10 @@ LIVE_PRICES_FROM = "2026-12-14"     # pattern alerts before this had no live pri
 BAR_TIMED_KINDS = ("range_breakout", "vwap_reclaim", "vwap_rejection", "higher_low",
                    "failed_breakout", "failed_breakdown", "volume_ignition",
                    "exhaustion_top", "capitulation_low")
+# The kinds that go to Telegram. The others on record are only measured: gaps
+# before the open, Spike Watch's setups, group moves, the Buy now? verdicts.
+TELEGRAM_KINDS = frozenset({*PATTERN_KINDS, "range_breakout", "vwap_reclaim", "vwap_rejection", "higher_low",
+                            "v_bottom", "overnight_pick", "overnight_pick_big", "deep_dip_12", "deep_dip_16"})
 # a 5-minute bar is readable about 15 minutes after it closes: 20 minutes after it starts
 ALERT_LAG = timedelta(minutes=20)
 REGRADE_DAYS = 40           # older records are left as they were
@@ -338,6 +342,24 @@ def alert_time(record: dict) -> datetime:
         logged = record.get("logged_at")
         return datetime.fromisoformat(logged) if logged else when + ALERT_LAG
     return when
+
+
+def went_out() -> list[list]:
+    """[symbol, kind, 1 up or 0 down, when it went out in seconds, price] of
+    every record of the TELEGRAM_KINDS, oldest first. Whether that one did go
+    out is not on record: one muted or on a choppy tape is here too. The time
+    is when it was logged where that is kept (a V bottom of the day is stamped
+    with the close, and goes out hours later). A spoiled record is left out."""
+    rows = []
+    for r in _load():
+        try:
+            if r["kind"] not in TELEGRAM_KINDS:
+                continue
+            out = datetime.fromisoformat(r["logged_at"]) if r.get("logged_at") else alert_time(r)
+            rows.append([str(r["symbol"]), r["kind"], 1 if r["direction"] == "up" else 0, int(out.timestamp()), float(r["price"])])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(rows, key=lambda row: row[3])
 
 
 def _close_of(day: date) -> dtime:

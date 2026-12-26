@@ -2,6 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, apiPost } from "@/lib/api";
+import type { AlertRow } from "@/lib/my-trades";
 
 export interface Trade {
   id: string;
@@ -77,15 +78,13 @@ export function useCloseTrade() {
   });
 }
 
-export function useImportAlpaca() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (days: number = 30) =>
-      apiPost("/journal/import-alpaca", { days }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["journal-trades"] });
-      qc.invalidateQueries({ queryKey: ["journal-stats"] });
-    },
+/** The alerts on record of the kinds sent to Telegram, asked for once there are trades to match. Nothing about the trades is sent. */
+export function useAlertTimes(enabled: boolean) {
+  return useQuery({
+    queryKey: ["alert-times"],
+    queryFn: () => apiFetch<{ alerts: AlertRow[] }>("/scorecard/alerts"),
+    enabled,
+    staleTime: 10 * 60 * 1000,
   });
 }
 

@@ -58,10 +58,7 @@ export default function JournalScreen() {
             </Pressable>
           </View>
         ) : !trades.data || trades.data.length === 0 ? (
-          <Text style={styles.muted}>
-            No trades yet. Add one manually or import from Alpaca via the web
-            app.
-          </Text>
+          <Text style={styles.muted}>No trades yet. Add one manually.</Text>
         ) : (
           trades.data.map((t, i) => (
             <TradeRow key={t.id ?? i} trade={t} />

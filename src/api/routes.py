@@ -258,6 +258,16 @@ def scorecard_records(days: int = Query(default=30, ge=1, le=90)):
     return sorted(records, key=lambda r: r.get("ts", ""), reverse=True)
 
 
+@router.get("/scorecard/alerts")
+def scorecard_alerts():
+    """The alerts on record of the kinds that go to Telegram, a short row each:
+    [symbol, kind, 1 up or 0 down, when it went out in seconds, price], oldest
+    first. For matching somebody's own trades in their browser, so that the
+    trades are not sent here (frontend/src/lib/my-trades.ts)."""
+    from src.scanner import scorecard
+    return {"alerts": scorecard.went_out()}
+
+
 @router.get("/intraday-screener", response_model=list[IntradayResult])
 def intraday_screener(
     top: int = Query(default=25, ge=1, le=100),
@@ -1678,7 +1688,7 @@ from src.data.redis_store import (
     get_trades, save_trade, delete_trade, update_trade,
     get_alert_history, get_watchlist, save_watchlist,
 )
-from src.journal.trade_journal import import_from_alpaca, compute_stats
+from src.journal.trade_journal import compute_stats
 
 
 @router.get("/journal/trades")
@@ -1783,15 +1793,6 @@ def journal_delete_trade(trade_id: str):
     """Delete a trade from the journal."""
     ok = delete_trade(trade_id)
     return _saved_or_503(ok, {"status": "deleted"})
-
-
-@router.post("/journal/import-alpaca")
-def journal_import(
-    days: int = Query(default=30, ge=1, le=365),
-):
-    """Import closed orders from Alpaca."""
-    imported = import_from_alpaca(days=days)
-    return {"imported": len(imported), "trades": imported}
 
 
 @router.get("/journal/stats")

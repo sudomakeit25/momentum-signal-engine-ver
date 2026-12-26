@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { BookMarked, Plus, Download, X } from "lucide-react";
+import { BookMarked, Plus, X } from "lucide-react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -9,9 +9,9 @@ import {
   useJournalStats,
   useAddTrade,
   useCloseTrade,
-  useImportAlpaca,
 } from "@/hooks/use-journal";
 import type { Trade } from "@/hooks/use-journal";
+import { MyTradesCard } from "@/components/journal/my-trades-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -146,7 +146,6 @@ export default function JournalPage() {
   const { data: stats } = useJournalStats();
   const addTrade = useAddTrade();
   const closeTrade = useCloseTrade();
-  const importAlpaca = useImportAlpaca();
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
     symbol: "",
@@ -199,18 +198,14 @@ export default function JournalPage() {
             <Plus className="h-3.5 w-3.5" />
             Add Trade
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => importAlpaca.mutate(30)}
-            disabled={importAlpaca.isPending}
-            className="gap-1 text-xs"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {importAlpaca.isPending ? "Importing..." : "Import Alpaca"}
-          </Button>
         </div>
       </div>
+
+      <MyTradesCard />
+
+      <p className="text-xs text-zinc-500">
+        Trades typed in with Add Trade are kept on the app&apos;s server, where anybody with its address can read them.
+      </p>
 
       {/* Stats */}
       {stats && stats.closed_trades > 0 && (
@@ -325,7 +320,7 @@ export default function JournalPage() {
         </div>
       ) : (
         <div className="rounded-lg border border-zinc-800 p-12 text-center text-zinc-500">
-          No trades yet. Add one manually or import from Alpaca.
+          No trades typed in yet.
         </div>
       )}
 
