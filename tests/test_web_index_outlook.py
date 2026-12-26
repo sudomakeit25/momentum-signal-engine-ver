@@ -12,6 +12,8 @@ scripts in tests/web:
   nothing wider than the screen or cut off, one column of cards and two on
   a wide screen, each average's parts in line. Looking at the page in a
   browser found two layout faults that reading class names had passed.
+  Chrome is started once for all of it: every start can flash an icon in
+  the Dock of a Mac. CHROME_BIN set to a file that is not there skips it.
 
 Skipped, and said so in the run's summary of skips, where node or the web
 app's installed packages are missing (both scripts) or there is no Chrome
@@ -23,6 +25,8 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
+import time
 from datetime import datetime
 
 import pytest
@@ -220,27 +224,7 @@ def test_the_script_fails_without_the_web_app(tmp_path):
 
 # ---------------------------------------------------------------- the page, measured in a browser
 
-def _measure(tmp_path, answers, spoil=None):
-    args = [answers, CHROME, tmp_path / "chrome"] + ([spoil] if spoil else [])
-    return _run(LAYOUT, *args, timeout=240)
-
-
-@needs_chrome
-def test_the_page_measured_in_a_browser(tmp_path, market):
-    """Every server card, in real Chrome, from a 320 px phone to a 1536 px desktop."""
-    answers, cards = _answers(tmp_path, market)
-    r = _measure(tmp_path, answers)
-    assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
-    said = r.stdout.strip().splitlines()[-1]
-    assert said.startswith(f"layout ok (12 widths, {len(cards)} cards, "), said
-    assert int(said.rsplit(", ", 1)[1].split()[0]) > 2000         # measurements taken, not a page with nothing on it
-    # the hand-made cards too, as the script runs when given no answers
-    alone = _measure(tmp_path, "-")
-    assert alone.returncode == 0 and "layout ok (12 widths, 4 cards, " in alone.stdout, (alone.stdout + alone.stderr)[-2000:]
-
-
-@needs_chrome
-@pytest.mark.parametrize("fault, spoil, seen_at", [
+FAULTS = [
     ("two columns of cards on a phone", "xl:grid-cols-2=>grid-cols-2", 320),
     ("two columns of cards on a tablet", "xl:grid-cols-2=>md:grid-cols-2", 768),
     ("three columns on a desktop", "xl:grid-cols-2=>xl:grid-cols-3", 1280),
@@ -255,10 +239,102 @@ def test_the_page_measured_in_a_browser(tmp_path, market):
     ("the sentences on one line each", "space-y-1.5 text-xs leading-relaxed=>space-y-1.5 text-xs leading-relaxed whitespace-nowrap", 320),
     ("the averages in two columns", 'mt-1 text-xs" data-part="averages"=>mt-1 text-xs columns-2" data-part="averages"', 320),
     ("the page narrower than its space", "space-y-4=>space-y-4 max-w-md", 600),
-])
-def test_the_measurement_fails_when_the_layout_is_broken(tmp_path, fault, spoil, seen_at):
+]
+
+
+def _measure(folder, pages, chrome=CHROME, **environment):
+    (folder / "pages.json").write_text(json.dumps(pages))
+    return subprocess.run(["node", str(LAYOUT), str(FRONTEND), str(folder / "pages.json"), str(chrome), str(folder / "chrome")],
+                          capture_output=True, text=True, timeout=240, env={**os.environ, **environment})
+
+
+@pytest.fixture(scope="module")
+def measured(tmp_path_factory):
+    """What the script says of every page the tests below ask about, from one
+    start of Chrome: the server's cards, the hand-made ones, and each fault."""
+    folder = tmp_path_factory.mktemp("layout")
+    cards = _server_cards()
+    words = io.build(lambda symbol: None, lambda bars: None)              # the page's fixed words, as the server has them
+    (folder / "answers.json").write_text(json.dumps({"cards": cards, "answer": words}, allow_nan=False))
+    pages = [{"name": "the server's cards", "answers": str(folder / "answers.json")}, {"name": "the hand-made cards"}]
+    pages += [{"name": fault, "spoil": spoil} for fault, spoil, _ in FAULTS]
+    r = _measure(folder, pages)
+    found = folder / "chrome" / "results.json"
+    assert found.is_file(), (r.stdout + r.stderr)[-3000:]
+    results = json.loads(found.read_text())
+    assert list(results) == [p["name"] for p in pages]
+    assert r.returncode == 1                                             # the faults are among them
+    return results, len(cards)
+
+
+@needs_chrome
+def test_the_page_measured_in_a_browser(measured):
+    """Every server card, in real Chrome, from a 320 px phone to a 1536 px desktop."""
+    results, cards = measured
+    server, by_hand = results["the server's cards"], results["the hand-made cards"]
+    assert server["ok"] is True, server["said"]
+    assert server["said"].startswith(f"layout ok (12 widths, {cards} cards, "), server["said"]
+    assert by_hand["ok"] is True and by_hand["said"].startswith("layout ok (12 widths, 4 cards, "), by_hand["said"]
+    # measurements taken, not a page with nothing on it, and each page's own: four cards need fewer than ten
+    server_took, by_hand_took = (int(page["said"].rsplit(", ", 1)[1].split()[0]) for page in (server, by_hand))
+    assert server_took > 2000 and 500 < by_hand_took < server_took, (server["said"], by_hand["said"])
+
+
+@needs_chrome
+@pytest.mark.parametrize("fault, spoil, seen_at", FAULTS)
+def test_the_measurement_fails_when_the_layout_is_broken(measured, fault, spoil, seen_at):
     """Each of these draws the same words with the same class names almost
     everywhere: only a measurement tells them from the page as meant."""
-    r = _measure(tmp_path, "-", spoil)
-    assert r.returncode != 0, fault
-    assert f"FAILED at {seen_at} px: " in r.stderr, (fault, r.stderr[-600:])
+    found = measured[0][fault]
+    assert found["ok"] is False, fault
+    assert found["said"].startswith(f"FAILED at {seen_at} px: "), (fault, found["said"][-600:])
+
+
+def _stand_in_chrome(folder, body):
+    """A program that is started like Chrome and writes down each start."""
+    program = folder / "stand-in-chrome"
+    program.write_text(f"#!{sys.executable} -I\nimport json, os, pathlib, signal, sys, time\n"
+                       f"with open({str(folder / 'starts')!r}, 'a') as f:\n"
+                       "    f.write(json.dumps([os.getpid(), sys.argv[1:]]) + '\\n')\n" + body)
+    program.chmod(0o755)
+    return program, lambda: [json.loads(line) for line in (folder / "starts").read_text().splitlines()]
+
+
+@needs_node
+def test_chrome_is_started_once_however_many_pages_there_are(tmp_path):
+    # it answers for as many pages as it is handed, so the script goes on to its end however it hands them over
+    chrome, starts = _stand_in_chrome(tmp_path, (
+        "page = pathlib.Path(sys.argv[-1].removeprefix('file://')).read_text()\n"
+        "handed = page.split('<script id=\"documents\" type=\"application/json\">')[1].split('</script>')[0]\n"
+        "print('<pre id=\"result\">' + json.dumps([[None] * 12 for _ in json.loads(handed)]) + '</pre>')\n"))
+    names = [f"page {i}" for i in range(16)]
+    r = _measure(tmp_path, [{"name": name} for name in names], chrome=chrome)
+    assert r.returncode == 1, r.stderr[-600:]
+    results = json.loads((tmp_path / "chrome" / "results.json").read_text())
+    assert list(results) == names                                        # it went through all of them
+    assert {page["said"] for page in results.values()} == {"FAILED at 320 px: could not be measured: null"}
+    assert len(starts()) == 1
+    (_, arguments), = starts()
+    assert "--headless=new" in arguments and "--host-resolver-rules=MAP * ~NOTFOUND" in arguments
+    assert f"--user-data-dir={tmp_path / 'chrome' / 'chrome-profile'}" in arguments      # not the user's own
+
+
+@needs_node
+def test_a_chrome_that_measures_nothing_is_a_failure(tmp_path):
+    chrome, _ = _stand_in_chrome(tmp_path, "print('<pre id=\"result\">pending</pre>')\n")
+    r = _measure(tmp_path, [{"name": "a page"}], chrome=chrome)
+    assert r.returncode == 1 and "Chrome gave no measurements" in r.stderr
+    assert not (tmp_path / "chrome" / "results.json").exists()
+
+
+@needs_node
+def test_a_chrome_that_hangs_is_not_left_running(tmp_path):
+    """One that did not end on the plain signal was found three hours later."""
+    chrome, starts = _stand_in_chrome(tmp_path, "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(40)\n")
+    began = time.monotonic()
+    r = _measure(tmp_path, [{"name": "a page"}], chrome=chrome, LAYOUT_CHROME_MS="1500")
+    assert r.returncode == 1 and "ETIMEDOUT" in r.stderr, r.stderr[-600:]
+    assert time.monotonic() - began < 30
+    (pid, _), = starts()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

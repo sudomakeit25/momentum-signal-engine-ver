@@ -7,18 +7,25 @@
 // app's Tailwind config), opens it in headless Chrome at each width from a
 // small phone to a wide desktop, and measures where things ended up.
 //
-//   node index_outlook.layout.cjs <frontend dir> <answers.json or -> <chrome binary> <work dir> [spoil]
+//   node index_outlook.layout.cjs <frontend dir> <pages.json> <chrome binary> <work dir>
 //
-// answers.json is the file index_outlook.check.cjs takes: its server cards
-// are the cards measured. With "-" the cards are this folder's hand-made ones.
-// `spoil`, when given as "old=>new", is replaced throughout the drawn page
-// before measuring: a test hands in known ways of breaking the layout and
-// expects this script to fail on each.
+// pages.json lists the pages to measure: [{name, answers, spoil}, ...].
+// `answers`, when given, is the file index_outlook.check.cjs takes: its server
+// cards are the cards measured. Without it they are this folder's hand-made
+// ones. `spoil`, when given as "old=>new", is replaced throughout the drawn
+// page before measuring: a test hands in known ways of breaking the layout
+// and expects this script to find fault with each.
+//
+// What came of each page goes to <work dir>/results.json, as {name: {ok,
+// said}}: `said` is the line that is also printed. The script ends with 0
+// when every page is as meant, and with 1 when one is not.
 //
 // Chrome is started with no network (every host name fails to resolve) and
-// an empty profile of its own in <work dir>. Each width is an iframe of that
-// width in one host page, so one start of Chrome measures them all; the
-// measurements are written into the page and read back from --dump-dom.
+// an empty profile of its own in <work dir>. It is started ONCE for all the
+// pages: each start can flash an icon in the Dock of a Mac, and sixteen in a
+// row (one for each page, as this once did) is a flicker. Each page at each
+// width is an iframe of that width in one host page, one page after another;
+// the measurements are written into it and read back from --dump-dom.
 //
 // Not the live page in one way: of the app's shell only <main> is there
 // (with the shell's own classes, read from layout.tsx), not the menu or the
@@ -31,15 +38,16 @@ const assert = require("assert");
 const { spawnSync } = require("child_process");
 
 const kit = require("./index_outlook.check.cjs");            // reads the frontend folder from the same first argument
-const [answersFile, chrome, work, spoil] = process.argv.slice(3);
+const [pagesFile, chrome, work] = process.argv.slice(3);
 
 // 639 and 640, 1279 and 1280: each side of the two breakpoints the page uses (sm and xl)
 const WIDTHS = [320, 360, 390, 414, 600, 639, 640, 768, 1024, 1279, 1280, 1536];
+const CHROME_MS = Number(process.env.LAYOUT_CHROME_MS) || 120000;         // how long Chrome is given
 const SM = 640;
 const XL = 1280;
 
-function cardsToMeasure() {
-  if (answersFile && answersFile !== "-") {
+function cardsToMeasure(answersFile) {
+  if (answersFile) {
     const { cards, answer } = JSON.parse(fs.readFileSync(answersFile, "utf8"));
     return { ok: true, indexes: Object.values(cards), missing: answer.missing, note: answer.note };
   }
@@ -99,33 +107,40 @@ function measure(frame) {
   };
 }
 
-function hostPage(document) {
+/** One host page for all the documents: one after another, each at every width at once. */
+function hostPage(documents) {
   const asData = (value) => JSON.stringify(value).replace(/</g, "\\u003c");
   return `<!doctype html><html><head><meta charset="utf-8"><title>layout</title></head><body style="margin:0">
 <pre id="result">pending</pre>
-<script id="document" type="application/json">${asData(document)}</script>
+<script id="documents" type="application/json">${asData(documents)}</script>
 <script>
 const measure = ${measure.toString()};
 const widths = ${JSON.stringify(WIDTHS)};
-const html = JSON.parse(document.getElementById("document").textContent);
-const results = {};
-function done() {
-  if (Object.keys(results).length < widths.length) return;
-  document.getElementById("result").textContent = JSON.stringify(widths.map((w) => results[w]));
-  document.querySelectorAll("iframe").forEach((frame) => frame.remove());
-  document.getElementById("document").remove();
+const documents = JSON.parse(document.getElementById("documents").textContent);
+const all = [];
+function next() {
+  if (all.length === documents.length) {
+    document.getElementById("result").textContent = JSON.stringify(all);
+    document.getElementById("documents").remove();
+    return;
+  }
+  const results = {};
+  for (const width of widths) {
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "display:block;border:0;height:3000px;width:" + width + "px";
+    frame.onload = () => {
+      if (!frame.contentDocument || !frame.contentDocument.querySelector("main")) return;
+      try { results[width] = measure(frame); } catch (e) { results[width] = { error: String(e) }; }
+      if (Object.keys(results).length < widths.length) return;
+      document.querySelectorAll("iframe").forEach((drawn) => drawn.remove());
+      all.push(widths.map((w) => results[w]));
+      next();
+    };
+    frame.srcdoc = documents[all.length];
+    document.body.appendChild(frame);
+  }
 }
-for (const width of widths) {
-  const frame = document.createElement("iframe");
-  frame.style.cssText = "display:block;border:0;height:3000px;width:" + width + "px";
-  frame.onload = () => {
-    if (!frame.contentDocument || !frame.contentDocument.querySelector("main")) return;
-    try { results[width] = measure(frame); } catch (e) { results[width] = { error: String(e) }; }
-    done();
-  };
-  frame.srcdoc = html;
-  document.body.appendChild(frame);
-}
+next();
 </script></body></html>`;
 }
 
@@ -134,8 +149,9 @@ function inChrome(hostFile) {
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
     "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-default-apps",
     "--host-resolver-rules=MAP * ~NOTFOUND", `--user-data-dir=${path.join(work, "chrome-profile")}`,
-    "--window-size=1700,1200", "--virtual-time-budget=5000", "--dump-dom", `file://${hostFile}`,
-  ], { encoding: "utf8", timeout: 120000, maxBuffer: 256 * 1024 * 1024 });
+    "--window-size=1700,1200", "--virtual-time-budget=20000", "--dump-dom", `file://${hostFile}`,
+    // a Chrome that hung once outlived the plain signal by three hours: this one cannot be waited out
+  ], { encoding: "utf8", timeout: CHROME_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
   if (run.error) throw run.error;
   const found = (run.stdout || "").match(/<pre id="result">([\s\S]*?)<\/pre>/);
   assert.ok(found && found[1] !== "pending", `Chrome gave no measurements (exit ${run.status}): ${(run.stderr || "").slice(-600)}`);
@@ -212,9 +228,8 @@ function judge(m, expected) {
   holds(m.notes.t >= Math.max(...m.cards.map((c) => c.box.b)) - 0.5, "the notes come under the cards");
 }
 
-async function main() {
-  assert.ok(chrome && work, "usage: node index_outlook.layout.cjs <frontend dir> <answers.json or -> <chrome binary> <work dir> [spoil]");
-  const data = cardsToMeasure();
+/** The page as a document of its own, ready to be opened: the app's shell, its stylesheet, and what React draws. */
+async function documentOf(data, spoil) {
   let drawn = kit.drawPage({ data, isLoading: false, isError: false });
   if (spoil) {
     const [was, now] = spoil.split("=>");
@@ -227,28 +242,47 @@ async function main() {
   const css = await stylesheet(body);
   // two classes of the shell's own, which no spoiling of the page touches
   assert.ok(css.includes(".min-h-screen") && css.includes(".antialiased"), "the stylesheet was not built for the classes on the page");
-  const document = `<!doctype html><html lang="en"><head><meta charset="utf-8">`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>${body}</html>`;
-  fs.mkdirSync(work, { recursive: true });
-  const hostFile = path.join(work, "layout.html");
-  fs.writeFileSync(hostFile, hostPage(document));
-  const measured = inChrome(hostFile);
-  assert.strictEqual(measured.length, WIDTHS.length);
-  measured.forEach((m, i) => {
+}
+
+/** What is to be said of one page's measurements: a line, and whether the page is as meant. */
+function verdict(measured, data) {
+  measurements = 0;
+  if (measured.length !== WIDTHS.length) return { ok: false, said: `FAILED: ${measured.length} widths measured of ${WIDTHS.length}` };
+  for (let i = 0; i < WIDTHS.length; i++) {
+    const m = measured[i];
     try {
       assert.ok(m && !m.error, `could not be measured: ${m && m.error}`);
       assert.strictEqual(m.width, WIDTHS[i], "the frame is not the width asked for");
       judge(m, data.indexes);
     } catch (e) {
-      console.error(`FAILED at ${WIDTHS[i]} px: ${e.message}`);
-      throw e;
+      return { ok: false, said: `FAILED at ${WIDTHS[i]} px: ${e.message}` };
     }
-  });
-  console.log(`layout ok (${WIDTHS.length} widths, ${data.indexes.length} cards, ${measurements} measurements)`);
+  }
+  return { ok: true, said: `layout ok (${WIDTHS.length} widths, ${data.indexes.length} cards, ${measurements} measurements)` };
+}
+
+async function main() {
+  assert.ok(pagesFile && chrome && work, "usage: node index_outlook.layout.cjs <frontend dir> <pages.json> <chrome binary> <work dir>");
+  const pages = JSON.parse(fs.readFileSync(pagesFile, "utf8"));
+  assert.ok(pages.length > 0 && new Set(pages.map((p) => p.name)).size === pages.length, "each page to measure needs a name of its own");
+  const data = pages.map((p) => cardsToMeasure(p.answers));
+  const documents = [];
+  for (let i = 0; i < pages.length; i++) documents.push(await documentOf(data[i], pages[i].spoil));
+  fs.mkdirSync(work, { recursive: true });
+  const hostFile = path.join(work, "layout.html");
+  fs.writeFileSync(hostFile, hostPage(documents));
+  const measured = inChrome(hostFile);
+  assert.strictEqual(measured.length, pages.length, "pages measured");
+  const results = {};
+  pages.forEach((p, i) => { results[p.name] = verdict(measured[i], data[i]); });
+  fs.writeFileSync(path.join(work, "results.json"), JSON.stringify(results, null, 1));
+  for (const [name, r] of Object.entries(results)) console.log(`${name}: ${r.said}`);
+  if (Object.values(results).some((r) => !r.ok)) process.exitCode = 1;
 }
 
 main().catch((e) => {
-  if (!String(e.message).length) console.error(e);
   process.exitCode = 1;
-  if (!/^FAILED/.test(String(e.message))) console.error(`FAILED: ${e.message}`);
+  console.error(`FAILED: ${e.stack || e}`);
 });
