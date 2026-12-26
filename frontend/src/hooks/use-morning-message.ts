@@ -22,5 +22,6 @@ export function useMorningMessage() {
     queryKey: ["morning-message"],
     queryFn: () => apiFetch<MorningMessage>("/morning-message"),
     staleTime: 5 * 60 * 1000, // the server keeps one that long
+    refetchInterval: (query) => (query.state.data?.ok === false ? 15_000 : false), // it is being put together, a minute or two
   });
 }

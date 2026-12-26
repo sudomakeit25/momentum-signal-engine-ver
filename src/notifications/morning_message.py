@@ -522,5 +522,5 @@ def preview(now: datetime | None = None) -> dict:
              "last_sent": sent or None, "last_sent_known": sent is not None, "held_back": held_back()}
     kept = _mem["preview"]
     if kept is None or time.monotonic() - _mem["preview_at"] >= PREVIEW_OLDEST:
-        return {"ok": False, "note": "The message is being put together. Try again in a minute.", **about}
+        return {"ok": False, "note": "The message is being put together, which can take two minutes. It shows here once it is ready.", **about}
     return {"ok": True, **about, **kept}

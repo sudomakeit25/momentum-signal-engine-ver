@@ -37,8 +37,8 @@ check("what holds it back, and a last one that could not be read, are said", () 
 });
 check("while the server puts it together the page says that, not that it failed", () => {
   const { text, missing, ...rest } = answer;
-  const busy = plain(draw({ data: { ...rest, ok: false, note: "The message is being put together. Try again in a minute." } }));
-  assert.ok(busy.includes("is being put together. Try again in a minute. Try again") && !busy.includes("could not"));
+  const busy = plain(draw({ data: { ...rest, ok: false, note: "The message is being put together. It shows here." } }));
+  assert.ok(busy.includes("is being put together. It shows here. Try again") && !busy.includes("could not"));
   assert.ok(plain(draw({ isError: true, data: { note: "old" } })).includes("could not be put together just now"));
 });
 check("a failure, no text and loading", () => {
@@ -61,6 +61,8 @@ check("the hook's address, and the card is on the page", () => {
   }).useMorningMessage();
   assert.strictEqual(hook.queryFn(), "/morning-message");
   assert.strictEqual(hook.staleTime, 300000); // the server keeps one that long
+  const next = (data) => hook.refetchInterval({ state: { data } });
+  assert.deepStrictEqual([next({ ok: false }), next({ ok: true }), next(undefined), next({})], [15000, false, false, false]); // asks again only while one is being made
   assert.strictEqual(fs.readFileSync(src("app", "notifications", "page.tsx"), "utf8").split("<MorningMessageCard />").length, 2);
 });
 console.log(`${n} checks passed`);
