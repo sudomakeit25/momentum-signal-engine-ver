@@ -287,7 +287,9 @@ def daily(world, monkeypatch):
     record-and-send step are real. The bars, the scan, each warm-up, the
     stored record and the clock are replaced, so nothing reaches the network
     and a cycle runs at a chosen time. Every optional step is due in every
-    cycle, so every branch of the loop is entered.
+    cycle. The scan's rows carry their signals already and it hands back no
+    bars, so the step that works the signals out has nothing to do unless a
+    test sets `found`.
 
     Settings are by cycle, counted from 0; `ran[i]` lists the steps cycle i
     did, in order. A step set to break raises and is not listed."""
@@ -299,6 +301,7 @@ def daily(world, monkeypatch):
     from src.notifications import map_alerts
     from src.scanner import (advanced_signals, buy_check_shadow, catalyst_watch, cyclical, map_record,
                              premarket, profile_screener, scorecard, screener)
+    from src.signals import generator, patterns
 
     class Daily:
         pass
@@ -311,9 +314,12 @@ def daily(world, monkeypatch):
     d.day = {}                                   # cycle -> the host's date (default TODAY)
     d.new_york = {}                              # cycle -> (hour, minute) in New York (default 9:30)
     d.gaps = {"gaps": [{"symbol": "AMD"}]}       # what the pre-market scan finds
-    d.ran, d.handed, d.days, d.served, d.scored = [], [], [], [], []
-    d.asks = {"spy": [], "bars": [], "scan": [], "cyclical": []}
+    d.found = {}                                 # symbol -> the bars the scan hands back for it
+    d.cannot = set()                             # the symbols whose signals cannot be worked out (it raises)
+    d.ran, d.handed, d.days, d.served, d.scored, d.cards = [], [], [], [], [], []
+    d.asks = {"spy": [], "bars": [], "scan": [], "cyclical": [], "signals": []}
     d.cache = {}
+    d.timed = {}                                 # the heavy steps, as /health/memory lists them
     real_alerts = main._daily_alerts
 
     def cycle():
@@ -345,7 +351,13 @@ def daily(world, monkeypatch):
     def scan(symbols, **kw):
         did("scan")
         d.asks["scan"].append((list(symbols), kw))
-        return d.batches[min(cycle(), len(d.batches) - 1)], {}
+        return d.batches[min(cycle(), len(d.batches) - 1)], d.found
+
+    def signals_of(df, symbol):                  # called from the loop's worker threads
+        if symbol in d.cannot:
+            raise RuntimeError(f"{symbol} cannot be worked out")
+        d.asks["signals"].append((symbol, len(df)))
+        return [Sig(symbol)]
 
     def alerts(all_signals, seen, today):
         did("alerts")
@@ -360,6 +372,7 @@ def daily(world, monkeypatch):
 
     def score(card, found):
         did("pre-market score")
+        d.cards.append(card)
         d.scored.append(found)
 
     def new_york():
@@ -378,7 +391,7 @@ def daily(world, monkeypatch):
     monkeypatch.setattr(main, "_new_york_now", new_york)
     monkeypatch.setattr(main, "_score", score)
     monkeypatch.setattr(main.settings, "profile_warmup_enabled", True)
-    monkeypatch.setattr(heavy, "_state", {"steps": {}, "skipped": {}, "waited_out": 0, "allocator": {}})
+    monkeypatch.setattr(heavy, "_state", {"steps": d.timed, "skipped": {}, "waited_out": 0, "allocator": {}})
     monkeypatch.setattr(heavy, "should_skip", lambda name: False)
     monkeypatch.setattr(heavy, "release", lambda: None)     # freeing memory after each step: slow, and not what is tested
     monkeypatch.setattr(redis_store, "load_seen_signals", world.load)
@@ -386,6 +399,8 @@ def daily(world, monkeypatch):
     monkeypatch.setattr(client, "get_bars", lambda symbol, **kw: d.asks["spy"].append((symbol, kw)))
     monkeypatch.setattr(client, "get_multi_bars", bars)
     monkeypatch.setattr(screener, "scan_universe", scan)
+    monkeypatch.setattr(generator, "generate_signals", signals_of)
+    monkeypatch.setattr(patterns, "detect_patterns", lambda df: ["flag", "flag"])
     monkeypatch.setattr(profile_screener, "warm_cache", step("profile warmup", 5))
     monkeypatch.setattr(cyclical, "scan_cyclicals", cyclicals)
     monkeypatch.setattr(advanced_signals, "scan_short_squeeze", step("short squeeze", []))
@@ -457,22 +472,36 @@ class TestEveryCycleOfTheDailyLoop:
         assert [steps.count("universe") for steps in daily.ran] == [1, 1]
         fresh = main._BARS_MAX_AGE
         assert fresh == main._REFRESH_INTERVAL - 60 == 540                         # no bars older than the cycle
-        assert [(s, kw["max_age"]) for s, kw in daily.asks["bars"]] == [(["AMD", "NVDA"], fresh)] * 2
-        assert [(s, kw["max_age"]) for s, kw in daily.asks["spy"]] == [("SPY", fresh)] * 2
-        # every result, so every signal can be sent, and the bars for the checks that follow
-        assert [(s, kw["top_n"], kw["return_bars"]) for s, kw in daily.asks["scan"]] == [(["AMD", "NVDA"], 2, True)] * 2
+        # 200 days: the scan's longest average
+        assert daily.asks["bars"] == [(["AMD", "NVDA"], {"days": 200, "max_age": fresh})] * 2
+        assert daily.asks["spy"] == [("SPY", {"days": 200, "max_age": fresh})] * 2
+        # every result (top_n), so every signal can be sent; the bars, for the checks that follow; no price
+        # ceiling to speak of, so a stock like AVGO is scanned; and the floor and the volume that the
+        # default view's name states (scan_20_5.0_500.0_500000)
+        assert daily.asks["scan"] == [(["AMD", "NVDA"], {"top_n": 2, "min_price": 5.0, "max_price": 10_000.0,
+                                                         "min_volume": 500_000, "return_bars": True})] * 2
+
+    def test_each_heavy_step_is_timed_under_its_own_name(self, daily):
+        """/health/memory lists these with when each last ran: it is how a
+        step that has stopped running is seen from outside the host."""
+        daily.run(1)
+        assert sorted(daily.timed) == ["buy now record", "catalyst watch", "cyclical scan", "cyclical scan (daily)",
+                                       "daily scan", "map digest", "map record", "pre-market gaps",
+                                       "profile warmup", "scorecard outcomes", "short squeeze"]
 
     def test_the_pages_get_each_cycles_results(self, daily):
         import time
         first = [Row("AMD", [Sig("AMD")])]
-        second = [Row(f"S{i:02d}", price=700.0 if i in (3, 7) else 10.0 + i) for i in range(25)]
+        second = [Row(f"S{i:02d}", price={3: 500.01, 5: 500.0, 7: 700.0}.get(i, 10.0 + i)) for i in range(25)]
         daily.batches = [first, second]
         before = time.time()
         daily.run(3)
         after = time.time()
         assert [full[1] is want for (full, _), want in zip(daily.served, [first, second, second])] == [True] * 3
         cheap = [r for r in second if r.price <= 500.0]
-        assert len(cheap) == 23 and daily.served[1][1][1] == cheap[:20]           # the default view: 20 rows, none above $500
+        view = daily.served[1][1][1]
+        assert len(cheap) == 23 and view == cheap[:20]                             # the default view: 20 rows, none above $500
+        assert second[5] in view and second[3] not in view                         # $500 itself is in; a cent more is out
         assert daily.served[0][1][1] == first
         for full, view in daily.served:
             assert before <= full[0] <= after and before <= view[0] <= after      # stamped when stored
@@ -484,6 +513,37 @@ class TestEveryCycleOfTheDailyLoop:
         assert daily.days == [YESTERDAY, YESTERDAY, TODAY]
         assert world.sent == [["AMD:BUY"]]                                         # yesterday; not again today
         assert world.stored == ({"AMD:BUY"}, TODAY)                                # the record is today's now
+
+
+class TestWorkingTheSignalsOut:
+    """The scan returns its rows without signals; the loop works each row's
+    out from the bars the scan read."""
+
+    def test_each_rows_signals_come_from_the_scans_bars_and_are_sent(self, daily, world):
+        rows = [Row("AMD"), Row("NVDA"), Row("TINY"), Row("NOBARS")]
+        daily.batches = [rows]
+        daily.found = {"AMD": [0] * 50, "NVDA": [0] * 60, "TINY": [0] * 49}       # 50 bars are enough, 49 are not
+        daily.run(2)
+        assert sorted(daily.asks["signals"]) == [("AMD", 50), ("AMD", 50), ("NVDA", 60), ("NVDA", 60)]   # each cycle
+        assert [sorted(handed) for handed in daily.handed] == [["AMD:BUY", "NVDA:BUY"]] * 2
+        assert [sorted(sent) for sent in world.sent] == [["AMD:BUY", "NVDA:BUY"]]
+        assert rows[0].setup_types == ["flag"]                                     # its patterns, each once
+        assert (rows[2].signals, rows[2].setup_types, rows[3].signals, rows[3].setup_types) == ([], [], [], [])
+        assert _steps(daily) == [EVERY_CYCLE] * 2
+
+    def test_a_stock_that_cannot_be_worked_out_does_not_lose_the_others(self, daily, world):
+        daily.batches = [[Row("BAD"), Row("AMD"), Row("NVDA")]]
+        daily.found = {"BAD": [0] * 60, "AMD": [0] * 60, "NVDA": [0] * 60}
+        daily.cannot = {"BAD"}
+        daily.run(1)
+        assert [sorted(handed) for handed in daily.handed] == [["AMD:BUY", "NVDA:BUY"]]
+        assert [sorted(sent) for sent in world.sent] == [["AMD:BUY", "NVDA:BUY"]]
+        assert _steps(daily) == [EVERY_CYCLE]
+
+    def test_every_signal_of_a_row_reaches_the_alerts_step(self, daily):
+        daily.batches = [[Row("AMD", [Sig("AMD"), Sig("AMD", "SELL")]), Row("NVDA", [Sig("NVDA")])]]
+        daily.run(1)
+        assert daily.handed == [["AMD:BUY", "AMD:SELL", "NVDA:BUY"]]
 
 
 class TestTheHourlyCyclicalScan:
@@ -505,6 +565,19 @@ class TestTheHourlyCyclicalScan:
         assert kw == {}                                                            # hourly bars, the scan's own lookback
         assert sorted(fast) == sorted(["CLSK"] + [f"S{i:03d}" for i in range(3, 303)])
 
+    def test_a_watchlist_that_cannot_be_read_leaves_the_best_scores(self, daily, monkeypatch, mse_logs):
+        monkeypatch.setattr(redis_store, "get_watchlist", lambda: None)
+        daily.run(1)
+        assert daily.asks["cyclical"][0] == (["AMD"], {}) and _loud(mse_logs) == []
+
+    def test_with_nothing_for_the_fast_scan_the_slow_one_still_runs(self, daily, monkeypatch, mse_logs):
+        monkeypatch.setattr(redis_store, "get_watchlist", lambda: [])
+        daily.batches = [[]]                                                       # the scan found nothing
+        daily.run(1)
+        assert [bool(kw) for _, kw in daily.asks["cyclical"]] == [True]            # the slow scan alone
+        assert daily.cache["cyclicals"][1] == [{"symbol": "AMD", "score": 9.0}, {"symbol": "XLU", "score": 2.0}]
+        assert _loud(mse_logs) == []
+
     def test_the_slow_scan_takes_the_fixed_list_on_daily_bars(self, daily):
         from alpaca.data.timeframe import TimeFrame
         from src.scanner.cyclical import CYCLICAL_CANDIDATES_EXTRA
@@ -525,7 +598,8 @@ class TestThePreMarketStep:
         daily.run(2)
         assert [("pre-market gaps" in steps, "pre-market score" in steps) for steps in daily.ran] == [
             (True, False), (True, True)]
-        assert daily.scored == [[("gap", "AMD")]]
+        from src.scanner import scorecard
+        assert daily.scored == [[("gap", "AMD")]] and daily.cards == [scorecard]   # logged to the scorecard itself
 
     def test_a_scan_that_finds_no_gaps_scores_nothing(self, daily):
         daily.gaps = {"gaps": []}
@@ -652,22 +726,29 @@ class TestStepsThatMayBeLeftOut:
 
 
 class TestTheLoopsClock:
-    def test_the_day_is_the_hosts_own_not_utc(self, monkeypatch):
+    def test_the_day_is_the_hosts_own(self, monkeypatch):
+        """Asked in two zones picked for this moment: one where it is just
+        past midnight and the next one west, where it is still the evening
+        before. Their dates differ, so the date of any one fixed zone (UTC,
+        New York) is wrong in one of them, and so is a clock an hour or more
+        slow or fast."""
         import time
-        from datetime import datetime, timezone
-        from zoneinfo import ZoneInfo
+        from datetime import datetime, timedelta, timezone
         if not hasattr(time, "tzset"):
             pytest.skip("this platform cannot change its time zone in a running process")
-        now = datetime.now(timezone.utc)
-        # a zone whose date is not UTC's at this moment: 14 hours ahead from 10:00 UTC, 12 behind before
-        zone = "Pacific/Kiritimati" if now.hour >= 10 else "Etc/GMT+12"
-        there = now.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d")
-        assert there != now.strftime("%Y-%m-%d")
+
+        def day_at(east):
+            return (datetime.now(timezone.utc) + timedelta(hours=east)).strftime("%Y-%m-%d")
+
+        east = -datetime.now(timezone.utc).hour % 24     # hours east of UTC where the hour is 0 now
+        east = east if east <= 12 else east - 24
         try:
-            with monkeypatch.context() as m:
-                m.setenv("TZ", zone)
-                time.tzset()
-                assert main._local_day() == there
+            for hours in (east, east - 1):
+                with monkeypatch.context() as m:
+                    m.setenv("TZ", f"TST{-hours:+d}")    # POSIX form, hours west of UTC: needs no zone files
+                    time.tzset()
+                    before, got, after = day_at(hours), main._local_day(), day_at(hours)
+                assert got in (before, after), (hours, got, before)      # (two, should the hour turn meanwhile)
         finally:
             time.tzset()                                 # the environment is back; so is the zone
 
