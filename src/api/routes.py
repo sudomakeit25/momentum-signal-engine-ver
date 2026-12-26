@@ -3598,6 +3598,15 @@ def morning_message_route():
     return morning_message.preview()
 
 
+@router.get("/mining-earnings")
+def mining_earnings_route():
+    """What bitcoin mining earns per unit of work, over the last year, and the
+    next difficulty change (src/scanner/mining_earnings.py). Information about
+    the miners' business: it was tested and does not say where their stocks go."""
+    from src.scanner import mining_earnings
+    return mining_earnings.view()
+
+
 @router.get("/btc-open")
 def btc_open_route():
     """The crypto miners' opening gaps from bitcoin's move since the last

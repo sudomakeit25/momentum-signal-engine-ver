@@ -15,6 +15,7 @@ const PAGES = [
   { href: "/options-flow", label: "Options Flow" },
   { href: "/earnings", label: "Earnings" },
   { href: "/filings", label: "Filings and Halts" },
+  { href: "/mining", label: "Mining Earnings" },
   { href: "/news", label: "News Sentiment" },
   { href: "/market-regime", label: "Market Regime" },
   { href: "/index-outlook", label: "Index Outlook" },

@@ -59,6 +59,7 @@ import {
   MoonStar,
   TrendingUpDown,
   Telescope,
+  Pickaxe,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
@@ -105,6 +106,7 @@ const NAV_SECTIONS: NavSection[] = [
       { href: "/options-flow", label: "Options Flow", icon: Activity },
       { href: "/earnings", label: "Earnings", icon: Calendar },
       { href: "/filings", label: "Filings and Halts", icon: FileText },
+      { href: "/mining", label: "Mining Earnings", icon: Pickaxe },
       { href: "/news", label: "News Sentiment", icon: Newspaper },
     ],
   },
