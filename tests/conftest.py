@@ -2,10 +2,240 @@
 
 Telegram credentials are blanked for every test, so a TELEGRAM_BOT_TOKEN in a
 local .env can never make the suite post to a real chat. Tests that exercise
-Telegram set their own fake credentials and a fake HTTP client.
+Telegram set their own fake credentials and a fake HTTP client. The same goes
+for Redis, SMS, the broker's keys and the data keys.
+
+Beyond the keys, a test may not reach another machine. From before the first
+test file is read until the process ends:
+
+* a lookup by name (getaddrinfo, gethostbyname, gethostbyname_ex), a
+  connection (connect, connect_ex) and a send to an address (sendto) made
+  through Python's socket module is refused unless it is to this machine;
+* so is a request through curl_cffi, which brings network code of its own
+  that does not pass through that module (yfinance reads through it);
+* a proxy set on the machine is not used, so what is refused, and named, is
+  the service itself.
+
+Every attempt is put on record and the test it was made in fails, also when
+the code swallowed the refusal; a run with an attempt that no failed test
+answers for (made while the files were read, after the last test, or in a
+test expected to fail) fails itself. One made by a thread that outlives the
+run is refused and said, but the exit code is given by then. Outside this, so
+not to be counted on: a subprocess, a reverse lookup (gethostbyaddr,
+getnameinfo), sendmsg, a redirect curl follows by itself from a server on this
+machine, and any other library that brings network code of its own.
+
+And no test may leave the app's background work running after it.
 """
 
+import errno
+import ipaddress
+import socket
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+
 import pytest
+
+# The background threads the app starts by name (tests/test_suite_guards.py
+# checks this list against the source, and that the only threads without a
+# name are the loops started in main.lifespan). One left running after its
+# test goes on with the real settings once the test's stand-ins are undone.
+APP_THREADS = ("btc-open-redis", "btc-open-refresh", "overnight-refresh", "v-bottoms", "what-followed", "whole-market")
+LEFT_RUNNING_WAIT = 2.0     # seconds a thread started in a test is given to finish
+
+# Every attempt to reach another machine that was refused in this run:
+# (host, the thread that tried). The first `_answered_for` of them have been
+# put to a test already.
+NETWORK_TRIED: list[tuple[str, str]] = []
+_answered_for = 0
+_real_getaddrinfo = socket.getaddrinfo
+_real_gethostbyname = socket.gethostbyname
+_real_gethostbyname_ex = socket.gethostbyname_ex
+_real_connect = socket.socket.connect
+_real_connect_ex = socket.socket.connect_ex
+_real_sendto = socket.socket.sendto
+_real_curl_setopt = None      # curl_cffi's Curl.setopt and its option for a request's address,
+_CURL_URL = None              # where curl_cffi is installed (set when the run starts)
+_run: dict = {}               # how far this run is: "in_place", "in_tests", "over", "tried"
+
+
+def _text(host) -> str:
+    return host.decode("ascii", "replace") if isinstance(host, (bytes, bytearray)) else str(host)
+
+
+def is_this_machine(host) -> bool:
+    """A name or address that stays on this machine: no host at all, the
+    loopback name and addresses, the "any" address a server binds to, and the
+    loopback interface's own link-local address (some hosts files give
+    localhost that one too). Another spelling of this machine (its own name,
+    127.1) counts as another machine: refused, which is the safe side."""
+    if host is None:
+        return True
+    name = _text(host)
+    if name == "" or name.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    if address.is_loopback or address.is_unspecified:
+        return True
+    return address.is_link_local and getattr(address, "scope_id", None) in ("lo0", "lo")
+
+
+def _refused(host) -> str:
+    name = _text(host)
+    NETWORK_TRIED.append((name, threading.current_thread().name))
+    if _run.get("over"):            # no test and no summary will name it any more
+        print(f"the network was tried after the run ended (refused): {name} [{threading.current_thread().name}]",
+              file=sys.__stderr__, flush=True)
+    return f"tests may not use the network: {name}"
+
+
+def refuse_lookup(host, *args, **kwargs):
+    """socket.getaddrinfo for a test run: only this machine is looked up."""
+    if is_this_machine(host):
+        return _real_getaddrinfo(host, *args, **kwargs)
+    raise socket.gaierror(socket.EAI_NONAME, _refused(host))
+
+
+def refuse_host_by_name(host):
+    """socket.gethostbyname for a test run."""
+    if is_this_machine(host):
+        return _real_gethostbyname(host)
+    raise socket.gaierror(socket.EAI_NONAME, _refused(host))
+
+
+def refuse_host_by_name_ex(host):
+    """socket.gethostbyname_ex for a test run."""
+    if is_this_machine(host):
+        return _real_gethostbyname_ex(host)
+    raise socket.gaierror(socket.EAI_NONAME, _refused(host))
+
+
+def refuse_connect(sock, address):
+    """socket.connect for a test run. An address that is not (host, port, ...)
+    is a path on this machine."""
+    if isinstance(address, tuple) and not is_this_machine(address[0]):
+        raise ConnectionRefusedError(errno.ECONNREFUSED, _refused(address[0]))
+    return _real_connect(sock, address)
+
+
+def refuse_connect_ex(sock, address):
+    if isinstance(address, tuple) and not is_this_machine(address[0]):
+        _refused(address[0])
+        return errno.ECONNREFUSED
+    return _real_connect_ex(sock, address)
+
+
+def refuse_sendto(sock, data, *rest):
+    """socket.sendto for a test run: sendto(data, address) or
+    sendto(data, flags, address), on a socket that was not connected first."""
+    address = rest[-1] if rest else None
+    if isinstance(address, tuple) and not is_this_machine(address[0]):
+        raise OSError(errno.ENETUNREACH, _refused(address[0]))
+    return _real_sendto(sock, data, *rest)
+
+
+def host_of(url) -> str | None:
+    """The host a URL names; with no scheme, its first part. One that names
+    no host this can read stands for itself, and so is refused: curl may still
+    find one in it (http:///name/ is http://name/ to curl)."""
+    text = _text(url)
+    try:
+        return urlsplit(text if "://" in text else "//" + text.lstrip("/")).hostname or text
+    except ValueError:
+        return text
+
+
+def refuse_curl_request(curl, option, value):
+    """curl_cffi's Curl.setopt for a test run. Every request of its sessions
+    sets its address through it, and that is where one to another machine
+    stops: libcurl looks names up and connects by itself, past the socket
+    module."""
+    if option == _CURL_URL and not is_this_machine(host_of(value)):
+        raise ConnectionRefusedError(errno.ECONNREFUSED, _refused(host_of(value)))
+    return _real_curl_setopt(curl, option, value)
+
+
+def pytest_configure(config):
+    """The refusals go in when the run starts, before any test file is read,
+    and are never taken away: a file that tries while it is imported and a
+    thread a test left behind are refused too, whenever they try. (Python
+    waits for such threads, and runs what is still queued in a pool, after
+    pytest has ended, when the keys are no longer blank either.) Blank keys
+    stop what needs a key; this stops the rest (the broker's crypto bars and
+    other reads that need none, a key nobody thought to blank, a new service)."""
+    global _real_curl_setopt, _CURL_URL
+    if _run.get("in_place"):
+        return
+    patches = pytest.MonkeyPatch()          # for its checks only: it is not undone
+    patches.setattr(socket, "getaddrinfo", refuse_lookup)
+    patches.setattr(socket, "gethostbyname", refuse_host_by_name)
+    patches.setattr(socket, "gethostbyname_ex", refuse_host_by_name_ex)
+    patches.setattr(socket.socket, "connect", refuse_connect)
+    patches.setattr(socket.socket, "connect_ex", refuse_connect_ex)
+    patches.setattr(socket.socket, "sendto", refuse_sendto)
+    try:
+        import curl_cffi
+    except ImportError:             # not installed: nothing of its kind to refuse
+        pass
+    else:
+        _real_curl_setopt, _CURL_URL = curl_cffi.Curl.setopt, curl_cffi.CurlOpt.URL
+        patches.setattr(curl_cffi.Curl, "setopt", refuse_curl_request)
+    # A proxy would be handed the request, and the lookup refused would be the
+    # proxy's, or none at all with the proxy on this machine.
+    patches.setenv("NO_PROXY", "*")
+    patches.setenv("no_proxy", "*")
+    _run["in_place"] = True
+
+
+def not_yet_answered_for() -> list[str]:
+    """The refused attempts no test has been held to yet, each as
+    "host [the thread that tried]"; they count as answered for from here."""
+    global _answered_for
+    fresh = NETWORK_TRIED[_answered_for:]
+    _answered_for = len(NETWORK_TRIED)
+    return sorted({f"{host} [{thread}]" for host, thread in fresh})
+
+
+def pytest_collection_finish(session):
+    """A test file that tried the network while it was read stops the run
+    there: no test would answer for it."""
+    tried = not_yet_answered_for()
+    if tried:
+        pytest.exit(f"the network was tried while the test files were read (refused): {', '.join(tried)}", returncode=1)
+
+
+@pytest.fixture(autouse=True)
+def _no_network(request):
+    """Code that swallows the refusal and goes on would hide the attempt, so
+    the test it was made in fails; the thread that tried is named with the
+    host. (An attempt between two tests, by a thread the first left behind,
+    goes to the second.) Stand in for the read instead."""
+    yield
+    tried = not_yet_answered_for()
+    if tried:
+        _run.setdefault("in_tests", []).append(f"in {request.node.nodeid} (refused): {', '.join(tried)}")
+    assert not tried, f"the test tried the network (refused): {', '.join(tried)}"
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """An attempt after the last test ended fails the run: no test is left to
+    answer for it. So does one in a test marked as expected to fail, where the
+    failure it caused was taken for the expected one."""
+    _run["over"] = True             # from here an attempt says so itself
+    late = not_yet_answered_for()
+    _run["tried"] = _run.get("in_tests", []) + ([f"after the last test (refused): {', '.join(late)}"] if late else [])
+    if _run["tried"] and session.exitstatus == 0:
+        session.exitstatus = 1
+
+
+def pytest_terminal_summary(terminalreporter):
+    for line in _run.get("tried", []):
+        terminalreporter.write_line(f"the network was tried {line}", red=True)
 
 
 @pytest.fixture
@@ -119,6 +349,65 @@ def _no_real_redis(monkeypatch):
     from config.settings import settings
     monkeypatch.setattr(settings, "upstash_redis_rest_url", "")
     monkeypatch.setattr(settings, "upstash_redis_rest_token", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_broker(monkeypatch):
+    """A local .env may hold real Alpaca keys; no test may read the broker
+    with them (the exchange calendar, bars, the screener, orders). The
+    clients that need keys are built from these two settings when they are
+    needed and cannot be built without them, so code takes its fallbacks.
+    The crypto data client needs no key: a read through it is stopped by the
+    refusal of every lookup that is not this machine, like any other. Tests
+    of those paths put in their own stand-ins."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "alpaca_api_key", "")
+    monkeypatch.setattr(settings, "alpaca_secret_key", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_data_keys(monkeypatch):
+    """Nor the keys of the fundamentals and news services: with one set, a
+    read a test did not stand in for is tried (and refused, and the test
+    fails), where without it the read is skipped. Tests of those reads set
+    their own key and their own answers."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "fmp_api_key", "")
+    monkeypatch.setattr(settings, "polygon_api_key", "")
+
+
+def app_threads_left(before: set, wait: float | None = None) -> list[str]:
+    """The names of the app's background threads that are not among `before`
+    (the threads alive at the start) and are still running after up to `wait`
+    seconds. `before` holds the threads themselves: an ident is handed to a
+    later thread once its own thread has ended, so a thread that took an
+    ended one's ident would pass for one that was already there."""
+    started = [t for t in threading.enumerate() if t not in before and t.name in APP_THREADS]
+    give_up = time.monotonic() + (LEFT_RUNNING_WAIT if wait is None else wait)
+    for t in started:
+        t.join(max(0.0, give_up - time.monotonic()))
+    return sorted(t.name for t in started if t.is_alive())
+
+
+@pytest.fixture(autouse=True)
+def _no_background_work_left_running(monkeypatch, _no_network):
+    """A test that starts one of the app's background threads for real and
+    ends while it runs has let it loose: it goes on after the test's
+    stand-ins are undone, with whatever a local .env holds. (The intraday
+    loop's tests once started the real "What followed" warm-up, which went on
+    reading 16 stocks' bars from the broker while the tests after it ran.)
+    Stand in for the step that starts the thread, or for threading.Thread.
+
+    The check ends before the two fixtures it asks for do. `monkeypatch`: the
+    test's stand-ins are still in place while a thread is waited for.
+    `_no_network`: what a thread tries while it is waited for still counts
+    against this test, not the next. It knows the threads by name: the loops
+    the app starts when it starts up have none, and no test starts the app
+    up."""
+    before = set(threading.enumerate())
+    yield
+    left = app_threads_left(before)
+    assert not left, f"the test left the app's background work running: {', '.join(left)}"
 
 
 @pytest.fixture(autouse=True)

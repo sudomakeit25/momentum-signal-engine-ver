@@ -884,9 +884,10 @@ def intraday(monkeypatch):
     scanner runs for real and nothing reaches the network."""
     from src.data import live_price
     from src.notifications import dispatcher
-    from src.scanner import chop, gap_recovery, intraday_patterns, pattern_universe, stock_alerts, v_bottoms, whole_market, wide_v
+    from src.scanner import (chop, gap_recovery, intraday_patterns, pattern_universe, stock_alerts, v_bottoms,
+                             what_followed, whole_market, wide_v)
     calls = {"reached": 0, "scans": 0, "saves": [], "latest": [], "loads": 0, "stored": "fail",
-             "end_at": "universe", "scan_fails": False}
+             "end_at": "universe", "scan_fails": False, "warm_ups": 0}
     stop = Stop()
     monkeypatch.setattr(main, "_stop_event", stop)
     monkeypatch.setattr(main, "_is_market_hours_et", lambda now_utc=None: True)
@@ -894,6 +895,12 @@ def intraday(monkeypatch):
     monkeypatch.setattr(whole_market, "maybe_refresh", lambda: None)
     monkeypatch.setattr(v_bottoms, "maybe_build", lambda: None)
     monkeypatch.setattr(stock_alerts, "tick", lambda: None)
+
+    def warm_up():                               # the real one starts a thread that reads 16 stocks' bars
+        calls["warm_ups"] += 1
+        return False
+
+    monkeypatch.setattr(what_followed, "maybe_warm", warm_up)
 
     class EndOfTest(RuntimeError):
         pass
@@ -956,6 +963,48 @@ class TestTheIntradayLoopWaitsForItsSentList:
         main._intraday_scan_loop()
         assert calls["loads"] == 4 and calls["reached"] == 0 and calls["saves"] == []
         assert stop.waits == [60, 60, 60]
+
+    def test_the_what_followed_warm_up_is_asked_for_every_cycle_and_not_run_for_real(self, intraday, monkeypatch):
+        """The real one starts a thread that reads 16 stocks' bars and
+        outlives the test, so the fixture stands in for it. Had the real one
+        run, the first thing it asks is whether the V bottoms are busy
+        (tests/test_suite_guards.py holds it to that)."""
+        from src.scanner import v_bottoms, what_followed
+        calls, _ = intraday
+        asked = []
+        monkeypatch.setattr(what_followed, "_warm", {**what_followed._warm, "running": False, "failed_at": 0.0, "session": None})
+        monkeypatch.setattr(v_bottoms, "is_busy", lambda now: asked.append(now) or True)     # busy: it would start nothing
+        monkeypatch.setattr(main, "_stop_event", Stop(cycles=3))
+        main._intraday_scan_loop()
+        assert calls["warm_ups"] == 3 and calls["reached"] == 0
+        assert asked == []
+
+    def test_the_warm_up_is_asked_for_outside_market_hours_too(self, intraday, monkeypatch):
+        """Its own time is after the close: asked for only while the market
+        is open, it would never run."""
+        calls, _ = intraday
+        stop = Stop(cycles=2)
+        monkeypatch.setattr(main, "_stop_event", stop)
+        monkeypatch.setattr(main, "_is_market_hours_et", lambda now_utc=None: False)
+        main._intraday_scan_loop()
+        assert calls["warm_ups"] == 2
+        # closed: the cycle goes no further than that (the sent list was read once, at the start)
+        assert calls["reached"] == 0 and calls["loads"] == 1 and stop.waits == [main._INTRADAY_INTERVAL] * 2
+
+    def test_a_warm_up_that_fails_is_logged_and_the_cycle_goes_on(self, intraday, monkeypatch, mse_logs):
+        from src.scanner import what_followed
+        calls, stop = intraday
+        calls["stored"] = ({"AMD:v_reversal"}, _today_utc())            # a readable list: the cycle can reach the scans
+
+        def broken():
+            calls["warm_ups"] += 1
+            raise RuntimeError("no bars today")
+
+        monkeypatch.setattr(what_followed, "maybe_warm", broken)
+        main._intraday_scan_loop()
+        assert calls["warm_ups"] == 1 and calls["reached"] == 1
+        assert "What followed warm-up check failed: no bars today" in mse_logs.messages
+        assert stop.waits == [main._INTRADAY_INTERVAL]
 
     def test_once_readable_the_cycle_goes_on_from_the_stored_list(self, intraday):
         """The control: with a readable list the same cycle reaches the scans,

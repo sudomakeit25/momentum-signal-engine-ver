@@ -224,6 +224,8 @@ class TestEmptyFallback:
             {"date": "2023-12-31", "numberOfShares": 9_000_000,
              "marketCapitalization": 400_000_000, "enterpriseValue": 500_000_000},
         ])
+        # the one read this test left to the real client: with a key on the machine it asked the service
+        monkeypatch.setattr(ifund.fmp_client, "get_cash_flow", lambda s, **k: [])
 
         r = ifund.get_fundamentals("TEST")
         assert r["has_fundamentals"] is True
