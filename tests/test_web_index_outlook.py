@@ -288,6 +288,7 @@ def test_the_measurement_fails_when_the_layout_is_broken(measured, fault, spoil,
     found = measured[0][fault]
     assert found["ok"] is False, fault
     assert found["said"].startswith(f"FAILED at {seen_at} px: "), (fault, found["said"][-600:])
+    assert "could not be measured" not in found["said"], (fault, found["said"])      # that is no fault found
 
 
 def _stand_in_chrome(folder, body):
