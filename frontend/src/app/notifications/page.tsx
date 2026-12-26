@@ -370,8 +370,8 @@ export default function NotificationsPage() {
               scan&apos;s). Not sent: the other intraday patterns and the movers setups (still scored on the
               Scorecard), the daily scan&apos;s signals (still tracked on the Leaderboard) and the setup watches (box
               forming, VWAP tag). Still sent: daily V
-              bottoms, the CLSK alerts, overnight picks and the probability-map alerts. The paper auto-trader is not
-              affected.{" "}
+              bottoms, the CLSK alerts, overnight picks, the probability-map alerts, and company filings and trading
+              halts. The paper auto-trader is not affected.{" "}
               <Link href="/v-reversals" className="text-cyan-400 hover:underline">
                 V-Reversals page
               </Link>

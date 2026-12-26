@@ -3580,6 +3580,15 @@ def stock_alerts_route():
     return stock_alerts.status()
 
 
+@router.get("/filings")
+def filings_route():
+    """What the companies followed filed with the SEC over the last 90 days,
+    in plain words, and what is halted now on any US exchange
+    (src/notifications/event_alerts.py). Sends nothing."""
+    from src.notifications import event_alerts
+    return event_alerts.view()
+
+
 @router.get("/btc-open")
 def btc_open_route():
     """The crypto miners' opening gaps from bitcoin's move since the last

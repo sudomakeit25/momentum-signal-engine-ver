@@ -149,6 +149,11 @@ class Settings(BaseSettings):
     map_open_alert_ratio: float = 2.0    # 10%-close odds from the open at least this many times usual
     map_vol_shift_ratio: float = 1.5     # moving this many times its usual (or 1/x as much)
 
+    # Alerts on company filings with the SEC and on trading halts
+    # (src/notifications/event_alerts.py): CLSK, the coin stocks, the map's
+    # six and the watchlist. Sent to Telegram when auto alerts are on.
+    event_alerts_enabled: bool = True
+
     # Upstash Redis (persistent config storage)
     upstash_redis_rest_url: str = ""
     upstash_redis_rest_token: str = ""

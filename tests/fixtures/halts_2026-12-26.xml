@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:ndaq="http://www.nasdaqtrader.com/">
+  <channel>
+    <title>NASDAQTrader.com</title>
+    <link>http://www.nasdaqtrader.com</link>
+    <description>NASDAQ Trade Halts</description>
+    <pubDate>Sat, 26 Dec 2026 07:59:05 GMT</pubDate>
+    <ttl>1</ttl>
+    <ndaq:numItems>5</ndaq:numItems>
+    <item>
+      <title>VRNS</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>16:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>VRNS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Varonis Systems Inc</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>SMTI</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>16:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>SMTI</ndaq:IssueSymbol>
+      <ndaq:IssueName>Sanara MedTech Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>SVA</title>
+      <pubDate>Fri, 22 Feb 2019 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>02/22/2019</ndaq:HaltDate>
+      <ndaq:HaltTime>16:02:01</ndaq:HaltTime>
+      <ndaq:IssueSymbol>SVA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Sinovac Biotech, Ltd Ord Shrs</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>SLND.W</title>
+      <pubDate>Wed, 23 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/23/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>16:06:50.010</ndaq:HaltTime>
+      <ndaq:IssueSymbol>SLND.W</ndaq:IssueSymbol>
+      <ndaq:IssueName>Southland Holdings, Inc. Warrants</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>H11</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>MGN</title>
+      <pubDate>Mon, 14 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/14/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>MGN</ndaq:IssueSymbol>
+      <ndaq:IssueName>Megan Holdings Ltd Cl A Ord Sh</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>H10</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+  </channel>
+</rss>

@@ -1236,6 +1236,9 @@ async def lifespan(app: FastAPI):
     # Probability map price-level alerts: every minute in regular hours
     from src.notifications import map_alerts
     threading.Thread(target=map_alerts.run_levels, args=(_stop_event,), daemon=True).start()
+    # Company filings and trading halts: a turn a minute
+    from src.notifications import event_alerts
+    threading.Thread(target=event_alerts.run, args=(_stop_event,), daemon=True).start()
     yield
     _stop_event.set()
 

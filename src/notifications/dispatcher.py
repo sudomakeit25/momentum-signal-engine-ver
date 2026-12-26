@@ -615,16 +615,19 @@ def dispatch_v_bottoms(body: str) -> bool:
         return False
 
 
-def dispatch_stock_alert(body: str) -> bool:
+def dispatch_stock_alert(body: str, about: str = "") -> bool:
     """Send a stock alert (src/scanner/stock_alerts.py: CLSK's bitcoin gap,
-    wild-days heads-up and live 5%/10% move) to Telegram. Follows the
-    Notifications page's auto-alert switch. Never raises."""
+    wild-days heads-up and live 5%/10% move; event_alerts.py: filings and
+    halts) to Telegram. Follows the Notifications page's auto-alert switch.
+    The same text is held back for 30 minutes, unless it is `about` something
+    else: words that were true, then not, are news when they are true again.
+    Never raises."""
     try:
         config = load_config()
         if not config.auto_alerts_enabled:
             logger.info("Auto alerts are off; stock alert not sent")
             return False
-        return _send_telegram("stock_alert", body)
+        return _send_telegram(f"stock_alert {about}".strip(), body)
     except Exception as e:
         logger.warning("Stock alert failed: %s", type(e).__name__)
         return False

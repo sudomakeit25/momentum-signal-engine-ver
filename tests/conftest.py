@@ -42,7 +42,7 @@ import pytest
 # checks this list against the source, and that the only threads without a
 # name are the loops started in main.lifespan). One left running after its
 # test goes on with the real settings once the test's stand-ins are undone.
-APP_THREADS = ("btc-open-redis", "btc-open-refresh", "overnight-refresh", "v-bottoms", "what-followed", "whole-market")
+APP_THREADS = ("btc-open-redis", "btc-open-refresh", "overnight-refresh", "public-feed", "v-bottoms", "what-followed", "whole-market")
 LEFT_RUNNING_WAIT = 2.0     # seconds a thread started in a test is given to finish
 
 # Every attempt to reach another machine that was refused in this run:
