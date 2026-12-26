@@ -404,6 +404,19 @@ def _above_floor(signals: list, floor: float) -> tuple[list, list]:
     return keep, [s for s in signals if not _sendable(s, floor)]
 
 
+def _local_day() -> str:
+    """The host's own date: the day the daily loop keeps its sent record for."""
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _new_york_now():
+    """The time in New York, for the daily loop's pre-market step."""
+    from datetime import datetime
+    from src.scanner import premarket
+    return datetime.now(tz=premarket.ET)
+
+
 def _build_scan_universe() -> list[str]:
     """Build the scan universe from FMP screener + user watchlist, with fallback."""
     from src.data import fmp_client
@@ -492,10 +505,9 @@ def _refresh_loop():
             logger.info("Signal check: %d total signals from %d results", len(all_signals), len(results))
 
             # Record them and send the new ones (_daily_alerts). Its own guard,
-            # like every later step: a failure here used to end the cycle, so
-            # the Scanner page kept old results and no step below ran.
-            from datetime import datetime
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            # as each warm-up below has: a failure here used to end the cycle,
+            # so the Scanner page kept old results and no step below ran.
+            today_str = _local_day()
             try:
                 _daily_alerts(all_signals, seen, today_str)
             except Exception as e:
@@ -622,9 +634,8 @@ def _refresh_loop():
             # Pre-market gap list: keep it warm, and from 9:00 ET log the gaps
             # to the scorecard so we learn whether such gaps continue or fade.
             try:
-                from datetime import datetime as _dt
                 from src.scanner import premarket, scorecard as _sc
-                et_now = _dt.now(tz=premarket.ET)
+                et_now = _new_york_now()
                 # to the day's own close (13:00 on a half-day), and not on a holiday
                 if premarket.in_scan_hours(et_now):
                     gaps = heavy.run("pre-market gaps", premarket.scan_premarket_gaps)
