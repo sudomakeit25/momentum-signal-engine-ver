@@ -1,5 +1,6 @@
 """Telegram status messages: a morning check before the open, and a notice
-when the server restarts while it is supposed to be awake.
+when the server restarts while it is supposed to be awake (not for the start
+that begins the day) or was down as its last day ended.
 
 Why: on 2026-11-11 the server was killed for running out of memory about a
 dozen times and was down for the last two hours of the session, and nothing
@@ -32,6 +33,8 @@ HEARTBEAT_KEY = "mse:heartbeat_date"
 ALIVE_EVERY = 120                    # seconds between "alive" writes
 NOTICE_GAP = 30 * 60                 # at most one restart notice per half hour (crash loops)
 SLEEP_GAP = 20 * 60                  # silent this long before the restart: it was down, not a quick crash
+WOKEN_WITHIN = timedelta(minutes=70)  # a first start this soon after the window opened begins the day
+END_SLACK = 300                      # last seen this shortly before the window closed: up until then
 BOOT_DELAY = 20                      # seconds after startup before the restart check
 RETRY_AFTER = 300                    # a failed morning check is retried after this long
 LAST_CALL = dtime(16, 0)             # no morning check after the close
@@ -59,6 +62,12 @@ def _et(now: datetime | None) -> datetime:
 
 def _hhmm(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=ET).strftime("%-I:%M %p").lower().replace(" ", "")
+
+
+def _since(ts: float, et: datetime) -> str:
+    """The time, with its day when that is not today."""
+    then = datetime.fromtimestamp(ts, tz=ET)
+    return _hhmm(ts) if then.date() == et.date() else f"{then.strftime('%b %-d')}, {_hhmm(ts)}"
 
 
 def _telegram_ready() -> bool:
@@ -112,10 +121,36 @@ def _ordinal(n: int) -> str:
     return str(n) + _SUFFIX.get(n % 10, "th")
 
 
+def _last_close(et: datetime) -> float:
+    """When the last keep-awake window that is over closed."""
+    from src import keepalive
+    closed = datetime.combine(et.date(), keepalive.window()[1], tzinfo=ET)
+    while closed > et or closed.weekday() >= 5:
+        closed -= timedelta(days=1)
+    return closed.timestamp()
+
+
+def _begins_the_day(et: datetime, prev_alive: float) -> bool:
+    """Whether the server slept through the night and was started soon after
+    today's window opened: nothing was missed, and a message before dawn would
+    only wake the owner."""
+    from src import keepalive
+    opened = datetime.combine(et.date(), keepalive.window()[0], tzinfo=ET)
+    return _last_close(et) <= prev_alive < opened.timestamp() and et - opened <= WOKEN_WITHIN
+
+
+def _was_down(et: datetime, prev_alive: float) -> bool:
+    """Whether the server was gone before its last window closed and nothing has
+    started it since. Told at any hour: this start is "last seen" from now on,
+    and the next one would know nothing of it."""
+    return 0 < prev_alive < _last_close(et) - END_SLACK
+
+
 def restart_notice(now: datetime | None = None) -> str | None:
     """Run once at startup. Counts today's starts, works out why the server
-    restarted, and sends a Telegram notice when the restart happened while the
-    server should be awake. Returns the text sent, or None. Never raises."""
+    restarted, and sends a Telegram notice when that happened while it should
+    be awake, or after an outage that nobody was told of. Returns the text
+    sent, or None. Never raises."""
     try:
         from src import keepalive
         et = _et(now)
@@ -161,8 +196,10 @@ def restart_notice(now: datetime | None = None) -> str | None:
 
         if commit and boot.get("commit") and commit != boot.get("commit"):
             reason = f"after a deploy (commit {commit})"
+            if prev_alive and now_ts - prev_alive > SLEEP_GAP:
+                reason += f", down before it since {_since(prev_alive, et)} ET"
         elif prev_alive and now_ts - prev_alive > SLEEP_GAP:
-            reason = f"after being down since {_hhmm(prev_alive)} ET (asleep or crashed)"
+            reason = f"after being down since {_since(prev_alive, et)} ET (asleep or crashed)"
         elif prev_alive:
             # the cause is not known here: it used to say "probably out of
             # memory" for every restart on the same commit
@@ -174,13 +211,16 @@ def restart_notice(now: datetime | None = None) -> str | None:
         # Not while the history could not be read: the count and the time of
         # the last notice are unknown then, and with the store unreachable
         # every start of a crash loop sent "1st start today".
+        awake_now = keepalive.in_window(et)
         should = (settings.restart_notice_enabled and _telegram_ready() and boot_read
-                  and keepalive.in_window(et) and now_ts - last_notice >= NOTICE_GAP)
+                  and now_ts - last_notice >= NOTICE_GAP
+                  and (_was_down(et, prev_alive) or (awake_now and not _begins_the_day(et, prev_alive))))
         sent = None
         if should:
             text = (f"MSE server restarted at {_hhmm(now_ts)} ET"
                     + (f" {reason}" if reason else "")
-                    + f". {_ordinal(restarts)} start today. Alerts resume within about 5 minutes.")
+                    + f". {_ordinal(restarts)} start today."
+                    + (" Alerts resume within about 5 minutes." if awake_now else ""))
             if _send(text):
                 sent, last_notice = text, now_ts
         if r and boot_read:

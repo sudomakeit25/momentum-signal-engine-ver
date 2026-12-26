@@ -173,7 +173,7 @@ class TestRestartNotice:
         text = hb.restart_notice(at(11, 0))
         assert "restarted at 11:00am ET unexpectedly (Render's Events tab says why)" in text
         assert "out of memory" not in text                     # a cause it does not know
-        assert "1st start today" in text and sent == [text]
+        assert text.endswith("1st start today. Alerts resume within about 5 minutes.") and sent == [text]
         assert json.loads(redis.d[hb.BOOT_KEY])["restarts"] == 1
 
     def test_deploy(self, wire, monkeypatch):
@@ -181,7 +181,7 @@ class TestRestartNotice:
         monkeypatch.setenv("RENDER_GIT_COMMIT", "def5678aaaa")
         self._boot(redis)
         redis.d[hb.ALIVE_KEY] = str(int(at(10, 59).timestamp()))
-        assert "after a deploy (commit def5678)" in hb.restart_notice(at(11, 0))
+        assert " ET after a deploy (commit def5678). " in hb.restart_notice(at(11, 0))
         assert json.loads(redis.d[hb.BOOT_KEY])["commit"] == "def5678"
 
     def test_wake_after_being_down(self, wire):
@@ -189,6 +189,73 @@ class TestRestartNotice:
         redis.d[hb.ALIVE_KEY] = str(int(at(8, 24).timestamp()))
         text = hb.restart_notice(at(10, 18))
         assert "after being down since 8:24am ET" in text
+
+    @pytest.mark.parametrize("seen,starts,told", [
+        (at(16, 58, 11), at(4, 31), False),             # the start of every morning
+        (at(22, 10, 11), at(4, 1), False),              # the app was looked at in the evening
+        (at(3, 36), at(4, 31), False),                  # winter: the first call comes at 3:xx too, and it fell asleep again
+        (at(16, 58, 11), at(5, 10), False),
+        (at(16, 58, 11), at(5, 11), True),              # late: more than an hour was missed
+        (at(16, 15, 11), at(4, 31), False),             # the window ends at 16:15 here, as set
+        (at(16, 14, 11), at(4, 31), True),              # gone before the last window ended at 16:15
+        (at(16, 58, 10), at(4, 31), True),              # down all of the day before
+        (at(4, 0), at(4, 25), True),                    # awake this morning, and then down
+        (at(16, 58, 13), at(4, 31, 16), False),         # over a weekend
+        (at(11, 0, 15), at(4, 31, 16), False),          # looked at on the Sunday
+        (at(16, 58, 12), at(4, 31, 16), True),          # down all of the Friday
+    ])
+    def test_the_start_that_begins_the_day_is_not_told(self, wire, seen, starts, told):
+        redis, sent = wire
+        redis.d[hb.ALIVE_KEY] = str(seen.timestamp())
+        text = hb.restart_notice(starts)
+        assert (text is not None, len(sent)) == (told, int(told))
+        assert json.loads(redis.d[hb.BOOT_KEY])["restarts"] == 1                # counted either way
+        redis.d[hb.ALIVE_KEY] = str(starts.timestamp() + 60)
+        assert told or "unexpectedly" in hb.restart_notice(datetime.fromtimestamp(starts.timestamp() + 180, tz=ET))     # a crash right after it is
+
+    @pytest.mark.parametrize("seen,starts,since", [
+        (at(14, 2), at(20, 15), "2:02pm"),              # looked at in the evening
+        (at(14, 2, 11), at(3, 20), "Nov 11, 2:02pm"),   # called in the night
+        (at(16, 58, 11), at(20, 15), "Nov 11, 4:58pm"), # asleep the whole day
+        (at(11, 0, 13), at(9, 0, 14), "Nov 13, 11:00am"),    # a Friday's, told on the Saturday
+        (at(11, 0, 13), at(3, 20, 16), "Nov 13, 11:00am"),   # and on the Monday, before four
+        (at(16, 9), at(16, 40), "4:09pm"),
+        (at(16, 10), at(16, 40), None),                 # up until the window closed at 16:15, or as good as
+        (at(16, 28), at(20, 15), None),                 # asleep when it may be
+        (at(20, 30, 11), at(3, 20), None),
+        (at(16, 28, 13), at(9, 0, 14), None),
+        (at(9, 15, 14), at(22, 0, 15), None),           # a weekend
+        (at(16, 28, 13), at(3, 20, 16), None),
+    ])
+    def test_an_outage_that_nobody_was_told_of_is_told_at_any_hour(self, wire, seen, starts, since):
+        """The next start in the window would not know of it: this one is "last seen" by then."""
+        redis, sent = wire
+        redis.d[hb.ALIVE_KEY] = str(seen.timestamp())
+        text = hb.restart_notice(starts)
+        assert sent == ([text] if since else [])
+        assert since is None or (f"after being down since {since} ET" in text and text.endswith("1st start today."))
+        redis.d[hb.ALIVE_KEY] = str(starts.timestamp() + 900)
+        again = hb.restart_notice(datetime.fromtimestamp(starts.timestamp() + 5400, tz=ET))
+        assert again is None and len(sent) == int(since is not None)                                            # and once
+
+    def test_a_deploy_that_begins_the_day_is_not_told_either(self, wire, monkeypatch):
+        redis, sent = wire
+        self._boot(redis)
+        monkeypatch.setenv("RENDER_GIT_COMMIT", "def5678aaaa")
+        redis.d[hb.ALIVE_KEY] = str(at(16, 58, 11).timestamp())
+        assert hb.restart_notice(at(4, 31)) is None and sent == []
+        assert json.loads(redis.d[hb.BOOT_KEY])["commit"] == "def5678"
+
+    def test_a_deploy_that_ends_an_outage_says_since_when(self, wire, monkeypatch):
+        """The start after it knows nothing of the outage, and "after a deploy" sounds as if all was well."""
+        redis, sent = wire
+        self._boot(redis)
+        monkeypatch.setenv("RENDER_GIT_COMMIT", "def5678aaaa")
+        redis.d[hb.ALIVE_KEY] = str(at(14, 2).timestamp())
+        assert hb.restart_notice(at(20, 5)).endswith(" at 8:05pm ET after a deploy (commit def5678), down before it since 2:02pm ET. 1st start today.")
+        self._boot(redis)
+        del redis.d[hb.ALIVE_KEY]
+        assert " ET after a deploy (commit def5678). " in hb.restart_notice(at(11, 0))                          # not known when it was last up
 
     def test_outside_the_awake_hours_it_is_counted_but_not_sent(self, wire):
         redis, sent = wire

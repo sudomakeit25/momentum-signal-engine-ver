@@ -7,8 +7,14 @@ for the service's own public address every few minutes on weekdays inside a
 New York time window, which counts as traffic.
 
 It can only keep an awake service awake. Nothing here runs while the
-service is asleep, so something outside has to wake it first: see
-`.github/workflows/wake.yml`.
+service is asleep, so something outside has to wake it first: a call of the
+web app's `/api/wake` (`frontend/src/app/api/wake/route.ts`), or
+`.github/workflows/wake.yml`, which GitHub starts only two or three times a
+day, late in the morning.
+(cron-job.org's pings did not get through: Render answered them with a 503
+while the service slept, 26 times running on 2026-12-26, after which the
+job was switched off. Why is not known. Other requests, one of them under
+that service's name, were held for the 40 seconds of a start.)
 """
 
 import logging
@@ -97,6 +103,13 @@ def in_window(now: datetime | None = None) -> bool:
     return start <= et.time().replace(second=0, microsecond=0) <= end
 
 
+def _until_start(now: datetime) -> float:
+    """Seconds until today's window opens, New York time; a day's worth once it has."""
+    et = now.astimezone(ET)
+    left = (datetime.combine(et.date(), window()[0], tzinfo=ET) - et).total_seconds()
+    return left if left > 0 else 86_400.0
+
+
 def ping(url: str) -> bool:
     """One request to our own address. Never raises."""
     error = None
@@ -170,12 +183,17 @@ def run(stop: threading.Event) -> None:
     while not stop.is_set():
         wait = interval()
         try:
-            now_in = in_window()
+            now = datetime.now(timezone.utc)     # read once: the window may open between two readings
+            now_in = in_window(now)
             if now_in != was_in:
                 logger.info("Keep-alive window %s", "open" if now_in else
                             "closed; the service may sleep until the next request")
                 was_in = now_in
-            if now_in and not ping(url):
+            if not now_in:
+                # Looks again as the window opens: a server called at 3:45 was
+                # asleep by 4:01, before the next look.
+                wait = min(wait, _until_start(now))
+            elif not ping(url):
                 wait = min(RETRY_AFTER, wait)
         except Exception as e:  # the loop must outlive any single bad cycle
             logger.warning("Keep-alive cycle failed: %s", e)

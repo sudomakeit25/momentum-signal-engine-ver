@@ -100,7 +100,7 @@ def test_schedule_covers_the_window_in_winter_and_summer():
 
 
 def test_gate_is_no_wider_than_the_apps_own_window():
-    # The app holds the service awake from 04:00 to 16:15; waking it outside
+    # The app holds the service awake from 04:00 to 16:45; waking it outside
     # that would only burn free hours.
     from src import keepalive as ka
     assert ka.DEFAULT_START.strftime("%H%M") == "0400"

@@ -2,7 +2,7 @@
 bad setting, missing address or failed request can break it."""
 
 import threading
-from datetime import datetime, time as dtime, timezone
+from datetime import datetime, time as dtime, timedelta, timezone
 
 import pytest
 import requests
@@ -225,6 +225,7 @@ class TestRun:
     def test_silent_outside_the_window(self, monkeypatch):
         monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
         monkeypatch.setattr(ka, "in_window", lambda now=None: False)
+        monkeypatch.setattr(ka, "_until_start", lambda now=None: 86_400.0)
         calls = self._count(monkeypatch)
         stop = _Stop(3)
         ka.run(stop)
@@ -276,6 +277,84 @@ class TestRun:
         stop.set()
         ka.run(stop)
         assert calls == []
+
+
+class _Clock(datetime):
+    """datetime with a now() that stands where the test puts it, or moves on by `tick` when it is read."""
+    at, tick = None, timedelta(0)
+
+    @classmethod
+    def now(cls, tz=None):
+        read = cls.at
+        cls.at += cls.tick
+        return read.astimezone(tz)
+
+
+class _Host:
+    """The loop on its host: a wait moves the clock on, and the server falls
+    asleep 15 minutes after the last request it was sent."""
+
+    def __init__(self, monkeypatch, up, until):
+        monkeypatch.setattr(ka, "datetime", _Clock)
+        monkeypatch.setattr(ka, "ping", self.ping)
+        _Clock.at = self.asked = up
+        self.until, self.pings, self.waits = until, [], []
+
+    def ping(self, url):
+        self.asked = _Clock.at
+        self.pings.append(_Clock.at)
+        return True
+
+    def is_set(self):
+        return _Clock.at >= min(self.until, self.asked + timedelta(minutes=15))
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        _Clock.at += timedelta(seconds=seconds)
+
+
+class TestAsTheWindowOpens:
+    @pytest.mark.parametrize("start,waits", [
+        (datetime(2026, 11, 10, 3, 57, 30, tzinfo=ka.ET), [150, 300]),      # looks again at 4:00
+        (datetime(2026, 11, 10, 3, 50, tzinfo=ka.ET), [300, 300]),
+        (datetime(2026, 11, 10, 4, 1, tzinfo=ka.ET), [300, 300]),
+        (datetime(2026, 11, 10, 16, 20, tzinfo=ka.ET), [300, 300]),
+        (datetime(2026, 7, 14, 3, 59, 59, tzinfo=ka.ET), [1, 300]),
+        (datetime(2026, 11, 14, 3, 58, tzinfo=ka.ET), [120, 300]),          # a Saturday: looks, and lets it sleep
+    ])
+    def test_the_loop_looks_again_then(self, monkeypatch, start, waits):
+        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+        host = _Host(monkeypatch, start, start + timedelta(seconds=sum(waits)))
+        ka.run(host)
+        assert host.waits == waits
+        assert host.pings == [t for t in (start, start + timedelta(seconds=waits[0])) if ka.in_window(t)]
+
+    def test_four_o_clock_may_come_while_it_looks(self, monkeypatch):
+        """Between two readings of the clock: before four by the first, and nothing left to wait for by the second."""
+        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+        monkeypatch.setattr(_Clock, "tick", timedelta(milliseconds=2))
+        four = datetime(2026, 11, 10, 4, 0, tzinfo=ka.ET)
+        host = _Host(monkeypatch, four - timedelta(milliseconds=1), four + timedelta(minutes=10))
+        ka.run(host)
+        assert host.pings and host.pings[0] < four + timedelta(seconds=1)
+
+    @pytest.mark.parametrize("takes", [15, 40, 60], ids="up after {} seconds".format)
+    def test_called_at_any_time_before_it_the_server_is_awake_in_it_or_was_asleep_when_it_opened(self, monkeypatch, takes):
+        """Else it would sleep from a few minutes past four, and be reported as down by the next start."""
+        from src.notifications import heartbeat
+        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+        monkeypatch.setattr(ka, "STARTUP_DELAY", 45)
+        four, kept = datetime(2026, 11, 10, 4, 0, tzinfo=ka.ET), 0
+        for before in range(5, 3600, 5):
+            host = _Host(monkeypatch, four - timedelta(seconds=before) + timedelta(seconds=takes), four + timedelta(hours=1))
+            ka.run(host)
+            asleep = host.asked + timedelta(minutes=15)
+            if host.pings:
+                assert host.pings[0] <= four + timedelta(seconds=45 + takes) and asleep > four + timedelta(hours=1), before
+                kept += 1
+            else:
+                assert asleep <= four and heartbeat._begins_the_day(four + timedelta(minutes=31), asleep.timestamp() - 1), before
+        assert kept * 5 == pytest.approx(15 * 60 + takes, abs=5)
 
 
 class TestStatus:

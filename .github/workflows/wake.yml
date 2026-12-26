@@ -3,7 +3,7 @@ name: Wake backend
 # The backend runs on a host that sleeps after 15 idle minutes, and a
 # sleeping service cannot wake itself. This requests it on weekdays so it is
 # awake for the trading day; once awake, the app's own keep-alive loop
-# (src/keepalive.py) holds it awake until 16:15 New York time. The repeat
+# (src/keepalive.py) holds it awake until 16:45 New York time. The repeat
 # runs are the recovery path after a restart or a missed run.
 #
 # GitHub schedules are in UTC and can start late. The hours below cover
