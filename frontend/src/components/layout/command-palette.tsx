@@ -16,6 +16,7 @@ const PAGES = [
   { href: "/earnings", label: "Earnings" },
   { href: "/news", label: "News Sentiment" },
   { href: "/market-regime", label: "Market Regime" },
+  { href: "/index-outlook", label: "Index Outlook" },
   { href: "/trading", label: "Paper Trading" },
   { href: "/journal", label: "Trade Journal" },
   { href: "/leaderboard", label: "Leaderboard" },

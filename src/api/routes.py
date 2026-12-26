@@ -2333,6 +2333,41 @@ def market_regime():
     return _keep(cache_key, result, 300, ok=_has_data(result) and result.get("regime") != "unknown")
 
 
+# --- Index outlook ---
+
+_OUTLOOK_TTL = 600      # the daily bars behind it are kept 15 minutes
+_OUTLOOK_PAGE_HOLDS = 600      # the web page shows a whole answer this long before it asks again (use-index-outlook.ts)
+
+
+@router.get("/market/outlook")
+def market_outlook():
+    """Where the S&P 500, the Nasdaq 100 and the Russell 2000 stand, from the
+    daily bars of the ETF that tracks each (src/scanner/index_outlook.py):
+    the 200-day, 55-day and 20-week averages and when the close last crossed
+    each, the chart pattern in play with its confirming level and target,
+    RSI against price, and the nearest levels each side of the close. The
+    patterns, lines and levels are the chart page's own analysis, on its
+    default view. An index that cannot be read says so; the others answer."""
+    from src.scanner import index_outlook
+    cache_key = "market_outlook"
+    cached = _scan_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _OUTLOOK_TTL:
+        return cached[1]
+
+    def analyse(bars):
+        shown = _since(bars, index_outlook.ANALYSIS_DAYS)     # the bars the chart page analyses by default
+        if len(shown) < ANALYSIS_MIN_BARS:
+            return None
+        return _compute_technical_analysis(shown).model_dump()
+
+    # the age a card states for a price so far is the oldest it can be on the reader's screen
+    result = index_outlook.build(
+        lambda symbol: client.get_bars(symbol, days=index_outlook.HISTORY_DAYS), analyse,
+        kept_minutes=(_OUTLOOK_TTL + _OUTLOOK_PAGE_HOLDS) / 60)
+    # one index missing is tried again soon, like an answer with nothing in it
+    return _keep(cache_key, result, _OUTLOOK_TTL, ok=all(card.get("ok") for card in result["indexes"]))
+
+
 # --- Paper Trading Endpoints ---
 
 from src.trading.paper import (

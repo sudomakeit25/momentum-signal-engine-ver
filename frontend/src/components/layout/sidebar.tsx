@@ -58,6 +58,7 @@ import {
   Bot,
   MoonStar,
   TrendingUpDown,
+  Telescope,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
@@ -99,6 +100,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: "/smart-money", label: "Smart Money", icon: Target },
       { href: "/market-regime", label: "Market Regime", icon: Gauge },
+      { href: "/index-outlook", label: "Index Outlook", icon: Telescope },
       { href: "/dark-pool", label: "Dark Pool", icon: Layers },
       { href: "/options-flow", label: "Options Flow", icon: Activity },
       { href: "/earnings", label: "Earnings", icon: Calendar },
