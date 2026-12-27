@@ -8,6 +8,7 @@ const POPULAR_SYMBOLS = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA"
 
 const PAGES = [
   { href: "/scanner", label: "Scanner" },
+  { href: "/next-green", label: "Next Green Day" },
   { href: "/custom-screener", label: "Custom Screener" },
   { href: "/signals-advanced", label: "Advanced Signals" },
   { href: "/smart-money", label: "Smart Money" },

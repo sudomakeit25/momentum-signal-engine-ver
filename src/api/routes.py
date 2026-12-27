@@ -2406,6 +2406,26 @@ def market_vix_stock(symbol: str):
     return _keep(cache_key, result, _VIX_STOCK_TTL, ok=result["ok"])
 
 
+_NEXT_GREEN_TTL = 60            # before the open the stocks' prices move
+
+
+@router.get("/next-green")
+def next_green_day(symbol: str = Query(default="CLSK", max_length=15)):
+    """When a stock is likely to close green next, and up 5% and 10%: the
+    chances for the session ahead and by each one after it, with the record of
+    what was said before and what came (src/scanner/next_green_record.py)."""
+    from src.scanner import next_green_record, vix_range
+    symbol = symbol.strip().upper()
+    if not vix_range.is_us_ticker(symbol):
+        return next_green_record.view(symbol)       # its own note; nothing is read for it and nothing kept
+    cache_key = f"next_green_{symbol}"
+    cached = _scan_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _NEXT_GREEN_TTL:
+        return cached[1]
+    result = next_green_record.view(symbol)
+    return _keep(cache_key, result, _NEXT_GREEN_TTL, ok=result["ok"])
+
+
 # --- Paper Trading Endpoints ---
 
 from src.trading.paper import (

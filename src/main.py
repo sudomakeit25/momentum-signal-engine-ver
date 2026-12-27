@@ -679,6 +679,18 @@ def _refresh_loop():
         except Exception as e:
             logger.warning("Map record failed: %s", str(e)[:200])
 
+        # Next Green Day (src/scanner/next_green_record.py): mark the forecasts
+        # whose session is over and save the next session's, once per finished
+        # session. A failed run writes nothing and is tried again after 30 minutes.
+        try:
+            from src.scanner import next_green_record
+            if next_green_record.due() and next_green_record.needs_work() and not heavy.should_skip("next green day"):
+                done = heavy.run("next green day", next_green_record.run_evening)
+                if done:
+                    logger.info("Next green day: %s", done)
+        except Exception as e:
+            logger.warning("Next green day failed: %s", str(e)[:200])
+
         # Probability map evening digest and volatility-shift alerts
         # (src/notifications/map_alerts.py): once per finished session.
         try:

@@ -60,6 +60,7 @@ import {
   TrendingUpDown,
   Telescope,
   Pickaxe,
+  CalendarCheck,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
@@ -80,6 +81,7 @@ const NAV_SECTIONS: NavSection[] = [
       { href: "/spike-watch", label: "Spike Watch", icon: Activity },
       { href: "/overnight", label: "Overnight", icon: MoonStar },
       { href: "/big-movers", label: "5% Movers", icon: TrendingUpDown },
+      { href: "/next-green", label: "Next Green Day", icon: CalendarCheck },
       { href: "/scorecard", label: "Scorecard", icon: ClipboardCheck },
       { href: "/instrument", label: "Instrument Search", icon: Rocket },
       { href: "/custom-screener", label: "Custom Screener", icon: SlidersHorizontal },

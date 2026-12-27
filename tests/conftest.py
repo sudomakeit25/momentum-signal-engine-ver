@@ -42,7 +42,7 @@ import pytest
 # checks this list against the source, and that the only threads without a
 # name are the loops started in main.lifespan). One left running after its
 # test goes on with the real settings once the test's stand-ins are undone.
-APP_THREADS = ("btc-open-redis", "btc-open-refresh", "morning-message", "morning-part", "overnight-refresh", "public-feed", "v-bottoms",
+APP_THREADS = ("btc-open-redis", "btc-open-refresh", "morning-message", "morning-part", "next-green", "overnight-refresh", "public-feed", "v-bottoms",
                "what-followed", "whole-market")
 LEFT_RUNNING_WAIT = 2.0     # seconds a thread started in a test is given to finish
 
@@ -431,6 +431,13 @@ def _fresh_map_record(monkeypatch):
     monkeypatch.setattr(map_record, "_failed_at", 0.0)
     monkeypatch.setattr(map_record, "_done_for", None)
     monkeypatch.setattr(map_record, "_report_cache", None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_next_green(monkeypatch):
+    """So does the record behind Next Green Day."""
+    from src.scanner import next_green_record
+    monkeypatch.setattr(next_green_record, "_mem", next_green_record._start())
 
 
 @pytest.fixture(autouse=True)

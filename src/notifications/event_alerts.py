@@ -428,8 +428,10 @@ def turn(now: datetime | None = None) -> list[str]:
 
 def run(stop: threading.Event) -> None:
     """Background thread started from the app's lifespan. Also gives the
-    morning message (morning_message.py) its minute. Never raises."""
+    morning message (morning_message.py) and the forecasts of 9:15
+    (next_green_record.py) their minute. Never raises."""
     from src.notifications import morning_message
+    from src.scanner import next_green_record
     if stop.wait(START_DELAY):
         return
     while not stop.is_set():
@@ -438,6 +440,7 @@ def run(stop: threading.Event) -> None:
             if sent:
                 logger.info("Event alerts: %s", ", ".join(sent))
         morning_message.minute()
+        next_green_record.minute()
         stop.wait(TICK)
 
 
