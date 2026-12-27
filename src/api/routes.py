@@ -2730,10 +2730,12 @@ def options_strategy_list():
 @router.get("/options/strategy/{strategy_key}")
 def options_strategy_build(
     strategy_key: str,
-    stock_price: float = Query(..., gt=0, le=1e7, description="Current stock price", allow_inf_nan=False),
+    stock_price: float = Query(..., ge=0.01, le=1e7, description="Current stock price", allow_inf_nan=False),
+    days: int = Query(default=45, ge=1, le=1100, description="Days to expiration"),
+    volatility: float = Query(default=40, ge=1, le=500, description="Percent a year", allow_inf_nan=False),
 ):
-    """Build an options strategy with P&L calculations."""
-    return build_strategy(strategy_key, stock_price)
+    """What an options strategy makes or loses at expiration, with estimated premiums."""
+    return build_strategy(strategy_key, stock_price, days, volatility)
 
 
 # --- Advanced Signal Scanners (1-4, 14-18, 20) ---

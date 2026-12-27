@@ -97,11 +97,30 @@ export function useOptionsStrategies() {
   });
 }
 
-export function useOptionsStrategy(key: string, stockPrice: number) {
+export interface OptionsStrategy {
+  strategy: string;
+  description: string;
+  stock_price: number;
+  days: number;
+  volatility: number;
+  shares: number; // held beside the options
+  legs: { type: "call" | "put"; side: "buy" | "sell"; strike: number; premium: number }[];
+  net_premium: number; // above zero: taken in
+  max_profit: number | null; // null: no limit
+  max_loss: number | null;
+  breakevens: number[];
+  pnl_data: { price: number; pnl: number }[];
+}
+
+/** What the server takes: a stock price, whole days to expiration, and how much the stock moves in percent a year. */
+export const optionsInputsFit = (price: number, days: number, volatility: number) =>
+  price >= 0.01 && price <= 1e7 && Number.isInteger(days) && days >= 1 && days <= 1100 && volatility >= 1 && volatility <= 500;
+
+export function useOptionsStrategy(key: string, stockPrice: number, days: number, volatility: number) {
   return useQuery({
-    queryKey: ["options-strategy", key, stockPrice],
-    queryFn: () => apiFetch<Record<string, unknown>>(`/options/strategy/${key}`, { stock_price: stockPrice }),
-    enabled: !!key && stockPrice > 0,
+    queryKey: ["options-strategy", key, stockPrice, days, volatility],
+    queryFn: () => apiFetch<OptionsStrategy>(`/options/strategy/${key}`, { stock_price: stockPrice, days, volatility }),
+    enabled: !!key && optionsInputsFit(stockPrice, days, volatility),
   });
 }
 

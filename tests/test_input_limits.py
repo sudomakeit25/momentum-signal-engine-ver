@@ -296,6 +296,11 @@ class TestNumbers:
         ("/options/strategy/long_call", {"stock_price": "0"}),
         ("/options/strategy/long_call", {"stock_price": "-10"}),
         ("/options/strategy/long_call", {"stock_price": "inf"}),
+        ("/options/strategy/long_call", {"stock_price": "100", "days": "0"}),
+        ("/options/strategy/long_call", {"stock_price": "100", "days": "1101"}),
+        ("/options/strategy/long_call", {"stock_price": "100", "volatility": "0"}),
+        ("/options/strategy/long_call", {"stock_price": "100", "volatility": "501"}),
+        ("/options/strategy/long_call", {"stock_price": "100", "volatility": "nan"}),
         ("/risk/position-size", {"account": "inf", "entry": "10", "stop": "9"}),
         ("/risk/position-size", {"account": "10000", "entry": "nan", "stop": "9"}),
     ])
@@ -503,6 +508,12 @@ class TestOptionsBuilder:
         for s in api.get("/options/strategies").json():
             built = api.get(f"/options/strategy/{s['key']}", params={"stock_price": "100"})
             assert built.status_code == 200 and "error" not in built.json(), s["key"]
+
+    def test_days_and_volatility_reach_the_estimate(self, api):
+        def premium(**params):
+            return api.get("/options/strategy/long_call", params={"stock_price": "100", **params}).json()["legs"][0]["premium"]
+        assert (premium(), premium(days="365", volatility="20")) == (premium(days="45", volatility="40"), 7.97)
+        assert premium(stock_price="0.01") == 0.01 and premium(days="1100", volatility="500") > 90
 
 
 # ------------------------------------------------------------------ the size of a request
