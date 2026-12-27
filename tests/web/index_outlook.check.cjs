@@ -68,6 +68,7 @@ const { IndexOutlookCardView } = cardFile;
 const page = { result: null, asked: 0, invalidated: [] };
 const Page = load(src("app", "index-outlook", "page.tsx"), {
   "@/hooks/use-index-outlook": { useIndexOutlook: () => { page.asked += 1; return page.result; } },
+  "@/components/market/vix-cards": { VixCards: () => fromFrontend("react").createElement("hr", { "data-part": "size-of-days" }) },       // its own check: vix.check.cjs
   "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: (what) => page.invalidated.push(what) }) },
 }).default;
 // the hook that really fetches, with the query library and the fetch helper stood in
@@ -607,7 +608,12 @@ function runChecks(answersFile) {
     const html = drawPage({ data: ANSWER, isLoading: false, isError: false });
     assert.strictEqual(plain(inner(html, /<div[^>]*data-part="intro"[^>]*>(.*?)<\/div>/s)),
       "Where each index stands against its 200-day, 55-day and 20-week averages, the chart pattern in play with the level "
-      + "that confirms it and its measured target, RSI against price, and the nearest levels each side of the close.");
+      + "that confirms it and its measured target, RSI against price, and the nearest levels each side of the close. Above them, how far "
+      + "the S&P is expected to move in the next session and how large days are at today's VIX, each with its record.");
+    // above them, whatever becomes of the index cards
+    for (const h of [html, drawPage({ data: undefined, isLoading: false, isError: true }), drawPage({ data: undefined, isLoading: true, isError: false })]) {
+      assert.ok(h.includes('</div><hr data-part="size-of-days"/><div '));
+    }
   });
 
   check("the page while loading, on an error, and with nothing", () => {

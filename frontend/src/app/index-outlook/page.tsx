@@ -3,6 +3,7 @@
 import { Telescope } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { IndexOutlookCardView, list } from "@/components/market/index-outlook-card";
+import { VixCards } from "@/components/market/vix-cards";
 import { useIndexOutlook } from "@/hooks/use-index-outlook";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -23,8 +24,12 @@ export default function IndexOutlookPage() {
 
       <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3 text-xs text-zinc-400" data-part="intro">
         Where each index stands against its 200-day, 55-day and 20-week averages, the chart pattern in play with the
-        level that confirms it and its measured target, RSI against price, and the nearest levels each side of the close.
+        level that confirms it and its measured target, RSI against price, and the nearest levels each side of the close. Above
+        them, how far the S&amp;P is expected to move in the next session and how large days are at today&apos;s VIX, each with its
+        record.
       </div>
+
+      <VixCards />
 
       {isError ? (
         <div className="rounded-lg border border-red-800/30 bg-red-900/10 p-8 text-center">

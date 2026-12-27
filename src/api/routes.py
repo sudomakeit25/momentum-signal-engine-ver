@@ -2369,6 +2369,43 @@ def market_outlook():
     return _keep(cache_key, result, _OUTLOOK_TTL, ok=all(card.get("ok") for card in result["indexes"]))
 
 
+# --- How large the next day is likely to be ---
+
+_VIX_TTL = 300              # the files behind it change twice an evening
+_VIX_STOCK_TTL = 1800       # a stock's card changes once a day
+
+
+@router.get("/market/vix")
+def market_vix():
+    """How large the S&P's next day is likely to be, never which way: the VIX
+    with the typical day after evenings in each of its zones, and the range the
+    one-day VIX expects of the next session with its record
+    (src/scanner/vix_range.py, from Cboe's daily files)."""
+    from src.scanner import vix_range
+    cache_key = "market_vix"
+    cached = _scan_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _VIX_TTL:
+        return cached[1]
+    result = vix_range.view()
+    return _keep(cache_key, result, _VIX_TTL, ok=result["ok"])
+
+
+@router.get("/market/vix/{symbol}")
+def market_vix_stock(symbol: str):
+    """Whether the VIX, or the stock's own last 20 days, says anything about
+    the size of this stock's next day, and how large that day typically was."""
+    from src.scanner import vix_range
+    symbol = symbol.strip().upper()
+    if not vix_range.is_us_ticker(symbol):
+        return vix_range.stock_view(symbol)         # its own note; nothing is read and nothing kept
+    cache_key = f"market_vix_{symbol}"
+    cached = _scan_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _VIX_STOCK_TTL:
+        return cached[1]
+    result = vix_range.stock_view(symbol)
+    return _keep(cache_key, result, _VIX_STOCK_TTL, ok=result["ok"])
+
+
 # --- Paper Trading Endpoints ---
 
 from src.trading.paper import (
