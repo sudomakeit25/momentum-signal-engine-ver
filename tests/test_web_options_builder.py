@@ -29,9 +29,9 @@ def test_the_page_draws_what_the_server_sends(tmp_path):
         return api.get(f"/options/strategy/{key}", params={"stock_price": price, "days": days, "volatility": volatility})
     typed = [(p, 45, 40) for p in (0, 0.0099, 0.01, 100, 1e7, 1e7 + 1)] + [(100, d, 40) for d in (0, 1, 45.5, 1100, 1101)] + [(100, 45, v) for v in (0, 0.99, 1, 500, 500.01)]
     sent = {key: ask(key, 680.84).json() for key in ("iron_condor", "long_call", "covered_call")}
-    sent |= {"cheap": ask("covered_call", 0.6).json(), "strategies": api.get("/options/strategies").json(), "taken": [[*t, ask("long_call", *t).status_code == 200] for t in typed]}
+    sent |= {"cheap": ask("covered_call", 0.6).json(), "cheap_condor": ask("iron_condor", 5.26, 30, 96).json(), "strategies": api.get("/options/strategies").json(), "taken": [[*t, ask("long_call", *t).status_code == 200] for t in typed]}
     answers = tmp_path / "answers.json"
     answers.write_text(json.dumps(sent))
     r = subprocess.run(["node", str(CHECK), str(FRONTEND), str(answers)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
-    assert "11 checks passed" in r.stdout
+    assert "18 checks passed" in r.stdout

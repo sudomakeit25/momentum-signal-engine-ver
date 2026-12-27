@@ -38,11 +38,28 @@ module.exports = function open(frontendDir) {
   }
 
   const plain = (html) => html.replace(/<[^>]*>/g, "\u0001").replace(/\u0001+/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "'")
-    .replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/ {2,}/g, " ").trim();
+    .replace(/\u00a0/g, " ").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/ {2,}/g, " ").trim();
   const parts = (html, name) => [...html.matchAll(new RegExp(`<li[^>]*data-part="${name}"[^>]*>(.*?)</li>`, "gs"))].map((m) => m[1]);
   /** A menu file's entries for one address, as the source has them. */
   const entries = (file, href) => fs.readFileSync(path.join(frontend, "src", file), "utf8").split("\n")
     .filter((line) => line.includes(`href: "${href}"`)).map((line) => line.trim());
 
-  return { frontend, fromFrontend, load, plain, parts, entries, src: (...p) => path.join(frontend, "src", ...p) };
+  /** Stand-ins that keep what was drawn: `given[name]` has the props of each of the library's `names`, `made` those of every
+   * element of the files that got `runtime` for "react/jsx-runtime". */
+  function noting(names) {
+    const React = fromFrontend("react"), jsx = fromFrontend("react/jsx-runtime"), { renderToStaticMarkup } = fromFrontend("react-dom/server");
+    const given = {}, made = [];
+    const noted = (make) => (type, props, key) => { made.push(props); return make(type, props, key); };
+    const part = (name) => [name, ({ children, ...props }) => { (given[name] = given[name] || []).push(props); return React.createElement(React.Fragment, null, children); }];
+    const draw = (element) => { made.length = 0; Object.keys(given).forEach((name) => delete given[name]); return renderToStaticMarkup(element); };
+    /** What stands in each part with this name. */
+    const texts = (name) => made.filter((p) => p["data-part"] === name).map((p) => plain(renderToStaticMarkup(React.createElement(React.Fragment, null, p.children))));
+    /** What of it could not be seen: hidden, without a size, or in a color that is not one for a text on the dark ground. */
+    const unseen = () => [...new Set(made.flatMap((p) => String(p.className || "").split(/\s+/)))].filter((c) => /^(hidden|invisible|sr-only|opacity-0|[hw]-0)$/.test(c)
+      || (/^text-(?!\[|xs|sm|base|lg|xl|left|right|center)/.test(c) && !/^text-(zinc-[1-5]00|(cyan|emerald|red)-400|amber-300\/90)$/.test(c)));
+    const box = (label) => made.find((p) => p["aria-label"] === label && p.onChange);
+    return { given, made, draw, texts, box, unseen, library: Object.fromEntries(names.map(part)), runtime: { ...jsx, jsx: noted(jsx.jsx), jsxs: noted(jsx.jsxs) } };
+  }
+
+  return { frontend, fromFrontend, load, noting, plain, parts, entries, src: (...p) => path.join(frontend, "src", ...p) };
 };
