@@ -308,8 +308,8 @@ check("a file of one day: the way that closes nothing unopened, and the other is
     const r = read(plainFile(...rows));
     assert.deepStrictEqual([r.fills.map((f) => f.side), r.other.map((f) => f.side)], [["buy", "sell"], ["sell", "buy"]]);
   }
-  const short = read(plainFile("12/22/2026,MARA,Buy to Cover,50,18", "12/22/2026,MARA,Sell Short,50,20"));
-  assert.deepStrictEqual(short.fills.map((f) => f.side), ["sell", "buy"]);
+  const short = ["12/22/2026,MARA,Buy to Cover,50,18", "12/22/2026,MARA,Sell Short,50,20"];
+  for (const listed of [short, short.slice().reverse()]) assert.deepStrictEqual(read(plainFile(...listed)).fills.map((f) => f.side), ["sell", "buy"]);
 });
 check("what is held is counted by account, and starts anew at a split", () => {
   const sides = (text, day) => read(text).fills.filter((f) => f.at === day && f.side !== "split").map((f) => f.side);

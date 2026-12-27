@@ -144,19 +144,21 @@ check("the same trade from another export counts once: the one with its time sta
   assert.deepStrictEqual([put([timed], [{ ...timed, fees: 0.5 }]), mt.add([timed], [{ ...timed, fees: 0.5 }]).news], [[{ ...timed, fees: 0.5 }], true]);    // the same to the letter, but for the fees
   assert.deepStrictEqual([mt.add([{ ...short, opens: null }], [short]).news, mt.add([short], [{ ...short, opens: null }]).news], [true, false]);              // or for the mark of a short sale
 });
-check("times that differ: read in the wrong zone, over midnight too, or the order's time in the one export and the sale's in the other", () => {
-  const at = (iso) => ({ ...timed, at: iso });
-  assert.deepStrictEqual(put([at(T("13:35:01"))], [timed]), [timed]);            // read again with the right zone
-  assert.deepStrictEqual(put([at("2026-12-22T06:30:00.000Z")], [at("2026-12-22T01:30:00.000Z")]), [at("2026-12-22T01:30:00.000Z")]);                        // half past one in New York was half past eight the evening before
-  assert.strictEqual(put([at("2026-12-22T06:30:30.000Z")], [at("2026-12-22T01:31:00.000Z")]).length, 1);                                                   // and half a minute less than whole hours
-  assert.strictEqual(put([at("2026-12-22T06:30:00.000Z")], [at("2026-12-22T01:47:00.000Z")]).length, 2);                                                   // another day and no whole hours apart
-  assert.strictEqual(put([at("2026-12-22T14:35:01.000Z")], [timed]).length, 2);  // a day apart
-  assert.deepStrictEqual([put([at("2026-12-22T01:30:00.000Z")], [at("2026-12-22T09:30:00.000Z")]).length, put([at("2026-12-22T01:30:00.000Z")], [at("2026-12-22T10:30:00.000Z")]).length], [1, 2]);      // UTC and Los Angeles are eight hours apart, nothing here is nine
-  assert.deepStrictEqual(put([at(T("14:33:00"))], [timed]), [timed]);            // the order's time
-  assert.deepStrictEqual(count(mt.add([at(T("14:33:00"))], [timed, fill(T("15:00:00"), "A", "buy", 50, 13)])), [1, 0, [[1, 1]]]);                           // also with another purchase that day
-  const [morning, afternoon] = [at(T("14:35:00")), at(T("19:00:00"))];
-  const got = mt.add([afternoon], [morning, afternoon].map((f) => at(new Date(Date.parse(f.at) - 30_000).toISOString())));
-  assert.deepStrictEqual([count(got), got.alike[0].now[0].at, got.joined.length], [[1, 0, [[1, 1]]], T("18:59:30"), 2]);                                       // like trades: the one of the same moment
+check("times that differ: read in the wrong zone, over midnight too, or the order's time in the one export and the sale's in the other; also where one rounds the price to cents", () => {
+  for (const more of [0, 0.004]) {
+    const at = (iso) => ({ ...timed, at: iso }), was = (iso) => ({ ...at(iso), price: timed.price + more });
+    assert.deepStrictEqual(put([was(T("13:35:01"))], [timed]), [timed]);            // read again with the right zone
+    assert.deepStrictEqual(put([was("2026-12-22T06:30:00.000Z")], [at("2026-12-22T01:30:00.000Z")]), [at("2026-12-22T01:30:00.000Z")]);                        // half past one in New York was half past eight the evening before
+    assert.strictEqual(put([was("2026-12-22T06:30:30.000Z")], [at("2026-12-22T01:31:00.000Z")]).length, 1);                                                   // and half a minute less than whole hours
+    assert.strictEqual(put([was("2026-12-22T06:30:00.000Z")], [at("2026-12-22T01:47:00.000Z")]).length, 2);                                                   // another day and no whole hours apart
+    assert.strictEqual(put([was("2026-12-22T14:35:01.000Z")], [timed]).length, 2);  // a day apart
+    assert.deepStrictEqual([put([was("2026-12-22T01:30:00.000Z")], [at("2026-12-22T09:30:00.000Z")]).length, put([was("2026-12-22T01:30:00.000Z")], [at("2026-12-22T10:30:00.000Z")]).length], [1, 2]);      // UTC and Los Angeles are eight hours apart, nothing here is nine
+    assert.deepStrictEqual(put([was(T("14:33:00"))], [timed]), [timed]);            // the order's time
+    assert.deepStrictEqual(count(mt.add([was(T("14:33:00"))], [timed, fill(T("15:00:00"), "A", "buy", 50, 13)])), [1, 0, [[1, 1]]]);                           // also with another purchase that day
+    const [morning, afternoon] = [at(T("14:35:00")), at(T("19:00:00"))];
+    const got = mt.add([was(T("19:00:00"))], [morning, afternoon].map((f) => at(new Date(Date.parse(f.at) - 30_000).toISOString())));
+    assert.deepStrictEqual([count(got), got.alike[0].now[0].at, got.joined.length], [[1, 0, [[1, 1]]], T("18:59:30"), 2]);                                       // like trades: the one of the same moment
+  }
 });
 check("what differs is another trade: day, stock, side, more than a thousandth of the shares, more than a cent's rounding of the price", () => {
   const joined = (other) => put([day], [{ ...timed, ...other }], "a").length;
