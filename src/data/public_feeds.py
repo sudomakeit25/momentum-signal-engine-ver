@@ -1,6 +1,6 @@
 """One reader for the free public feeds (the SEC's filings, Nasdaq's trading
-halts, mempool.space's mining figures): no key, no account, a size limit and a
-limit on the whole read.
+halts, mempool.space's mining figures, Cboe's daily closes): no key, no
+account, a size limit and a limit on the whole read.
 
 The name sent with each request is a plain one. It says nothing about who runs
 this server. (data.sec.gov answers it; www.sec.gov refuses a program that
@@ -26,12 +26,21 @@ CONNECT_SECONDS, READ_SECONDS = 5, 10
 WHOLE_SECONDS = 20              # one read, start to end
 READERS = 8                     # reads under way at once, the ones left behind among them
 PIECE = 64 * 1024
+WAIT_SECONDS = 5.0              # for another caller's read, when there is nothing to show meanwhile
 
 _free = threading.BoundedSemaphore(READERS)
 
 
 class FeedError(Exception):
     """The feed did not answer, or not with something usable."""
+
+
+def my_turn(lock: threading.Lock, there) -> bool:
+    """Whether this caller is to read, with the lock taken: one reads at a
+    time. The others go on with what is there; when `there()` says that is
+    nothing, they wait for it, but not for long: requests that wait out a slow
+    source would hold every thread of the server."""
+    return lock.acquire(blocking=False) or (not there() and lock.acquire(timeout=WAIT_SECONDS))
 
 
 def _read(url: str, max_bytes: int, whole_seconds: float, until: float) -> bytes:

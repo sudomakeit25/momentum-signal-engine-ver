@@ -42,6 +42,7 @@ _closes: dict[date, dtime] = {}            # session date -> its close
 _known: tuple[date, date] | None = None    # the dates the calendar has been read for
 _retry_at = 0.0
 _reading = False                           # a thread is asking Alpaca right now
+_reading_since = 0.0                       # since then
 
 
 def _read(start: date, end: date) -> dict[date, dtime]:
@@ -66,8 +67,9 @@ def close_of(day: date) -> dtime | None:
     One thread at a time asks Alpaca, without holding the lock: the request
     can take a minute when Alpaca does not answer, and the callers include
     the auto-trader's 30-second guard. A caller that finds another thread
-    asking waits up to WAIT_SECONDS for its answer, then uses the fallback."""
-    global _known, _retry_at, _reading
+    asking waits for its answer until WAIT_SECONDS after that one began, then
+    uses the fallback: a page that asks about twenty days waits once."""
+    global _known, _retry_at, _reading, _reading_since
     if isinstance(day, datetime):
         day = day.date()
     give_up = time.monotonic() + WAIT_SECONDS
@@ -78,13 +80,14 @@ def close_of(day: date) -> dtime | None:
             if time.monotonic() < _retry_at:
                 return _fallback(day)
             if not _reading:
-                _reading = True
+                _reading, _reading_since = True, time.monotonic()
                 # Read once for every day asked so far and this one, so asking
                 # about an old day and then today again does not read twice.
                 start, end = day - timedelta(days=BACK_DAYS), day + timedelta(days=AHEAD_DAYS)
                 if _known is not None:
                     start, end = min(start, _known[0]), max(end, _known[1])
                 break
+            give_up = min(give_up, _reading_since + WAIT_SECONDS)
         if time.monotonic() >= give_up:
             return _fallback(day)
         time.sleep(0.02)

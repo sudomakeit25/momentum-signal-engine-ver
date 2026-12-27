@@ -121,7 +121,7 @@ export default function MiningPage() {
         </div>
       ) : !whole ? (
         <div className="rounded-lg border border-red-800/30 bg-red-900/10 p-8 text-center">
-          <p className="text-sm text-zinc-300">The mining figures could not be read just now. The page asks again within ten minutes.</p>
+          <p className="text-sm text-zinc-300">The mining figures could not be read just now. The page asks again within a minute.</p>
           <button
             onClick={() => queryClient.invalidateQueries({ queryKey: ["mining-earnings"] })}
             className="mt-3 text-xs text-cyan-400 hover:underline"

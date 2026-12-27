@@ -299,6 +299,21 @@ def test_nobody_waits_while_another_caller_reads(env):
     assert not me._lock.locked()
 
 
+def test_with_nothing_there_the_others_do_not_wait_for_long(env, monkeypatch):
+    """The source hangs at the first call after a start: the others are told so soon, or their requests hold every thread."""
+    from src.data import public_feeds
+    monkeypatch.setattr(public_feeds, "WAIT_SECONDS", 0.05)
+    seen = []
+
+    def ask():
+        t = threading.Thread(target=lambda: seen.append(me.view(NOW)["ok"]))
+        t.start()
+        t.join(10)
+        assert not t.is_alive()
+    env["while_reading"] = ask
+    assert me.view(NOW)["ok"] is True and set(seen) == {False} and not me._lock.locked()
+
+
 @pytest.mark.parametrize("age,stale", [(600, False), (1200, False), (1201, True), (11 * 3600, True)])
 def test_figures_shown_while_another_caller_reads_say_so_when_they_are_old(env, age, stale):
     """Nobody opened the page for hours: the second one there gets the old figures, and must be told."""

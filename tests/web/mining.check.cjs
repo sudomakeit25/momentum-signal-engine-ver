@@ -161,8 +161,9 @@ check("no figure from a month ago, and a spoiled series", () => {
   whole({ series: null, difficulty: { ...answer.difficulty, changes: null }, fleet: undefined });
 });
 check("the hook, the menu and the search", () => {
-  const again = [undefined, { stale: false }, { stale: true }].map((data) => hook.refetchInterval({ state: { data } }));
-  assert.deepStrictEqual([hook.queryFn(), hook.queryKey, again, hook.staleTime], ["/mining-earnings", ["mining-earnings"], [600000, 600000, 60000], 300000]);
+  const again = [undefined, { ok: false }, { ok: true, stale: true }, { ok: true }, { ok: true, stale: false }].map((data) => hook.refetchInterval({ state: { data } }));
+  assert.deepStrictEqual([hook.queryFn(), hook.queryKey, again, hook.staleTime], ["/mining-earnings", ["mining-earnings"], [60000, 60000, 60000, 600000, 600000], 300000]);
+  assert.strictEqual(hook.refetchInterval({ state: { data: { ok: true }, status: "error" } }), 60000);
   assert.deepStrictEqual(entries("components/layout/sidebar.tsx", "/mining"), ['{ href: "/mining", label: "Mining Earnings", icon: Pickaxe },']);
   assert.deepStrictEqual(entries("components/layout/command-palette.tsx", "/mining"), ['{ href: "/mining", label: "Mining Earnings" },']);
 });

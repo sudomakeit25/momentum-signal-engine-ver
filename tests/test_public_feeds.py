@@ -199,6 +199,21 @@ def test_a_feed_that_hangs_holds_up_neither_the_others_nor_the_end_of_the_progra
     assert get_bytes(good, 100) == b"ok"
 
 
+def test_one_reads_and_the_others_go_on(monkeypatch):
+    """my_turn: with something to show nobody waits; with nothing they wait, for WAIT_SECONDS and no longer."""
+    assert 2 <= pf.WAIT_SECONDS <= 8                    # long enough for a whole reading, short enough to be held by many
+    lock, asked = threading.Lock(), []
+    there = lambda: asked.append(1) or False
+    assert pf.my_turn(lock, there) is True and lock.locked() and asked == []             # the lock was free
+    assert pf.my_turn(lock, lambda: True) is False                                       # taken, and there is something
+    monkeypatch.setattr(pf, "WAIT_SECONDS", 0.05)
+    assert pf.my_turn(lock, there) is False and asked == [1]
+    monkeypatch.setattr(pf, "WAIT_SECONDS", 20)
+    threading.Timer(0.05, lock.release).start()
+    assert pf.my_turn(lock, there) is True and lock.locked()                             # it came free meanwhile
+    lock.release()
+
+
 def test_a_place_is_given_back_when_no_thread_can_be_started(serve, monkeypatch):
     monkeypatch.setattr(pf, "_free", threading.BoundedSemaphore(1))
     good = serve(body(b"ok"))

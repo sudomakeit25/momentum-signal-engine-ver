@@ -169,6 +169,22 @@ class TestConcurrentReads:
         assert first["close"] == dtime(13, 0)
         assert sessions.close_of(HALF) == dtime(13, 0)                   # the answer is there for everyone now
 
+    def test_one_who_asks_about_many_days_waits_once(self, monkeypatch):
+        """The VIX cards ask about twenty days for one answer: with five seconds for each, a calendar that hung for forty
+        held every thread of the server that long."""
+        import threading
+        import time
+        monkeypatch.setattr(sessions, "WAIT_SECONDS", 0.2)
+        started, release, calls = self._slow(monkeypatch, 10)
+        t = threading.Thread(target=lambda: sessions.close_of(HALF), daemon=True)
+        t.start()
+        assert started.wait(2)
+        began = time.monotonic()
+        assert [sessions.close_of(FULL) for _ in range(20)] == [dtime(16, 0)] * 20
+        assert time.monotonic() - began < 1.0 and len(calls) == 1        # not twenty times 0.2
+        release.set()
+        t.join(2)
+
     def test_a_second_caller_gets_the_answer_of_a_quick_read(self, monkeypatch):
         import threading
         started, release, calls = self._slow(monkeypatch, 10)

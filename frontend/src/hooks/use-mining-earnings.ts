@@ -43,7 +43,7 @@ export function useMiningEarnings() {
     queryKey: ["mining-earnings"],
     queryFn: () => apiFetch<MiningEarnings>("/mining-earnings"),
     staleTime: 5 * 60 * 1000,
-    // The server reads its source every ten minutes. Old figures mean that somebody else's reading is under way, or that one failed.
-    refetchInterval: (query) => (query.state.data?.stale ? 1 : 10) * 60 * 1000,
+    // The server reads its source every ten minutes. Old figures, or none, mean that somebody else's reading is under way, or that one failed.
+    refetchInterval: (query) => (query.state.status !== "error" && query.state.data?.ok && !query.state.data.stale ? 10 : 1) * 60 * 1000,
   });
 }

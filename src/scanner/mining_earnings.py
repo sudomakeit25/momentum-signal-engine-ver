@@ -39,7 +39,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from src.data.public_feeds import FeedError, get_bytes
+from src.data.public_feeds import FeedError, get_bytes, my_turn
 
 logger = logging.getLogger("mse.mining")
 
@@ -235,14 +235,13 @@ def _read(now: datetime, mono: float) -> None:
 def view(now: datetime | None = None) -> dict:
     """GET /mining-earnings. After a failed reading the last figures are shown
     with their time and "stale", for up to KEEP_FAILING. While one caller
-    reads, the others get those too, "stale" when they are old: a slow source
-    must not hold every thread of the server. Never raises."""
+    reads, the others get those too, "stale" when they are old. Never raises."""
     now = now or datetime.now(tz=timezone.utc)
 
     def usable() -> bool:
         return _mem["now"] is not None and time.monotonic() - _mem["now_at"] <= KEEP_FAILING
 
-    if _lock.acquire(blocking=not usable()):
+    if my_turn(_lock, usable):
         try:
             mono = time.monotonic()
             if _due(_mem["now_at"], READ_EVERY, mono) and _due(_mem["failed_at"], FAILED_AGAIN, mono):
