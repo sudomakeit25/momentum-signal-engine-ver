@@ -1323,8 +1323,6 @@ class TestEveryIndex:
         """Each of these sentences keeps the page from claiming more than it knows."""
         out = io.build(self.BARS.get, no_analysis, now=AFTER_THE_CLOSE)
         assert out["missing"] == [
-            "Breadth thrust (Zweig): it needs every exchange issue's advance and decline each day; "
-            "the app's breadth is a snapshot of a fixed list of stocks.",
             "The index's average path over many years: the app has monthly seasonality per ticker, not a daily path.",
         ]
         assert out["note"] == (
@@ -1542,7 +1540,7 @@ class TestTheRoute:
         assert [(c["symbol"], c["name"], c["ok"]) for c in body["indexes"]] == [
             ("SPY", "S&P 500", True), ("QQQ", "Nasdaq 100", True), ("IWM", "Russell 2000", True)]
         assert market.asked == [("SPY", 700), ("QQQ", 700), ("IWM", 700)]
-        assert body["ok"] is True and len(body["missing"]) == 2 and body["note"]
+        assert body["ok"] is True and len(body["missing"]) == 1 and body["note"]
         spy = body["indexes"][0]
         assert [c["price"] for c in body["indexes"]] == [740.23, 680.84, 272.34]      # each its own bars
         assert spy["analysis"] is True and spy["in_progress"] is False

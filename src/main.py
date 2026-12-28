@@ -703,6 +703,19 @@ def _refresh_loop():
         except Exception as e:
             logger.warning("Opening trap failed: %s", str(e)[:200])
 
+        # The breadth thrust (src/scanner/breadth_thrust.py): how many of the
+        # exchange's issues rose and fell is counted once after each close, and
+        # a message goes out on the day the signal fires. A run that fails, or
+        # finds too few prices, is tried again after ten minutes.
+        try:
+            from src.scanner import breadth_thrust
+            if breadth_thrust.due() and not heavy.should_skip("breadth thrust"):
+                done = heavy.run("breadth thrust", breadth_thrust.run)
+                if done:
+                    logger.info("Breadth thrust: %s", done)
+        except Exception as e:
+            logger.warning("Breadth thrust failed: %s", str(e)[:200])
+
         # Probability map evening digest and volatility-shift alerts
         # (src/notifications/map_alerts.py): once per finished session.
         try:

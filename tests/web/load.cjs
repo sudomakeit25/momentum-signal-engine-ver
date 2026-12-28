@@ -56,7 +56,7 @@ module.exports = function open(frontendDir) {
     const texts = (name) => made.filter((p) => p["data-part"] === name).map((p) => plain(renderToStaticMarkup(React.createElement(React.Fragment, null, p.children))));
     /** What of it could not be seen: hidden, without a size, or in a color that is not one for a text on the dark ground. */
     const unseen = () => [...new Set(made.flatMap((p) => String(p.className || "").split(/\s+/)))].filter((c) => /^(hidden|invisible|sr-only|opacity-0|[hw]-0)$/.test(c)
-      || (/^text-(?!\[|xs|sm|base|lg|xl|left|right|center)/.test(c) && !/^text-(zinc-[1-5]00|(cyan|emerald|red)-400|amber-300\/90)$/.test(c)));
+      || (/^text-(?!\[|xs|sm|base|lg|\d?xl|left|right|center)/.test(c) && !/^text-(zinc-[1-5]00|(cyan|emerald|red)-400|amber-300\/90)$/.test(c)));
     const box = (label) => made.find((p) => p["aria-label"] === label && p.onChange);
     return { given, made, draw, texts, box, unseen, library: Object.fromEntries(names.map(part)), runtime: { ...jsx, jsx: noted(jsx.jsx), jsxs: noted(jsx.jsxs) } };
   }

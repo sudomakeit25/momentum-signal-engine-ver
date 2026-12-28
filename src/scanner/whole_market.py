@@ -190,15 +190,17 @@ def passes(typical: float, first: float, second: float, net100: float, net20: fl
     return typical > spy_typical and first > 0 and second > 0 and net100 > 0 and net20 > 0
 
 
-def _assets() -> list[dict]:
+def _assets(exchange: str | None = None) -> list[dict]:
+    """Alpaca's raw list of active US stocks and funds, or of one exchange's alone."""
     from alpaca.trading.client import TradingClient
-    from alpaca.trading.enums import AssetClass, AssetStatus
+    from alpaca.trading.enums import AssetClass, AssetExchange, AssetStatus
     from alpaca.trading.requests import GetAssetsRequest
     from config.settings import settings
     # raw: alpaca-py's Asset model rejects exchanges it does not know yet (TXSE, 2026-12)
     client = TradingClient(settings.alpaca_api_key, settings.alpaca_secret_key,
                            paper="paper" in (settings.alpaca_base_url or ""), raw_data=True)
-    return client.get_all_assets(GetAssetsRequest(asset_class=AssetClass.US_EQUITY, status=AssetStatus.ACTIVE)) or []
+    return client.get_all_assets(GetAssetsRequest(asset_class=AssetClass.US_EQUITY, status=AssetStatus.ACTIVE,
+                                                  exchange=AssetExchange(exchange) if exchange else None)) or []
 
 
 def _bars(symbols: list[str], start: datetime, end: datetime) -> dict[str, pd.DataFrame]:

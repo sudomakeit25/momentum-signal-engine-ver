@@ -18,9 +18,7 @@ divergence, and dropping a pattern whose target has already been met.
 While the last session's close is not final the last price is the price so
 far, and the card says so wherever it would otherwise speak of a close.
 
-Not here, because the data is not: a breadth thrust needs the advance and
-decline of every exchange issue each day, and the app's breadth is a
-snapshot of a fixed list.
+The breadth thrust on the same page is src/scanner/breadth_thrust.py.
 """
 
 from __future__ import annotations
@@ -60,8 +58,6 @@ MAX_PATTERNS = 3
 MAX_LEVELS = 3            # each side of the close
 
 MISSING = [
-    "Breadth thrust (Zweig): it needs every exchange issue's advance and decline each day; "
-    "the app's breadth is a snapshot of a fixed list of stocks.",
     "The index's average path over many years: the app has monthly seasonality per ticker, not a daily path.",
 ]
 

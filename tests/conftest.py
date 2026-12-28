@@ -448,6 +448,13 @@ def _fresh_opening_trap(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_breadth_thrust(monkeypatch):
+    """And the counts of the breadth thrust."""
+    from src.scanner import breadth_thrust
+    monkeypatch.setattr(breadth_thrust, "_mem", breadth_thrust._start())
+
+
+@pytest.fixture(autouse=True)
 def _no_real_sms(monkeypatch, tmp_path):
     """A local .env may hold real Gmail, Twilio or Brevo credentials, and
     .notification_config.json the owner's phone number; no test may text

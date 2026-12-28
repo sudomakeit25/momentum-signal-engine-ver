@@ -69,6 +69,7 @@ const page = { result: null, asked: 0, invalidated: [] };
 const Page = load(src("app", "index-outlook", "page.tsx"), {
   "@/hooks/use-index-outlook": { useIndexOutlook: () => { page.asked += 1; return page.result; } },
   "@/components/market/vix-cards": { VixCards: () => fromFrontend("react").createElement("hr", { "data-part": "size-of-days" }) },       // its own check: vix.check.cjs
+  "@/components/market/breadth-thrust-card": { BreadthThrustCard: () => fromFrontend("react").createElement("hr", { "data-part": "thrust" }) },      // and breadth_thrust.check.cjs
   "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: (what) => page.invalidated.push(what) }) },
 }).default;
 // the hook that really fetches, with the query library and the fetch helper stood in
@@ -380,7 +381,7 @@ const CARD = {
 const ANSWER = {
   ok: true,
   indexes: [CARD, { ...CARD, symbol: "QQQ", name: "Nasdaq 100" }, { symbol: "IWM", name: "Russell 2000", ok: false, note: "Its daily bars could not be read." }],
-  missing: ["Breadth thrust (Zweig): not available.", "The index's average path."],
+  missing: ["The index's average path.", "Something else."],
   note: "Worked out from the daily bars of the ETF that tracks each index.",
 };
 
@@ -609,10 +610,11 @@ function runChecks(answersFile) {
     assert.strictEqual(plain(inner(html, /<div[^>]*data-part="intro"[^>]*>(.*?)<\/div>/s)),
       "Where each index stands against its 200-day, 55-day and 20-week averages, the chart pattern in play with the level "
       + "that confirms it and its measured target, RSI against price, and the nearest levels each side of the close. Above them, how far "
-      + "the S&P is expected to move in the next session and how large days are at today's VIX, each with its record.");
+      + "the S&P is expected to move in the next session, how large days are at today's VIX, and how near a breadth thrust is, a rare signal "
+      + "for the months ahead, each with its record.");
     // above them, whatever becomes of the index cards
     for (const h of [html, drawPage({ data: undefined, isLoading: false, isError: true }), drawPage({ data: undefined, isLoading: true, isError: false })]) {
-      assert.ok(h.includes('</div><hr data-part="size-of-days"/><div '));
+      assert.ok(h.includes('</div><hr data-part="size-of-days"/><hr data-part="thrust"/><div '));
     }
   });
 

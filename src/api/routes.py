@@ -2387,6 +2387,16 @@ _VIX_TTL = 300              # the files behind it change twice an evening
 _VIX_STOCK_TTL = 1800       # a stock's card changes once a day
 
 
+@router.get("/market/breadth-thrust")
+def market_breadth_thrust():
+    """The breadth thrust: the share of the New York Stock Exchange's issues
+    that rose, averaged over about ten sessions, whether it went from under 40%
+    to over 61.5% within ten of them or still can, and what followed the 14
+    times it did (src/scanner/breadth_thrust.py, counted once after each close)."""
+    from src.scanner import breadth_thrust
+    return breadth_thrust.view()
+
+
 @router.get("/market/vix")
 def market_vix():
     """How large the S&P's next day is likely to be, never which way: the VIX
