@@ -2448,6 +2448,25 @@ def next_green_day(symbol: str = Query(default="CLSK", max_length=15)):
     return _keep(cache_key, result, _NEXT_GREEN_TTL, ok=result["ok"])
 
 
+_AVERAGE_LINE_TTL = 600         # it changes once a day
+
+
+@router.get("/average-line")
+def average_line_route(symbol: str = Query(default="CLSK", max_length=15)):
+    """Whether a stock is under its 20-day average, and what came a month
+    after it closed under it before (src/scanner/average_line.py)."""
+    from src.scanner import average_line, vix_range
+    symbol = symbol.strip().upper()
+    if not vix_range.is_us_ticker(symbol):
+        return average_line.view(symbol)            # its own note; nothing is read for it and nothing kept
+    cache_key = f"average_line_{symbol}"
+    cached = _scan_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _AVERAGE_LINE_TTL:
+        return cached[1]
+    result = average_line.view(symbol)
+    return _keep(cache_key, result, _AVERAGE_LINE_TTL, ok=result["ok"])
+
+
 # --- Paper Trading Endpoints ---
 
 from src.trading.paper import (

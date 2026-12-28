@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck } from "lucide-react";
+import { AverageLine } from "@/components/market/average-line";
 import { NextGreenChart } from "@/components/market/next-green-chart";
 import { NextGreenRecord } from "@/components/market/next-green-record";
 import { Button } from "@/components/ui/button";
@@ -87,6 +88,7 @@ function Stock({ data, stock, sessions }: Shown) {
           );
         })}
       </div>
+      <AverageLine symbol={data.symbol} />
       <div className="space-y-1 text-xs leading-relaxed text-zinc-400" data-part="stock">
         <p>
           {data.symbol} closed at ${num(stock.close, 2)} on {dayName(data.as_of)}. Its days move about {num(stock.moves_pct, 1)}% at the moment, up or
@@ -183,8 +185,9 @@ export default function NextGreenPage() {
   const show = (next: string) => {
     if (next === "") return;
     setTyped(next);
-    if (next !== symbol) setSymbol(next);
-    else refetch();
+    if (next !== symbol) return setSymbol(next);
+    refetch();
+    queryClient.invalidateQueries({ queryKey: ["average-line", next] });
   };
 
   return (
@@ -267,6 +270,10 @@ export default function NextGreenPage() {
                 averages, the VIX, the other stocks. None held.
               </li>
               <li>On the morning itself the price before the open does tell something, for green days most of all.</li>
+              <li>
+                The start of a long slide cannot be told either. 26 measures were tried on 14 coin stocks: averages, RSI, MACD, bitcoin and others.
+                None held. A close under the 20-day average comes early in a slide, but is mostly a false alarm, so no chance here uses it.
+              </li>
               <li>A change of the method starts a record of its own, so no version takes credit for another one&apos;s forecasts.</li>
             </ul>
             <p className="mt-2 text-[11px] text-zinc-500">Chances, not promises, and no advice to buy or sell.</p>

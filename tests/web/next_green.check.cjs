@@ -10,7 +10,7 @@ const lib = load(src("lib", "next-green.ts"));
 const UPS = ["green", "up5", "up10"];
 
 const kit = noting(["ResponsiveContainer", "LineChart", "CartesianGrid", "XAxis", "YAxis", "ReferenceLine", "Tooltip", "Line", "ReferenceDot"]);
-const page = { result: null, asked: [], set: [], held: {}, again: [], refetched: 0, scrolled: [] };
+const page = { result: null, asked: [], set: [], held: {}, again: [], refetched: 0, scrolled: [], averages: [] };
 /** Each file's own states, by their order in it: "page 0" is what is typed, "page 1" the stock shown. */
 const states = (file) => {
   const at = { react: { ...React, useState: (first) => { const name = `${file} ${at.count++}`; return [page.held[name] ?? first, (v) => page.set.push([name, v])]; },
@@ -24,10 +24,11 @@ const Page = load(src("app", "next-green", "page.tsx"), {
   react: own.page.react, "react/jsx-runtime": kit.runtime,
   "@/hooks/use-next-green": { useNextGreen: (s) => { page.asked.push(s); return { refetch: () => { page.refetched += 1; }, ...page.result }; } },
   "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: (what) => page.again.push(what) }) },
+  "@/components/market/average-line": { AverageLine: ({ symbol }) => { page.averages.push(symbol); return null; } },
   "@/components/market/next-green-chart": chart, "@/components/market/next-green-record": record,
 }).default;
 const draw = (result, held = {}) => {
-  Object.assign(page, { result, held, asked: [], set: [], again: [], refetched: 0, scrolled: [] });
+  Object.assign(page, { result, held, asked: [], set: [], again: [], refetched: 0, scrolled: [], averages: [] });
   own.page.count = own.record.count = 0;
   return kit.draw(React.createElement(Page));
 };
@@ -65,6 +66,15 @@ check("chances in whole percents, none of them certain", () => {
   assert.deepStrictEqual([0, 0.00999, 0.01, 0.4549, 0.455, 0.99, 0.9901, 1].map(lib.chance), ["under 1%", "under 1%", "1%", "45%", "46%", "99%", "over 99%", "over 99%"]);
   assert.deepStrictEqual([null, undefined, NaN, Infinity, "0.5"].map(lib.chance), Array(5).fill("n/a"));
   assert.deepStrictEqual([lib.dayName("2026-12-28"), lib.dayName("2027-01-04")], ["Mon, Dec 28", "Mon, Jan 4"]);
+});
+check("the box on its 20-day average is that of the stock shown", () => {
+  const boxes = (...drawn) => { draw(...drawn); return page.averages; };
+  assert.deepStrictEqual([boxes({ data: answers.CLSK }), boxes({ data: answers.AAPL })], [["CLSK"], ["AAPL"]]);
+  assert.deepStrictEqual(boxes({ data: answers.CLSK, isPlaceholderData: true }, { "page 1": "NVDA" }), ["CLSK"]);        // still loading the other one
+  assert.deepStrictEqual([boxes({ data: answers.ZZZZ }), boxes({ data: answers.none }), boxes({ isLoading: true })], [[], [], []]);
+  show("CLSK");
+  assert.ok(one("method").includes(" The start of a long slide cannot be told either. 26 measures were tried on 14 coin stocks: averages, RSI, MACD, bitcoin and others. None held. "
+    + "A close under the 20-day average comes early in a slide, but is mostly a false alarm, so no chance here uses it. "));
 });
 check("what the stock is, its results, and the way down", () => {
   withStock({ close: 5.29, moves_pct: 5.12, results: "2027-02-04", jump: "2027-02-05", own: { ...stock.own, down5: 0.1932, down10: 0.04 },
@@ -275,7 +285,10 @@ check("another stock by its ticker, or by the box", () => {
   assert.deepStrictEqual([page.set, page.scrolled, page.refetched, page.asked], [[["page 0", "NVDA"], ["page 1", "NVDA"]], [{ behavior: "smooth", block: "start" }], 0, ["CLSK"]]);
   const send = (typed, shown = "CLSK") => { show("CLSK", {}, { "page 0": typed, "page 1": shown }); let kept = 0; kit.made.find((p) => p.onSubmit).onSubmit({ preventDefault: () => { kept += 1; } }); return [kept, page.set, page.refetched, page.asked]; };
   assert.deepStrictEqual(send(" nvda "), [1, [["page 0", "NVDA"], ["page 1", "NVDA"]], 0, ["CLSK"]]);
-  assert.deepStrictEqual(send("clsk"), [1, [["page 0", "CLSK"]], 1, ["CLSK"]]);                  // the stock already shown is asked for again
+  assert.deepStrictEqual(send("clsk"), [1, [["page 0", "CLSK"]], 1, ["CLSK"]]);                  // the stock already shown is asked for again, and so is its box
+  assert.deepStrictEqual(page.again, [{ queryKey: ["average-line", "CLSK"] }]);
+  send("nvda");
+  assert.deepStrictEqual(page.again, []);
   assert.deepStrictEqual(send("NVDA", "NVDA"), [1, [["page 0", "NVDA"]], 1, ["NVDA"]]);
   assert.deepStrictEqual(send("  "), [1, [], 0, ["CLSK"]]);                                        // an empty box asks for nothing
   const box = kit.made.find((p) => p.type === "text");

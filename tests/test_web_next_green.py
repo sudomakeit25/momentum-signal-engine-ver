@@ -63,4 +63,4 @@ def test_the_page_draws_what_the_server_sends(answers, tmp_path):
     given.write_text(json.dumps(answers))
     r = subprocess.run(["node", str(CHECK), str(FRONTEND), str(given)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
-    assert "24 checks passed" in r.stdout
+    assert "25 checks passed" in r.stdout
