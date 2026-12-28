@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { MapRecordSection } from "@/components/scorecard/map-record-section";
+import { OpeningTrapSection } from "@/components/scorecard/opening-trap-section";
 
 const HORIZONS = ["m15", "h1", "eod", "d1", "d5"] as const;
 const MIN_SAMPLE = 20;
@@ -214,7 +215,13 @@ export default function ScorecardPage() {
               </Table>
             </>
           )}
+        </>
+      ) : null}
 
+      <OpeningTrapSection />
+
+      {data && data.total_alerts > 0 && (
+        <>
           <h2 className="pt-2 text-sm font-semibold">Recent alerts</h2>
           <Table>
             <TableHeader>
@@ -265,7 +272,7 @@ export default function ScorecardPage() {
             </TableBody>
           </Table>
         </>
-      ) : null}
+      )}
 
       <MapRecordSection />
 

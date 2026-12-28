@@ -268,6 +268,15 @@ def scorecard_alerts():
     return {"alerts": scorecard.went_out()}
 
 
+@router.get("/scorecard/opening-trap")
+def scorecard_opening_trap():
+    """The opening trap, a setup followed on paper for 14 coin stocks: how its
+    trades did since it is followed and in the test before, whether it holds,
+    and the latest trades (src/scanner/opening_trap.py). It sends no alert."""
+    from src.scanner import opening_trap
+    return opening_trap.view()
+
+
 @router.get("/intraday-screener", response_model=list[IntradayResult])
 def intraday_screener(
     top: int = Query(default=25, ge=1, le=100),

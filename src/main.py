@@ -691,6 +691,18 @@ def _refresh_loop():
         except Exception as e:
             logger.warning("Next green day failed: %s", str(e)[:200])
 
+        # The opening trap on paper (src/scanner/opening_trap.py): each session's
+        # morning is worked out once, from 11:30. No alert comes of it. A failed
+        # run writes nothing and is tried again after 30 minutes.
+        try:
+            from src.scanner import opening_trap
+            if opening_trap.due() and not heavy.should_skip("opening trap"):
+                done = heavy.run("opening trap", opening_trap.run)
+                if done:
+                    logger.info("Opening trap: %s", done)
+        except Exception as e:
+            logger.warning("Opening trap failed: %s", str(e)[:200])
+
         # Probability map evening digest and volatility-shift alerts
         # (src/notifications/map_alerts.py): once per finished session.
         try:

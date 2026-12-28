@@ -273,12 +273,14 @@ class Cyc:
 # hourly cyclical scan is counted apart.
 EVERY_CYCLE = ["universe", "bars", "scan", "alerts", "profile warmup", "short squeeze", "catalyst watch",
                "pre-market gaps", "pre-market score", "scorecard outcomes", "buy now due", "buy now record",
-               "map record due", "map record", "next green due", "next green day", "map digest due", "map digest"]
+               "map record due", "map record", "next green due", "next green day", "opening trap due", "opening trap",
+               "map digest due", "map digest"]
 # a step (left) that has nothing to do when the one it follows (right) breaks
 NEEDS = {"pre-market score": "pre-market gaps", "buy now record": "buy now due",
-         "map record": "map record due", "next green day": "next green due", "map digest": "map digest due"}
+         "map record": "map record due", "next green day": "next green due", "opening trap": "opening trap due", "map digest": "map digest due"}
 # the steps kept outside the scan's guard: they run even in a cycle whose scan failed
-AFTER_THE_SCAN = ["map record due", "map record", "next green due", "next green day", "map digest due", "map digest"]
+AFTER_THE_SCAN = ["map record due", "map record", "next green due", "next green day", "opening trap due", "opening trap",
+                  "map digest due", "map digest"]
 
 
 @pytest.fixture
@@ -300,7 +302,7 @@ def daily(world, monkeypatch):
     from src.data import client
     from src.notifications import map_alerts
     from src.scanner import (advanced_signals, buy_check_shadow, catalyst_watch, cyclical, map_record,
-                             next_green_record, premarket, profile_screener, scorecard, screener)
+                             next_green_record, opening_trap, premarket, profile_screener, scorecard, screener)
     from src.signals import generator, patterns
 
     class Daily:
@@ -422,6 +424,8 @@ def daily(world, monkeypatch):
     monkeypatch.setattr(next_green_record, "due", step("next green due", True))
     monkeypatch.setattr(next_green_record, "needs_work", lambda: True)
     monkeypatch.setattr(next_green_record, "run_evening", step("next green day", "saved 22"))
+    monkeypatch.setattr(opening_trap, "due", step("opening trap due", True))
+    monkeypatch.setattr(opening_trap, "run", step("opening trap", "7 trades on 2026-12-28"))
     monkeypatch.setattr(map_alerts, "evening_due", step("map digest due", True))
     monkeypatch.setattr(map_alerts, "evening", step("map digest", ["digest"]))
 
@@ -551,8 +555,12 @@ class TestEveryCycleOfTheDailyLoop:
         step that has stopped running is seen from outside the host."""
         daily.run(1)
         assert sorted(daily.timed) == ["buy now record", "catalyst watch", "cyclical scan", "cyclical scan (daily)",
-                                       "daily scan", "map digest", "map record", "next green day", "pre-market gaps",
+                                       "daily scan", "map digest", "map record", "next green day", "opening trap", "pre-market gaps",
                                        "profile warmup", "scorecard outcomes", "short squeeze"]
+
+    def test_what_a_record_did_is_noted(self, daily, mse_logs):
+        daily.run(1)
+        assert _times(mse_logs, "Next green day: saved 22") == _times(mse_logs, "Opening trap: 7 trades on 2026-12-28") == 1
 
     def test_the_pages_get_each_cycles_results(self, daily):
         import time
@@ -705,6 +713,8 @@ SAID = {
     "map record": "Map record failed: map record broke",
     "next green due": "Next green day failed: next green due broke",
     "next green day": "Next green day failed: next green day broke",
+    "opening trap due": "Opening trap failed: opening trap due broke",
+    "opening trap": "Opening trap failed: opening trap broke",
     "map digest due": "Map digest failed: map digest due broke",
     "map digest": "Map digest failed: map digest broke",
 }
@@ -783,14 +793,16 @@ class TestStepsThatMayBeLeftOut:
 
     def test_a_step_that_is_not_due_does_not_run(self, daily, monkeypatch):
         from src.notifications import map_alerts
-        from src.scanner import buy_check_shadow, map_record, next_green_record
+        from src.scanner import buy_check_shadow, map_record, next_green_record, opening_trap
         monkeypatch.setattr(buy_check_shadow, "refresh_due", lambda: False)
         monkeypatch.setattr(map_record, "due", lambda: False)
         monkeypatch.setattr(next_green_record, "due", lambda: False)
+        monkeypatch.setattr(opening_trap, "due", lambda: False)
         monkeypatch.setattr(map_alerts, "evening_due", lambda: False)
         daily.run(2)
         assert _steps(daily) == [_all_but("buy now due", "buy now record", "map record due", "map record",
-                                          "next green due", "next green day", "map digest due", "map digest")] * 2
+                                          "next green due", "next green day", "opening trap due", "opening trap",
+                                          "map digest due", "map digest")] * 2
 
     @pytest.mark.parametrize("module,step", [("map_record", "map record"), ("next_green_record", "next green day")])
     def test_a_record_runs_only_with_work_to_do(self, module, step, daily, monkeypatch):
@@ -807,10 +819,11 @@ class TestStepsThatMayBeLeftOut:
         daily.run(2)
         # the scan, the alerts and the pre-market gaps are never skipped; a "due" question costs nothing
         assert _steps(daily) == [["universe", "bars", "scan", "alerts", "pre-market gaps", "pre-market score",
-                                  "buy now due", "map record due", "next green due", "map digest due"]] * 2
+                                  "buy now due", "map record due", "next green due", "opening trap due", "map digest due"]] * 2
         assert [steps.count("cyclical scan") for steps in daily.ran] == [0, 0]
         assert sorted(set(asked)) == ["buy now record", "catalyst watch", "cyclical scan", "map digest",
-                                      "map record", "next green day", "profile warmup", "scorecard outcomes", "short squeeze"]
+                                      "map record", "next green day", "opening trap", "profile warmup", "scorecard outcomes",
+                                      "short squeeze"]
         assert world.sent == [["AMD:BUY"]] and _loud(mse_logs) == []
 
 
