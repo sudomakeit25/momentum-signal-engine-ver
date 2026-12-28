@@ -5,12 +5,14 @@ import { ChopBadge } from "@/components/chop-badge";
 import { Activity } from "lucide-react";
 import {
   usePremarketGaps,
+  useScorecard,
   useSpikeWatch,
   type PremarketGap,
   type SpikeEvent,
 } from "@/hooks/use-spike-watch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DataDelayBanner } from "@/components/data/data-delay-banner";
+import { failedBreaks } from "@/lib/spike-record";
 import { cn } from "@/lib/utils";
 
 const KIND_LABEL: Record<string, string> = {
@@ -140,6 +142,7 @@ function Empty({ text }: { text: string }) {
 export default function SpikeWatchPage() {
   const { data, isLoading, isError } = useSpikeWatch();
   const premarket = usePremarketGaps();
+  const record = failedBreaks(useScorecard(90, false).data);
   const gaps = premarket.data?.gaps ?? [];
   const opened = premarket.data?.phase === "open" || premarket.data?.phase === "after";
 
@@ -210,6 +213,11 @@ export default function SpikeWatchPage() {
             title={`Reversals (${reversals.length})`}
             hint="Breaks of yesterday's range that failed, and very heavy days that rejected a steep run."
           >
+            {record && (
+              <p className="text-xs text-amber-300/90" data-part="record">
+                {record}
+              </p>
+            )}
             {reversals.length ? (
               <div className="grid gap-2 md:grid-cols-2">
                 {reversals.map((e) => <EventCard key={`${e.symbol}-${e.kind}-${e.direction}`} e={e} />)}
@@ -279,11 +287,12 @@ export default function SpikeWatchPage() {
         </>
       ) : null}
 
-      <div className="rounded-lg border bg-zinc-900/40 p-3 text-xs text-zinc-500">
-        These detectors are new and unproven. They do not send alerts. Each detection is
-        logged to the <Link href="/scorecard" className="underline">Scorecard</Link>, which
-        measures what the price did afterwards, so you can see which of them are worth
-        acting on. This is a screen, not advice.
+      <div className="rounded-lg border bg-zinc-900/40 p-3 text-xs text-zinc-500" data-part="about">
+        None of the detectors on this page has proved itself yet, and none of them sends alerts.
+        Spikes and reversals that the server finds while the market is open are logged to the{" "}
+        <Link href="/scorecard" className="underline">Scorecard</Link>, which measures what the
+        price did afterwards, so you can see which of them are worth acting on. This is a screen,
+        not advice.
       </div>
     </div>
   );

@@ -1068,9 +1068,10 @@ def _intraday_scan_loop():
                 logger.warning("Intraday movers screen failed: %s", e)
 
             # --- Spikes and reversals: measured, not alerted ---
-            # These detectors are new and unproven. They are shown on the
-            # Spike Watch page and logged to the scorecard; no SMS until
-            # the scorecard shows which of them are worth one.
+            # None of these detectors has proved itself (the failed breaks:
+            # spike_reversal.detect_failed_break). They are shown on the Spike
+            # Watch page and logged to the scorecard; no SMS until the
+            # scorecard shows which of them are worth one.
             try:
                 watch_universe = list(dict.fromkeys(
                     symbols + spike_reversal.default_universe()

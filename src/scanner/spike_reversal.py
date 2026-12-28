@@ -291,8 +291,12 @@ def detect_failed_break(
     Price crossing yesterday's extreme by a few cents and coming back is
     routine, so a close clearly beyond the level is required. In the replay
     of 2026-11-03..09 the looser version fired about 60 times a day with no
-    measurable follow-through; treat this one as unproven until the
-    scorecard says otherwise."""
+    measurable follow-through. This one has none either: on the scorecard
+    from 2026-11-10 to 12-24, 50% of 596 failed breakouts and 46% of 639
+    failed breakdowns were right by the close, and on 14 coin stocks from
+    January 2021 to 2026-11-09 (the first of a kind each day) 50% of 3,163
+    and 45% of 3,657: no better than a coin flip. The Spike Watch page says
+    what the scorecard has (frontend/src/lib/spike-record.ts)."""
     if sdf is None or len(sdf) < 3 or prior_high <= 0 or prior_low <= 0:
         return None
     closes = sdf["close"].astype(float)

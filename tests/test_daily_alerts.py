@@ -966,6 +966,35 @@ def _today_utc():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+@pytest.mark.parametrize("v_only", [False, True])
+def test_the_loop_logs_every_spike_and_reversal_and_sends_none(intraday, monkeypatch, v_only):
+    """What the Spike Watch page says of its detectors (the note at its end), whichever alerts are switched on."""
+    from src import heavy
+    from src.notifications import dispatcher, telegram
+    from src.scanner import chop, intraday_movers, overnight_picks, scorecard, spike_reversal
+    calls, _ = intraday
+    calls["stored"], calls["end_at"] = (set(), _today_utc()), None
+    events = [{"symbol": "X", "kind": kind, "direction": "up", "price": 1.0}
+              for kind in ("volume_ignition", "failed_breakout", "failed_breakdown", "exhaustion_top", "capitulation_low")]
+    logged, sent = [], []
+    monkeypatch.setattr(chop, "for_symbols", lambda *a, **k: {})
+    monkeypatch.setattr(intraday_movers, "scan_intraday", lambda *a, **k: [])
+    monkeypatch.setattr(heavy, "should_skip", lambda name: name != "spike watch")
+    monkeypatch.setattr(overnight_picks, "warm", lambda: None)              # these two go by the real clock, near the close
+    monkeypatch.setattr(overnight_picks, "due", lambda: False)
+    monkeypatch.setattr(spike_reversal, "default_universe", lambda: [])
+    monkeypatch.setattr(spike_reversal, "ensure_volume_profile", lambda *a, **k: True)
+    monkeypatch.setattr(spike_reversal, "scan_spikes_reversals", lambda *a, **k: {"events": events})
+    monkeypatch.setattr(scorecard, "log_alerts", lambda alerts, *a, **k: logged.extend(alerts) or len(alerts))
+    monkeypatch.setattr(main, "_v_only", lambda: v_only)
+    ways_out = [(module, name) for module in (dispatcher, telegram) for name in dir(module) if name.startswith(("dispatch_", "send_"))]
+    for module, name in ways_out:
+        monkeypatch.setattr(module, name, lambda *a, _name=name, **k: sent.append(_name) or {})
+    main._intraday_scan_loop()
+    assert [e for e in logged if e in events] == events and not sent and (telegram, "send_text") in ways_out and (dispatcher, "dispatch_alerts") in ways_out
+    assert not {e["kind"] for e in events} & scorecard.TELEGRAM_KINDS       # the kinds counted as sent elsewhere in the app
+
+
 class TestTheIntradayLoopWaitsForItsSentList:
     def test_with_the_list_unreadable_the_cycle_scans_nothing_and_saves_nothing(self, intraday):
         """A failed read used to count as "nothing sent today": the loop saved

@@ -143,10 +143,11 @@ export interface Scorecard {
   horizons: Record<string, string>;
 }
 
-export function useScorecard(days: number) {
+/** `refresh` false: as the server has it, without making it fetch prices for new results first. */
+export function useScorecard(days: number, refresh = true) {
   return useQuery({
-    queryKey: ["scorecard", days],
-    queryFn: () => apiFetch<Scorecard>("/scorecard", { days }),
+    queryKey: ["scorecard", days, refresh],
+    queryFn: () => apiFetch<Scorecard>("/scorecard", { days, refresh: refresh ? undefined : "false" }),
     staleTime: 5 * 60 * 1000,
   });
 }

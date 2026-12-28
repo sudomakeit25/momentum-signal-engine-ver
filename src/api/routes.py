@@ -233,13 +233,15 @@ def scanner_premarket_gaps(
 
 
 @router.get("/scorecard")
-def scorecard_report(days: int = Query(default=30, ge=1, le=90)):
+def scorecard_report(days: int = Query(default=30, ge=1, le=90), refresh: bool = True):
     """How each kind of alert actually did: share that went the alert's way
     and average move at 15 minutes, 1 hour, the close, +1 and +5 sessions;
-    and which alert types are muted (scored, not sent) and why."""
+    and which alert types are muted (scored, not sent) and why. `refresh`
+    false: as it stands, without fetching prices for new results first (the
+    server does that every 10 minutes anyway)."""
     from src.notifications import alert_mute
     from src.scanner import scorecard
-    out = scorecard.report(days=days)
+    out = scorecard.report(days=days, refresh=refresh)
     try:
         out["muted"] = alert_mute.describe()
     except Exception as e:

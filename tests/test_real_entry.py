@@ -68,6 +68,8 @@ EZGO = bars([("10:45", 2.45, 2.70, 2.31, 2.70), ("10:55", 3.14, 3.45, 3.14, 3.45
     (rec(kind="inverted_v", direction="down"), True),
     (rec(kind="higher_low", signal_price=None), True),               # movers and spike setups: always
     (rec(kind="failed_breakdown", signal_price=None), True),
+    (rec(kind="failed_breakout", signal_price=None), True),
+    (rec(kind="volume_ignition", signal_price=None), True),
     (rec(kind="premarket_gap", signal_price=None), False),           # not in scope
     (rec(kind="v_bottom", signal_price=None), False),
     (rec(kind="buy_check", signal_price=2.70), False),
