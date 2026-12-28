@@ -273,8 +273,9 @@ def scorecard_alerts():
 @router.get("/scorecard/opening-trap")
 def scorecard_opening_trap():
     """The opening trap, a setup followed on paper for 14 coin stocks: how its
-    trades did since it is followed and in the test before, whether it holds,
-    and the latest trades (src/scanner/opening_trap.py). It sends no alert."""
+    trades did since it is followed and in the two tests before, whether its
+    first 60 sessions pass, and the latest trades (src/scanner/opening_trap.py).
+    It sends no alert."""
     from src.scanner import opening_trap
     return opening_trap.view()
 

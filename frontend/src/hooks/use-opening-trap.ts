@@ -28,18 +28,31 @@ export interface TrapTrade {
   pct: number;
 }
 
+/** The rule on the prices of past sessions. */
+export interface TrapTest {
+  from: string;
+  to: string;
+  sessions: number;
+  all: TrapStats;
+  clsk: TrapStats;
+}
+
 export interface OpeningTrap {
   ok: boolean;
   since: string;
   needed: number;
   costs_pct: number;
   stocks: string[];
-  tested: { from: string; to: string; sessions: number; all: TrapStats; clsk: TrapStats };
+  /** the 60 sessions it was picked for */
+  tested: TrapTest;
+  /** every session before those, and what share of its stretches of `needed` sessions pass, which is luck; a server from
+   *  before 2026-12-28 does not send it */
+  long?: TrapTest & { pass_pct: number };
   sessions: number;
   latest: string | null;
   /** sessions that are over and not on record yet; null while the exchange's calendar cannot be read */
   waiting: string[] | null;
-  /** the first `needed` sessions, judged once; null until they are over */
+  /** the first `needed` sessions, judged once, `holds` if they pass; null until they are over */
   judged: { holds: boolean; avg_pct: number | null; give_pct: number | null } | null;
   all: TrapStats | null;
   clsk: TrapStats | null;

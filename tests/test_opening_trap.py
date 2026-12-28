@@ -6,6 +6,7 @@ import inspect
 import json
 import math
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -635,17 +636,24 @@ def test_sixty_sessions_with_hardly_a_trade_prove_nothing():
     assert ot.verdict([]) is None
 
 
-def test_what_the_test_said_is_what_these_figures_are_made_of():
-    """The same shape as the live ones, and enough to have been worth following: above twice its standard error and the costs."""
-    for who in ("all", "clsk"):
-        t = ot.TESTED[who]
-        assert set(t) == set(ot.stats(of(4, 1.0))) and t["goal"] + t["stop"] + t["time"] == t["n"]
+def test_what_the_tests_said_is_what_these_figures_are_made_of():
+    """The same shape as the live ones. The short test was enough to follow it: above twice its standard error and the costs.
+    The long one, of every session before, found nothing: the card's "It does not work" is made for these figures."""
+    for test in (ot.TESTED, ot.LONG):
+        for t in (test["all"], test["clsk"]):
+            assert set(t) == set(ot.stats(of(4, 1.0))) and t["goal"] + t["stop"] + t["time"] == t["n"]
+        assert test["clsk"]["n"] < test["all"]["n"] <= test["sessions"] * len(ot.COINS)
     assert ot.TESTED["sessions"] == ot.NEEDED and ot.TESTED["all"]["avg_pct"] > max(ot.TESTED["all"]["give_pct"], ot.COSTS)
+    assert all(abs(t["avg_pct"]) < t["give_pct"] for t in (ot.LONG["all"], ot.LONG["clsk"]))
+    assert ot.LONG["from"] < ot.LONG["to"] < ot.TESTED["from"] < ot.TESTED["to"] < str(ot.SINCE)
+    assert 0.95 < ot.LONG["sessions"] / len(pd.bdate_range(ot.LONG["from"], ot.LONG["to"])) < 0.97        # nine or ten holidays a year
+    passed, stretches = map(int, re.search(r"(\d+) of the (\d+) stretches of 60 sessions in LONG pass", ot.__doc__).groups())
+    assert stretches == ot.LONG["sessions"] - ot.NEEDED + 1 and ot.LONG["pass_pct"] == round(100 * passed / stretches) == 2
 
 
 def test_the_page_before_the_first_session(env):
     env.at(MONDAY, 8)
-    assert env.view() == {"ok": True, "since": "2026-12-28", "needed": 60, "costs_pct": 0.2, "stocks": list(ot.COINS), "tested": ot.TESTED,
+    assert env.view() == {"ok": True, "since": "2026-12-28", "needed": 60, "costs_pct": 0.2, "stocks": list(ot.COINS), "tested": ot.TESTED, "long": ot.LONG,
                          "sessions": 0, "latest": None, "waiting": [], "judged": None, "all": None, "clsk": None, "trades": []}
 
 
@@ -677,7 +685,7 @@ def test_the_page_after_sixty_sessions(env):
 
 def test_a_spoiled_record_does_not_break_the_page(env):
     env.redis.data[ot.KEY] = json.dumps([{"id": "2026-12-28", "date": "2026-12-28"}])
-    assert ot.view()["ok"] is False and ot.view()["tested"] == ot.TESTED
+    assert ot.view()["ok"] is False and (ot.view()["tested"], ot.view()["long"]) == (ot.TESTED, ot.LONG)
 
 
 def test_without_redis_it_is_kept_in_memory(env, monkeypatch):

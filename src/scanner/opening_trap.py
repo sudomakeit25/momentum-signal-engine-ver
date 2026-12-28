@@ -1,5 +1,5 @@
-"""The opening trap, followed on paper to find out whether it is real. It sends
-no alert and nothing trades on it.
+"""The opening trap, followed on paper. It does not work: over almost six years
+it made nothing (LONG). It sends no alert and nothing trades on it.
 
 The rule, for the COINS stocks on 5-minute bars, New York time:
 - The first 15 minutes span at least LEAST of the stock's usual day (its true
@@ -11,13 +11,17 @@ The rule, for the COINS stocks on 5-minute bars, New York time:
 - Out at the furthest price it had reached (the stop), at the other side of
   the first 15 minutes (the goal), or at 11:00.
 
-Why on paper: of all the setups of one YouTube channel, tested on 2026-12-27,
+Why it is here: of all the setups of one YouTube channel, tested on 2026-12-27,
 it alone gave something, on the 60 sessions to 2026-12-24 (TESTED). But it did
 nothing for other stocks, nothing in December, and little when the first
-candle was 5, 10, 20 or 30 minutes long: that is what luck looks like. The
-sessions from SINCE on were in no test. Said before the first of them: it is
-judged once, on the first NEEDED sessions, and holds if their average is above
-zero by more than twice its standard error, and above COSTS (verdict()). What
+candle was 5, 10, 20 or 30 minutes long. That is what luck looks like, and the
+1442 sessions before those agreed (LONG): nothing in any year, for any of the
+stocks, bought or sold short, or with a first candle of another length.
+
+The sessions from SINCE on were in neither test. Said before the first of them:
+they are judged once, on the first NEEDED, and pass if their average is above
+zero by more than twice its standard error, and above COSTS (verdict()). By
+luck alone 28 of the 1383 stretches of 60 sessions in LONG pass that too. What
 comes after is shown, but gives it no second try.
 
 A session is worked out once, from its finished bars. When that is done makes
@@ -59,6 +63,10 @@ SHOWN = 20                              # trades on the page
 TESTED = {"from": "2026-10-01", "to": "2026-12-24", "sessions": 60,            # trade() and stats() on Yahoo's bars of those sessions
           "all": {"n": 433, "won_pct": 48, "avg_pct": 0.44, "give_pct": 0.3, "goal": 86, "stop": 193, "time": 154},
           "clsk": {"n": 25, "won_pct": 60, "avg_pct": 1.13, "give_pct": 0.89, "goal": 9, "stop": 8, "time": 8}}
+LONG = {"from": "2021-01-04", "to": "2026-09-30", "sessions": 1442,            # and on Alpaca's of all sessions before, each stock from its listing on
+        "pass_pct": 2,                  # % of its stretches of NEEDED sessions that pass verdict()
+        "all": {"n": 7966, "won_pct": 35, "avg_pct": 0.01, "give_pct": 0.06, "goal": 1267, "stop": 4419, "time": 2280},
+        "clsk": {"n": 711, "won_pct": 34, "avg_pct": 0.02, "give_pct": 0.14, "goal": 117, "stop": 387, "time": 207}}
 
 _lock = threading.Lock()                # one run at a time
 _making = threading.Lock()              # and one store
@@ -260,7 +268,7 @@ def _trades(records: list[dict]) -> list[dict]:
 
 
 def verdict(records: list[dict]) -> dict | None:
-    """Whether it holds on its first NEEDED sessions, by the rule set before them (see the top); None until then."""
+    """Whether its first NEEDED sessions pass, by the rule set before them (see the top); None until then."""
     if len(records) < NEEDED:
         return None
     s = stats(_trades(records[:NEEDED])) or {"avg_pct": None, "give_pct": None}
@@ -272,7 +280,7 @@ def view(now: datetime | None = None) -> dict:
     """GET /scorecard/opening-trap. Never raises. "waiting": the sessions that
     are over and not on record, so that a failure is not taken for a quiet
     day; None while the calendar cannot be read, as a holiday would be one."""
-    out = {"ok": True, "since": str(SINCE), "needed": NEEDED, "costs_pct": COSTS, "stocks": list(COINS), "tested": TESTED,
+    out = {"ok": True, "since": str(SINCE), "needed": NEEDED, "costs_pct": COSTS, "stocks": list(COINS), "tested": TESTED, "long": LONG,
            "sessions": 0, "latest": None, "waiting": [], "judged": None, "all": None, "clsk": None, "trades": []}
     try:
         records = _records()
