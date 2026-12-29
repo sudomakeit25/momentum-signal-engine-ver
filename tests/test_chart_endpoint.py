@@ -159,6 +159,121 @@ class TestAShortView:
         assert seen[1][0] == len(window(world, 200)) and seen[1][1] is not None
 
 
+def ending(*closes):
+    """A stock flat at 100, then these closes."""
+    df = history()
+    df["close"] = [100.0] * (len(df) - len(closes)) + list(closes)
+    df["open"], df["high"], df["low"] = df["close"], df["close"] * 1.01, df["close"] * 0.99
+    return df
+
+
+def signal(symbol, side, confidence, df):
+    from src.data.models import Signal
+    return Signal(symbol=symbol, action=side, setup_type="breakout", entry=90, stop_loss=85, target=100, rr_ratio=2,
+                  confidence=confidence, timestamp=df.index[-1])
+
+
+class TestASellOnTheDayItStarts:
+    """A stock under its trailing stop gave a SELL every day: on half of all
+    days over 34 stocks and funds, for up to 62 in a row."""
+
+    def shown(self, api, *closes):
+        client, world = api
+        world["stock"] = ending(*closes)
+        scan = [s.action.value for s in generate_signals(window(world, 200), "AMD")]
+        return [s["action"] for s in client.get("/chart/AMD").json()["signals"]], scan
+
+    @pytest.mark.parametrize("closes, starts", [
+        ((90.0,), True),                              # the first close under the stop
+        ((90.0, 90.0), False), ((90.0, 89.0, 88.0), False), ((90.0,) * 12, False),
+        ((90.0, 99.0, 90.0), True),                   # over it for a day: it starts again
+        ((90.0, 90.0, 99.0, 90.0), True),
+        ((90.0, 100.0, 90.0), False),                 # a SELL that day too, by another rule (RSI divergence)
+    ])
+    def test_the_chart_has_it_on_that_day_and_the_scan_on_every_day(self, api, closes, starts):
+        chart, scan = self.shown(api, *closes)
+        assert "SELL" in scan
+        assert ("SELL" in chart) is starts
+        assert chart == (scan if starts else [])
+
+    def test_no_sell_over_the_stop(self, api):
+        assert self.shown(api) == ([], [])
+        chart, scan = self.shown(api, 90.0, 100.0)
+        assert chart == scan and "SELL" not in scan
+
+    @pytest.mark.parametrize("before, now, chart", [
+        ([], ["SELL"], ["SELL"]),
+        (["BUY"], ["SELL"], ["SELL"]),            # a stronger BUY held it back the day before: it starts today
+        (["SELL"], ["SELL"], []),
+        (["SELL"], ["SELL", "SELL"], []),         # a second rule joins in: no second alert goes out either
+        (["SELL"], ["BUY"], ["BUY"]), (["SELL"], [], []),
+        (["BUY"], ["BUY"], ["BUY"]), ([], ["BUY", "BUY"], ["BUY", "BUY"]), ([], [], []),
+    ])
+    def test_it_goes_by_what_the_scan_gave_the_day_before(self, api, monkeypatch, before, now, chart):
+        client, world = api
+        days = window(world, 200).index
+        asked = []
+
+        def scan(df, symbol):
+            asked.append((df.index[0], df.index[-1]))
+            return [signal(symbol, side, 0.7, df) for side in (now if df.index[-1] == days[-1] else before)]
+        monkeypatch.setattr(routes, "generate_signals", scan)
+        assert [s["action"] for s in client.get("/chart/AMD").json()["signals"]] == chart
+        assert asked == [(days[0], days[-1]), (days[0], days[-2])][:2 if "SELL" in now else 1]
+
+    def test_a_sell_after_a_day_a_stronger_buy_won(self, api, monkeypatch):
+        """Under the stop on both days, but the scan said BUY on the first:
+        the SELL and its alert come on the second (NVDA, 2026-10-27)."""
+        from src.signals import generator
+        monkeypatch.setattr(generator, "_buy_signals", lambda df, symbol: (
+            [signal(symbol, "BUY", 0.95, df)] if len(df) == len(window(api[1], 200)) - 1 else []))
+        assert self.shown(api, 90.0, 90.0) == (["SELL"], ["SELL"])
+
+    @pytest.mark.parametrize("confidence, chart", [(0.6, []), (0.95, ["BUY"])])
+    def test_a_sell_that_is_not_shown_still_holds_back_a_weaker_buy(self, api, monkeypatch, confidence, chart):
+        """As in the daily scan: no BUY on the page that no alert would give."""
+        from src.signals import generator
+        monkeypatch.setattr(generator, "_buy_signals", lambda df, symbol: (
+            [signal(symbol, "BUY", confidence, df)] if len(df) == len(window(api[1], 200)) else []))
+        got, scan = self.shown(api, 90.0, 90.0)
+        assert got == chart and scan == (chart or ["SELL"])
+
+    def test_the_page_has_a_sell_on_the_days_its_alert_goes_out(self):
+        """The rule the alerts go by, on real prices (with no minimum
+        confidence): a key is sent when the day before did not leave it on
+        the record."""
+        from src.main import _daily_keys, _new_daily_signals
+        from tests.test_index_outlook import real
+        from tests.test_price_levels import sndk_ten_days_on
+        started = standing = after_a_buy = 0
+        for symbol, df in (("SNDK", sndk_ten_days_on()), ("SPY", real("SPY")), ("QQQ", real("QQQ"))):
+            before = None
+            for left in range(45, -1, -1):
+                days = df.iloc[:len(df) - left].iloc[-137:]
+                scan = generate_signals(days, symbol)
+                if before is not None:
+                    record = _daily_keys(before) | {"OTHER:BUY"}
+                    sent = [s for s in _new_daily_signals(scan, record) if s.action.value == "SELL"]
+                    shown = [s for s in routes._signals_to_show(days, symbol) if s.action.value == "SELL"]
+                    assert bool(shown) is bool(sent), (symbol, days.index[-1])
+                    started += bool(sent)
+                    standing += not sent and any(s.action.value == "SELL" for s in scan)
+                    after_a_buy += bool(sent) and any(s.action.value == "BUY" for s in before)
+                before = scan
+        assert started >= 5 and standing >= 20 and after_a_buy >= 1          # it had something to look at
+
+    def test_sndk_in_december(self):
+        """Under its stop from December 22 on: one SELL, not four."""
+        from tests.test_price_levels import sndk_ten_days_on
+        df = sndk_ten_days_on()
+        scan, page = [], []
+        for left in range(7, -1, -1):
+            days = df.iloc[:len(df) - left]
+            for got, found in ((scan, generate_signals(days, "SNDK")), (page, routes._signals_to_show(days, "SNDK"))):
+                got += [str(days.index[-1])[:10]] * any(s.action.value == "SELL" for s in found)
+        assert scan == ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-28"] and page == ["2026-12-22"]
+
+
 class TestInView:
     def test_times_with_and_without_a_zone(self):
         first = pd.Timestamp("2026-12-01T05:00:00Z")

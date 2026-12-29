@@ -176,7 +176,9 @@ export default function GuidePage() {
           <Field name="ATR Trailing Stop">
             Price drops below the ATR-based trailing stop. This is a trend
             protection mechanism&mdash;when the stop is hit, the uptrend is
-            likely over. Highest-confidence sell signal (70%).
+            likely over. Highest-confidence sell signal (70%). The chart page
+            shows a sell signal on the day it starts, not on every day the
+            price stays below.
           </Field>
           <Field name="EMA Crossunder">
             The 9-period EMA crosses below the 21-period EMA, indicating the

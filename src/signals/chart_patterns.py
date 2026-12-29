@@ -4,6 +4,19 @@ import numpy as np
 import pandas as pd
 
 from src.signals.support_resistance import find_pivot_highs, find_pivot_lows
+from src.signals.trendlines import DIP_CLOSES, allowance, through
+
+
+def _side(closes, swings: list[dict], floor: bool, by: float) -> tuple[bool, bool]:
+    """One side of a triangle or wedge, the line from its first swing to its
+    last: (has the price crossed it between the two, has it closed through it
+    since). `floor`: the side under the price, else the one above it; `by`:
+    see trendlines.allowance."""
+    a, b = swings[0], swings[-1]
+    slope = (b["price"] - a["price"]) / (b["index"] - a["index"])
+    out = through(closes, slope, a["price"] - slope * a["index"], floor, a["index"], len(closes) - 1, by)
+    between = b["index"] - a["index"] + 1
+    return bool(out[:between].sum() > DIP_CLOSES), bool(out[between:].any())
 
 
 def detect_head_and_shoulders(df: pd.DataFrame) -> list[dict]:
@@ -248,7 +261,11 @@ def detect_double_bottom(df: pd.DataFrame, tolerance: float = 0.03) -> list[dict
 def detect_triangle(df: pd.DataFrame) -> list[dict]:
     """Detect ascending, descending, or symmetrical triangle.
 
-    Scans multiple window sizes to find triangles at different scales.
+    Scans multiple window sizes to find triangles at different scales. Not
+    one whose sloping side the price has crossed or closed through: SNDK,
+    2026-12-28, a "symmetrical triangle" with the price under its rising
+    support. (A flat side is the breakout level: a close beyond it confirms
+    the pattern.)
     """
     if len(df) < 40:
         return []
@@ -256,6 +273,7 @@ def detect_triangle(df: pd.DataFrame) -> list[dict]:
     results = []
     # Scan at multiple window sizes to catch triangles at different scales
     windows = [w for w in [30, 50, 70] if w < len(df) - 10]
+    by = allowance(df)
 
     for window in windows:
         recent_df = df.iloc[-window:]
@@ -297,6 +315,11 @@ def detect_triangle(df: pd.DataFrame) -> list[dict]:
             bias = "neutral"
             description = "Symmetrical Triangle: converging highs and lows. Breakout direction uncertain."
         else:
+            continue
+
+        ceiling_gone = any(_side(recent_df["close"], highs, floor=False, by=by))
+        floor_gone = any(_side(recent_df["close"], lows, floor=True, by=by))
+        if (ceiling_gone and pattern_type != "ascending_triangle") or (floor_gone and pattern_type != "descending_triangle"):
             continue
 
         # Skip if we already found this triangle type
@@ -418,13 +441,17 @@ def detect_cup_and_handle(df: pd.DataFrame) -> list[dict]:
 def detect_wedge(df: pd.DataFrame) -> list[dict]:
     """Detect rising wedge (bearish) or falling wedge (bullish).
 
-    Scans multiple window sizes.
+    Scans multiple window sizes. Not one whose sides the price has crossed,
+    nor one it has left the wrong way (a falling wedge through its floor, a
+    rising one through its ceiling): SNDK, 2026-12-28, a falling wedge with
+    five November closes under its floor, one of them 19% under.
     """
     if len(df) < 30:
         return []
 
     results = []
     found_types: set[str] = set()
+    by = allowance(df)
 
     for window in [30, 40, 55]:
         if window >= len(df) - 10:
@@ -441,6 +468,11 @@ def detect_wedge(df: pd.DataFrame) -> list[dict]:
         high_prices = np.array([p["price"] for p in highs])
         low_indices = np.array([p["index"] for p in lows])
         low_prices = np.array([p["price"] for p in lows])
+
+        ceiling_crossed, ceiling_broken = _side(recent_df["close"], highs, floor=False, by=by)
+        floor_crossed, floor_broken = _side(recent_df["close"], lows, floor=True, by=by)
+        if ceiling_crossed or floor_crossed:
+            continue
 
         high_slope, high_icpt = np.polyfit(high_indices, high_prices, 1)
         low_slope, low_icpt = np.polyfit(low_indices, low_prices, 1)
@@ -459,7 +491,8 @@ def detect_wedge(df: pd.DataFrame) -> list[dict]:
         l_pct = low_slope / avg_price
 
         # Rising wedge
-        if h_pct > 0.0003 and l_pct > 0.0003 and l_pct > h_pct and "rising_wedge" not in found_types and height > 0:
+        if (h_pct > 0.0003 and l_pct > 0.0003 and l_pct > h_pct and "rising_wedge" not in found_types and height > 0
+                and not ceiling_broken):
             target = max(last_higher_low - height, 0.01)
             found_types.add("rising_wedge")
             results.append({
@@ -480,7 +513,8 @@ def detect_wedge(df: pd.DataFrame) -> list[dict]:
             })
 
         # Falling wedge
-        if h_pct < -0.0003 and l_pct < -0.0003 and h_pct < l_pct and "falling_wedge" not in found_types and height > 0:
+        if (h_pct < -0.0003 and l_pct < -0.0003 and h_pct < l_pct and "falling_wedge" not in found_types and height > 0
+                and not floor_broken):
             target = last_lower_high + height
             found_types.add("falling_wedge")
             results.append({

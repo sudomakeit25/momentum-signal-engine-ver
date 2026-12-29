@@ -29,7 +29,7 @@ _CACHE_TTL_LONG = 600  # 10 min
 
 from src.data.models import (
     BacktestResult, ChartBar, ChartData, ChartPattern, IntradayResult,
-    PositionSize, PriceProjection, ScanResult, Signal,
+    PositionSize, PriceProjection, ScanResult, Signal, SignalAction,
     SupportResistanceLevel, TechnicalAnalysis, TrendLine,
 )
 from src.risk.position_sizer import calculate_position_size
@@ -587,7 +587,8 @@ def chart_data(
     * more history is fetched (CHART_WARMUP_DAYS) and the averages, RSI, MACD
       and ATR are worked out on all of it, then cut to the window shown;
     * the signals are worked out on the daily scan's own window (SCAN_DAYS),
-      so they say what an alert would say whatever window is shown;
+      so they say what an alert would say whatever window is shown, and a
+      SELL shows on the day it starts, as its alert is sent once;
     * a window too short for the analysis gets the scan window's, without
       the lines that start before the first bar shown.
     VWAP stays anchored at the first bar shown, as before."""
@@ -639,7 +640,7 @@ def chart_data(
     # On the scan's window, from the plain bars: generate_signals then works
     # out its own indicators on exactly what the daily scan gives it.
     scan = _since(raw, SCAN_DAYS)
-    signals = generate_signals(scan, symbol)
+    signals = _signals_to_show(scan, symbol)
 
     # Technical analysis: on the window shown when it is long enough,
     # otherwise on the scan's window, keeping what can be drawn in view.
@@ -650,6 +651,21 @@ def chart_data(
         technical_analysis = _compute_technical_analysis(scan, visible_from=df.index[0])
 
     return ChartData(symbol=symbol, bars=bars, signals=signals, technical_analysis=technical_analysis)
+
+
+def _signals_to_show(scan: pd.DataFrame, symbol: str) -> list[Signal]:
+    """The daily scan's signals, a SELL only on the day it starts: the first
+    day the scan gives one. A stock under its trailing stop gives one every
+    day it stays there, on about half of all days. The first day is also the
+    day its alert goes out, unless it was too weak to be sent then (5 of 519
+    alerts on 34 stocks, at the default minimum confidence)."""
+    def is_sell(signal: Signal) -> bool:
+        return signal.action == SignalAction.SELL
+
+    signals = generate_signals(scan, symbol)
+    if any(map(is_sell, signals)) and any(map(is_sell, generate_signals(scan.iloc[:-1], symbol))):
+        return [s for s in signals if not is_sell(s)]
+    return signals
 
 
 def _safe_round(val, decimals=2):

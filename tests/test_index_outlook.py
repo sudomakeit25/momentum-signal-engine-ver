@@ -160,21 +160,37 @@ class TestTheRealCaseOf24December:
         said = card["reading"][2]
         assert "31.3 on Dec 15" in said and "$685.53 on Dec 16" in said and "31.3 on Dec 16" not in said
 
-    def test_the_downtrend_line_is_the_nearest_level_above(self):
+    def test_the_nearest_levels(self):
         levels = real_card("SPY")["levels"]
         assert [(x["price"], x["label"], x["distance_pct"]) for x in levels["above"]] == [
-            (740.75, "Downtrend line", 0.07), (748.07, "20-week average", 1.06),
+            (742.96, "Fib 61.8%", 0.37), (748.07, "20-week average", 1.06),
             (752.69, "Resistance level (6 touches)", 1.68)]
+        assert round(684.52 + 0.618 * (779.08 - 684.52), 2) == 742.96
         assert [(x["price"], x["label"], x["distance_pct"]) for x in levels["below"]] == [
             (739.78, "55-day average", -0.06), (732.85, "200-day average", -1.0),
             (732.36, "Support level (4 touches)", -1.06)]
-        assert "5 touches" in levels["above"][0]["reason"]
         # each is how far the close would have to move, an average's too: $740.23 to $748.07 is 1.06%
         assert round((748.07 - 740.23) / 740.23 * 100, 2) == 1.06
         assert round((752.69 - 740.23) / 740.23 * 100, 2) == 1.68
         # an average's own row is the same gap as a share of the average: the close is 1.05% under $748.07
         own = {a["name"]: a["distance_pct"] for a in real_card("SPY")["averages"]}
         assert (own["20-week"], own["55-day"], own["200-day"]) == (-1.05, 0.06, 1.01)
+
+    def test_a_line_the_price_was_past_for_weeks_is_no_level(self):
+        """The card had a "Downtrend line at $740.75" as the nearest level:
+        29 of the 78 closes since August stood above it, by up to 2.1% (the
+        S&P moved 1.7% a day). The Nasdaq 100's two had 41 of 116 and 34 of
+        68, by up to 8%."""
+        from src.signals import trendlines as tl
+        for symbol, now, past, bars, most in (("SPY", 740.75, 29, 78, 2.1), ("QQQ", 672.63, 41, 116, 7.9),
+                                              ("QQQ", 663.58, 34, 68, 7.8)):
+            df = real(symbol).loc["2026-06-08":]
+            (x,) = [x for x in tl._candidates(df, "downtrend") if round(tl.line_value(x, len(df) - 1), 2) == now]
+            over = [df["close"].iloc[i] / tl.line_value(x, i) - 1 for i in range(x["start_idx"], x["last_touch_idx"] + 1)]
+            assert (sum(o > 0 for o in over), len(over), round(max(over) * 100, 1)) == (past, bars, most)
+            assert x["crossed"]
+            card = real_card(symbol)["levels"]
+            assert now not in [level["price"] for level in card["above"] + card["below"]]
 
     def test_what_the_card_says(self):
         assert real_card("SPY")["reading"] == [
@@ -183,7 +199,7 @@ class TestTheRealCaseOf24December:
             "Double Bottom: confirmed by a close above $738.91. Its measured target is $792.79, 7.1% above the close.",
             "RSI is 57.5. It made a higher low (24.9 on Nov 20, then 31.3 on Dec 15) while the price made an equal "
             "low ($684.52 on Nov 20, then $685.53 on Dec 16): a bullish divergence.",
-            "Nearest level above: Downtrend line at $740.75 (0.07% away). Nearest below: 55-day average at $739.78 "
+            "Nearest level above: Fib 61.8% at $742.96 (0.37% away). Nearest below: 55-day average at $739.78 "
             "(0.06% away).",
         ]
 
@@ -1636,7 +1652,7 @@ class TestTheRoute:
         assert [(p["type"], p["level"], p["target"], p["confirmed"], p["so_far"]) for p in spy["patterns"]] == [
             ("double_bottom", 738.91, 792.79, True, False), ("falling_wedge", 738.91, 790.72, True, False)]
         assert (spy["rsi"]["value"], spy["rsi"]["divergence"]["kind"]) == (57.5, "bullish")
-        assert [x["price"] for x in spy["levels"]["above"]][:2] == [740.75, 748.07]
+        assert [x["price"] for x in spy["levels"]["above"]][:2] == [742.96, 748.07]
         assert [(p["type"], p["confirmed"]) for p in cards[1]["patterns"]] == [
             ("falling_wedge", True), ("inverse_head_and_shoulders", False)]
 

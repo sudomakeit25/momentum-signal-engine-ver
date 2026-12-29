@@ -95,7 +95,7 @@ def project_price_zones(
     """All levels, nearest the price first, at most MAX_LEVELS. Each is
     {price, kind, label, reason, projection_type, confidence: None,
     estimated_days: None}."""
-    from src.signals.trendlines import line_value
+    from src.signals.trendlines import allowance, line_value
     last_close = float(df["close"].iloc[-1])
     last_idx = len(df) - 1
     confirmed_targets, breaks, watch, lines = [], [], [], []
@@ -128,8 +128,10 @@ def project_price_zones(
                                  f"the line, now ${b['value_now']:.2f}, often turns into resistance"))
 
     # 3. Trendlines still holding, where they are now (not a target). A line
-    # counts as broken only 3% through, so one can sit just on the other side
-    # of the close: it is being tested, and its kind follows the side it is on.
+    # counts as broken only some way through (see `allowance`), so one can sit
+    # just on the other side of the close: it is being tested, and its kind
+    # follows the side it is on.
+    far = f"{allowance(df) * 100:.1f}".removesuffix(".0") + "%"
     for line in trendline_analysis.get("uptrends", []):
         value = line_value(line, last_idx)
         if value <= 0:
@@ -140,7 +142,7 @@ def project_price_zones(
         else:
             lines.append(_level(value, "resistance", "Uptrend line (tested)",
                                 f"Uptrend line ({line['touches']} touches), now ${value:.2f}, being tested: the close is "
-                                f"just below it, and a close 3% below it breaks it"))
+                                f"just below it, and a close {far} below it breaks it"))
     for line in trendline_analysis.get("downtrends", []):
         value = line_value(line, last_idx)
         if value <= 0:
@@ -151,7 +153,7 @@ def project_price_zones(
         else:
             lines.append(_level(value, "support", "Downtrend line (tested)",
                                 f"Downtrend line ({line['touches']} touches), now ${value:.2f}, being tested: the close is "
-                                f"just above it, and a close 3% above it breaks it"))
+                                f"just above it, and a close {far} above it breaks it"))
 
     # 4. Fibonacci levels
     fibs = fibonacci_levels(df)

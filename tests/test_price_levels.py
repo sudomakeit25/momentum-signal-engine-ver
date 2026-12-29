@@ -1,6 +1,7 @@
-"""The chart's price levels: broken trendlines dropped, patterns confirmed
-before their targets count, Fibonacci levels labelled for what they are
-(src/signals/trendlines.py, chart_patterns.py, price_projection.py)."""
+"""The chart's price levels: broken trendlines dropped, lines and patterns
+the price has crossed dropped, patterns confirmed before their targets count,
+Fibonacci levels labelled for what they are (src/signals/trendlines.py,
+chart_patterns.py, price_projection.py)."""
 
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.api import routes
 from src.signals import chart_patterns as cp
 from src.signals import price_projection as pp
 from src.signals import trendlines as tl
@@ -30,10 +32,29 @@ def sndk():
                         index=pd.to_datetime([b["timestamp"] for b in bars]))
 
 
+def sndk_ten_days_on():
+    """The 137 bars the chart page showed on 2026-12-28."""
+    later = pd.DataFrame(
+        [(91.82, 92.36, 87.69, 91.85, 96975140), (85.25, 86.62, 83.67, 86.34, 84053722),
+         (84.89, 87.91, 84.16, 87.31, 67491339), (86.46, 91.51, 86.44, 87.46, 50833566),
+         (83.40, 88.28, 82.79, 87.70, 71803909)],
+        columns=["open", "high", "low", "close", "volume"],
+        index=pd.to_datetime([f"2026-12-{day}T05:00:00Z" for day in (21, 22, 23, 24, 28)]))
+    return pd.concat([sndk(), later]).iloc[-137:]
+
+
+def swings(*points):
+    """Prices that go straight from one (bar, price) to the next; each bar's
+    high, low and close are the same price."""
+    bars, prices = zip(*points)
+    closes = np.interp(range(bars[-1] + 1), bars, prices)
+    return frame(closes, highs=closes, lows=closes)
+
+
 def line(trend, start_idx, start, end_idx, end):
     slope = (end - start) / (end_idx - start_idx)
     return {"trend_type": trend, "start_idx": start_idx, "end_idx": end_idx, "slope": slope,
-            "intercept": start - slope * start_idx, "touches": 3}
+            "intercept": start - slope * start_idx, "touches": 3, "on_line": 3, "crossed": False}
 
 
 # ---- broken lines
@@ -62,6 +83,313 @@ def test_only_closes_after_the_last_touch_count_and_a_line_through_zero_is_broke
     assert tl.line_value(up, 20) == pytest.approx(120.0)
 
 
+# ---- lines the price has crossed
+
+def _kept_to(trend, at=None, day=0.04):
+    """70 bars, 8% inside a line that three swings touch (bars 10, 30 and 50).
+    `at` puts the close of a bar at a multiple of the line; `day` is the
+    distance from a day's low to its high."""
+    value = 125 - 0.5 * np.arange(70) if trend == "downtrend" else 95 + 0.5 * np.arange(70)
+    closes = value * (0.92 if trend == "downtrend" else 1.08)
+    for bar, times in (at or {}).items():
+        closes[bar] = value[bar] * times
+    highs, lows = closes * (1 + day / 2), closes * (1 - day / 2)
+    touch = [10, 30, 50]
+    if trend == "downtrend":
+        highs[touch] = value[touch]
+    else:
+        lows[touch] = value[touch]
+    return frame(closes, highs=highs, lows=lows)
+
+
+@pytest.mark.parametrize("trend, beyond, side, distances", [("downtrend", 1.005, "above", ("3%", "1.4%", "1.1%")),
+                                                            ("uptrend", 0.995, "below", ("3%", "1.3%", "1%"))])
+def test_the_page_says_how_far_a_close_must_go(trend, beyond, side, distances):
+    """It said 3% on every chart, and the S&P's lines are broken by 1.7%."""
+    for day, far in zip((0.04, 0.008, 0.002), distances):
+        df = _kept_to(trend, {69: beyond}, day=day)
+        assert float(far[:-1]) == round(min(3, _average_range(df) * 100), 1)
+        levels = pp.project_price_zones(df, [], tl.analyze_trendlines(df))
+        (tested,) = [x for x in levels if x["label"] == f"{trend.title()} line (tested)" and "3 touches" in x["reason"]]
+        assert tested["reason"].endswith(f"a close {far} {side} it breaks it")
+        # and that is what breaks it
+        value, by = tested["price"], float(far[:-1]) / 100
+        for more, stays in ((by - 0.001, True), (by + 0.001, False)):
+            after = _kept_to(trend, {69: 1 + more if side == "above" else 1 - more}, day=day)
+            assert any(x["start_idx"] == 10 for x in _shown(after)) is stays, (day, more, value)
+
+
+def _average_range(df):
+    """How far a day goes from low to high on average, its gap counted, one
+    by one, over the last 50 days."""
+    ranges, before = [], None
+    for high, low, close in zip(df["high"], df["low"], df["close"]):
+        ranges.append((max(high, before or high) - min(low, before or low)) / close)
+        before = close
+    return sum(ranges[-50:]) / len(ranges[-50:])
+
+
+def _shown(df):
+    a = tl.analyze_trendlines(df)
+    return a["uptrends"] + a["downtrends"]
+
+
+def test_a_close_is_through_a_line_when_far_enough_on_the_wrong_side():
+    closes = [103.0, 103.01, 97.0, 96.99, 100.0]
+    assert list(tl.through(closes, 0.0, 100.0, False, 0, 4, 0.03)) == [False, True, False, False, False]    # a ceiling
+    assert list(tl.through(closes, 0.0, 100.0, True, 0, 4, 0.03)) == [False, False, False, True, False]     # a floor
+    assert list(tl.through(closes, 0.0, 100.0, False, 0, 4, 0.01)) == [True, True, False, False, False]
+    assert list(tl.through(closes, 0.0, 100.0, False, 1, 1, 0.03)) == [True]                                # both ends count
+    assert list(tl.through([100.0] * 3, 10.0, 90.0, True, 1, 2, 0.03)) == [False, True]                     # 100, then 110
+
+
+def test_far_enough_is_3_percent_or_an_average_days_range():
+    def far(closes, highs, lows):
+        return tl.allowance(frame(closes, highs=highs, lows=lows))
+    assert far([100.0] * 4, [100.5] * 4, [99.5] * 4) == pytest.approx(0.01)
+    assert far([100.0] * 4, [103.0] * 4, [97.0] * 4) == 0.03                                 # 6% a day
+    assert far([100.0] * 2, [100.0, 102.0], [100.0, 98.0]) == pytest.approx(0.02)            # 0% and 4%
+    # a gap counts: from the close of 100 to the high of 102, though that day's own low is 101
+    assert far([100.0, 102.0], [100.0, 102.0], [100.0, 101.0]) == pytest.approx(2 / 102 / 2)
+    assert far([102.0, 100.0], [102.0, 101.0], [102.0, 100.0]) == pytest.approx(2 / 100 / 2)
+    assert far([100.0] * 4, [100.0] * 4, [100.0] * 4) == 0
+    assert far([np.nan] * 4, [np.nan] * 4, [np.nan] * 4) == 0.03
+    from tests.test_index_outlook import real
+    assert tl.allowance(real("SPY").iloc[-137:]) == pytest.approx(0.0171, abs=0.0001)
+    assert tl.allowance(sndk()) == 0.03
+
+
+def test_the_average_day_is_that_of_the_last_50():
+    """Quiet since a jump 50 days ago, which counts, and wild before."""
+    closes, half = np.repeat([100.0, 110.0], [201, 50]), np.repeat([0.02, 0.005], [200, 51])
+    df = frame(closes, highs=closes * (1 + half), lows=closes * (1 - half))
+    for bars in (routes.ANALYSIS_MIN_BARS, 137, 251):
+        assert tl.allowance(df.iloc[-bars:]) == pytest.approx((49 * 0.01 + (110 * 1.005 - 100) / 110) / 50)
+
+
+def test_a_line_is_judged_alike_in_every_view_of_the_chart():
+    """With the average over all the bars shown, a line could go when the
+    view was changed (AAPL on 2026-12-15: 2.4% in the 200 day view, 2.3% in
+    the 365 day view)."""
+    from tests.test_index_outlook import real
+
+    def judged(df):
+        return {(trend, df.index[x["start_idx"]], df.index[x["end_idx"]]): (x["crossed"], x["broken_idx"] is None)
+                for trend in ("uptrend", "downtrend") for x in tl._candidates(df, trend)}
+    compared = 0
+    for symbol in ("SPY", "QQQ"):
+        bars = real(symbol)
+        for last in range(len(bars) - 150, len(bars) + 1, 5):
+            short, usual, long = (judged(bars.iloc[last - n:last]) for n in (62, 137, 251))
+            for one, other in ((short, usual), (usual, long)):
+                both = one.keys() & other.keys()
+                assert {x: one[x] for x in both} == {x: other[x] for x in both}, (symbol, last)
+                compared += len(both)
+    assert compared > 1000
+
+
+@pytest.mark.parametrize("trend, beyond", [("downtrend", 1.02), ("uptrend", 0.98)])
+def test_a_quiet_stock_is_held_to_a_smaller_distance(trend, beyond):
+    """2% is a small part of a day for SNDK and two days for the S&P 500."""
+    for bars, change in (((19, 20, 21), "crossed"), ((61,), "broken_idx")):
+        got = []
+        for day in (0.04, 0.002):
+            df = _kept_to(trend, dict.fromkeys(bars, beyond), day=day)
+            (x,) = [x for x in tl._candidates(df, trend) if (x["start_idx"], x["end_idx"]) == (10, 50)]
+            got.append(x[change])
+        assert got == ([False, True] if change == "crossed" else [None, 61])
+
+
+@pytest.mark.parametrize("trend, beyond", [("downtrend", 1.04), ("uptrend", 0.96)])
+@pytest.mark.parametrize("bars, crossed", [
+    ((), False),
+    ((19, 20), False),                         # a dip of two closes, as before
+    ((19, 20, 21), True),
+    ((19, 24, 40), True),                      # three closes, wherever they are
+    ((1, 2, 3, 4), False),                     # before the line starts
+    ((61, 62, 63, 64), False),                 # after its last touch: broken, not crossed
+])
+def test_a_line_with_three_closes_through_it_is_crossed(trend, beyond, bars, crossed):
+    df = _kept_to(trend, dict.fromkeys(bars, beyond))
+    (x,) = [x for x in tl._candidates(df, trend) if (x["start_idx"], x["end_idx"]) == (10, 50)]
+    assert x["crossed"] is crossed
+    assert x["broken_idx"] == (61 if 61 in bars else None)
+    first = {(x["start_idx"], x["end_idx"]) for x in _shown(df)} & {(10, 30), (10, 50)}
+    assert bool(first) is not (crossed or 61 in bars)
+
+
+@pytest.mark.parametrize("trend, near", [("downtrend", 1.029), ("uptrend", 0.971)])
+def test_closes_within_3_percent_do_not_cross_a_lively_stocks_line(trend, near):
+    df = _kept_to(trend, dict.fromkeys(range(18, 24), near))
+    assert not any(x["crossed"] for x in tl._candidates(df, trend))
+
+
+def test_a_crossed_line_gives_way_to_one_the_price_has_kept_to():
+    df = _kept_to("downtrend", dict.fromkeys((19, 20, 21), 1.04))
+    assert (30, 50, 2) in [(x["start_idx"], x["end_idx"], x["touches"]) for x in _shown(df)]
+    with_broken = tl.detect_downtrend_lines(df, drop_broken=False)
+    assert any(x["broken_idx"] for x in with_broken) and not any(x["crossed"] for x in with_broken)
+
+
+@pytest.mark.parametrize("trend, inside, beyond", [("downtrend", 90.0, 110.0), ("uptrend", 110.0, 90.0)])
+def test_a_break_counts_from_the_bar_after_the_last_touch(trend, inside, beyond):
+    level = {**line(trend, 0, 100.0, 4, 100.0), "last_touch_idx": 10}
+    def broken(*bars):
+        return tl.broken_at(level, frame([beyond if i in bars else inside for i in range(20)]))
+    assert broken() is None and broken(3, 9, 10) is None
+    assert broken(10, 11) == 11 and broken(12, 15) == 12 and broken(19) == 19
+
+
+@pytest.mark.parametrize("trend, beyond", [("downtrend", 1.05), ("uptrend", 0.95)])
+def test_a_break_is_news_only_of_a_line_the_price_had_kept_to(trend, beyond):
+    broke = dict.fromkeys(range(65, 70), beyond)
+    (b,) = tl.analyze_trendlines(_kept_to(trend, broke))["recent_breaks"]
+    assert (b["trend_type"], b["touches"], b["broken_idx"]) == (trend, 3, 65)
+    crossed_before = {**broke, **dict.fromkeys((19, 20, 21), beyond)}
+    assert tl.analyze_trendlines(_kept_to(trend, crossed_before))["recent_breaks"] == []
+
+
+def test_touches_count_from_where_a_line_starts():
+    lines = {(x["start_idx"], x["end_idx"]): x for x in tl._candidates(_kept_to("downtrend"), "downtrend")}
+    assert (lines[10, 50]["touches"], lines[10, 50]["on_line"]) == (3, 3)
+    assert (lines[30, 50]["touches"], lines[30, 50]["on_line"]) == (2, 3)       # bar 10 is on it, before its start
+
+
+def test_the_trend_label_reads_the_lines_as_it_always_did(monkeypatch):
+    def label(*downs, df=frame([100.0] * 60)):
+        monkeypatch.setattr(tl, "_candidates", lambda d, trend, *a: [dict(x) for x in downs] if trend == "downtrend" else [])
+        a = tl.analyze_trendlines(df)
+        return a["dominant_trend"], len(a["downtrends"])
+    fresh = line("downtrend", 20, 180.0, 50, 150.0)
+    assert label({**fresh, "broken_idx": None}) == ("bearish", 1)
+    assert label({**fresh, "broken_idx": None, "crossed": True}) == ("bearish", 0)      # not shown, still a lower high
+    # not shown once a close is through it, but no longer a lower high only when that is by over 3% (it stands at $141 by bar 59)
+    assert label({**fresh, "broken_idx": 55}, df=frame([100.0] * 55 + [145.0] * 5, highs=[150] * 60)) == ("bearish", 0)
+    assert label({**fresh, "broken_idx": 55}, df=frame([100.0] * 55 + [145.5] * 5, highs=[150] * 60)) == ("neutral", 0)
+    # three older lines with more swings on them, some from before their start, still come first for the label
+    older = [{**line("downtrend", 0, a, 20, b), "touches": 2, "on_line": 5, "broken_idx": None}
+             for a, b in ((300.0, 260.0), (200.0, 190.0), (400.0, 340.0))]
+    assert label(*older, {**fresh, "broken_idx": None}) == ("neutral", 3)
+    at_the_edge = {**fresh, "broken_idx": None, "end_idx": 40}
+    assert label(at_the_edge) == ("bearish", 1) and label({**at_the_edge, "end_idx": 39}) == ("neutral", 1)
+
+
+def _walk(seed, move, n=137):
+    rng = np.random.default_rng(seed)
+    closes = 60 * np.exp(np.cumsum(rng.normal(0, move, n)))
+    return frame(closes, highs=closes * (1 + rng.uniform(0, move, n)), lows=closes * (1 - rng.uniform(0, move, n)))
+
+
+def _out(df, a, b, floor, start, stop):
+    """Closes of bars start to stop - 1 through the line from a to b, counted one by one."""
+    far, count = min(0.03, _average_range(df)), 0
+    for bar in range(start, stop):
+        value = a[1] + (b[1] - a[1]) * (bar - a[0]) / (b[0] - a[0])
+        close = df["close"].iloc[bar]
+        count += close < value * (1 - far) if floor else close > value * (1 + far)
+    return count
+
+
+@pytest.mark.parametrize("move", [0.03, 0.007])                      # a day of SNDK, a day of the S&P 500
+def test_whatever_the_prices_nothing_shown_has_been_crossed(move):
+    lines = sides = left_out = 0
+    for seed in range(40):
+        df = _walk(seed, move)
+        assert (tl.allowance(df) == 0.03) is (move == 0.03)
+        left_out += sum(x["crossed"] for trend in ("uptrend", "downtrend") for x in tl._candidates(df, trend))
+        for x in _shown(df):
+            a, b = (x["start_idx"], x["start_price"]), (x["end_idx"], x["end_price"])
+            floor = x["trend_type"] == "uptrend"
+            assert _out(df, a, b, floor, a[0], x["last_touch_idx"] + 1) <= 2
+            assert _out(df, a, b, floor, x["last_touch_idx"] + 1, len(df)) == 0
+            lines += 1
+        for p in cp.detect_wedge(df) + cp.detect_triangle(df):
+            points = [(df.index.get_loc(pd.Timestamp(q["time"])), q["price"]) for q in p["boundary_points"]]
+            highs = [q for q in points if q[1] == df["high"].iloc[q[0]]]
+            lows = [q for q in points if q[1] == df["low"].iloc[q[0]]]
+            for ends, floor in (((min(highs), max(highs)), False), ((min(lows), max(lows)), True)):
+                flat = p["pattern_type"] == ("descending_triangle" if floor else "ascending_triangle")
+                way_out = p["bias"] == ("bearish" if floor else "bullish")
+                if not flat:
+                    assert _out(df, *ends, floor, ends[0][0], ends[1][0] + 1) <= 2, (seed, p)
+                    assert way_out or _out(df, *ends, floor, ends[1][0] + 1, len(df)) == 0, (seed, p)
+                    sides += 1
+    assert lines > 50 and sides > 25 and left_out > 100              # it had something to look at
+
+
+# ---- wedges and triangles the price has crossed
+
+def _rising_wedge(middle_high=147, middle_low=122, end=((74, 155),)):
+    """Lows of 110, 122, 135 and 146, highs of 140, 147 and 154."""
+    return swings((0, 125), (28, 110), (34, 140), (41, middle_low), (48, middle_high), (55, 135), (62, 154), (68, 146), *end)
+
+
+def _ascending(middle_low=107, end=122, highs=(129, 131, 131, 129)):
+    return swings((0, 115), (28, highs[0]), (34, 100), (41, highs[1]), (48, middle_low), (55, highs[2]), (62, 114),
+                  (68, highs[3]), (74, end))
+
+
+def _descending(middle_high=123, end=108, lows=(101, 99, 99, 101)):
+    return swings((0, 115), (28, lows[0]), (34, 130), (41, lows[1]), (48, middle_high), (55, lows[2]), (62, 116),
+                  (68, lows[3]), (74, end))
+
+
+def _symmetrical(end=115):
+    return swings((0, 115), (28, 135), (34, 95), (41, 131), (48, 100), (55, 127), (62, 105), (68, 123), (74, end))
+
+
+@pytest.mark.parametrize("name, df, shown", [
+    # closes through a side between its first swing and its last: two are a dip, three have crossed it
+    ("falling_wedge", lambda: _falling_wedge(), True),
+    ("falling_wedge", lambda: _falling_wedge(middle_low=96), True),
+    ("falling_wedge", lambda: _falling_wedge(middle_low=95), False),
+    ("falling_wedge", lambda: _falling_wedge(middle_low=96, middle_high=136), True),
+    ("falling_wedge", lambda: _falling_wedge(middle_low=96, middle_high=138), False),
+    ("rising_wedge", lambda: _rising_wedge(), True),
+    ("rising_wedge", lambda: _rising_wedge(middle_high=155), True),
+    ("rising_wedge", lambda: _rising_wedge(middle_high=156), False),
+    ("rising_wedge", lambda: _rising_wedge(middle_high=155, middle_low=114), True),
+    ("rising_wedge", lambda: _rising_wedge(middle_high=155, middle_low=112), False),
+    ("ascending_triangle", lambda: _ascending(), True),
+    ("ascending_triangle", lambda: _ascending(middle_low=99), True),
+    ("ascending_triangle", lambda: _ascending(middle_low=98), False),
+    ("descending_triangle", lambda: _descending(), True),
+    ("descending_triangle", lambda: _descending(middle_high=131), True),
+    ("descending_triangle", lambda: _descending(middle_high=132), False),
+    # one close since, 3% through the side it should not leave by (90, 160, 120, 110; 109.3 and 121.2)
+    ("falling_wedge", lambda: _falling_wedge(end=((74, 87.4),)), True),
+    ("falling_wedge", lambda: _falling_wedge(end=((74, 87.2),)), False),
+    ("rising_wedge", lambda: _rising_wedge(end=((74, 164.7),)), True),
+    ("rising_wedge", lambda: _rising_wedge(end=((74, 164.9),)), False),
+    ("ascending_triangle", lambda: _ascending(end=116.5), True),
+    ("ascending_triangle", lambda: _ascending(end=116.3), False),
+    ("descending_triangle", lambda: _descending(end=113.2), True),
+    ("descending_triangle", lambda: _descending(end=113.4), False),
+    ("symmetrical_triangle", lambda: _symmetrical(end=106.3), True),
+    ("symmetrical_triangle", lambda: _symmetrical(end=105.7), False),
+    ("symmetrical_triangle", lambda: _symmetrical(end=124.5), True),
+    ("symmetrical_triangle", lambda: _symmetrical(end=125.2), False),
+    # out by the side it is waited to leave by, however far
+    ("falling_wedge", lambda: _falling_wedge(end=((71, 97), (74, 112))), True),
+    ("rising_wedge", lambda: _rising_wedge(end=((71, 153), (74, 135))), True),
+    ("ascending_triangle", lambda: _ascending(end=140), True),
+    ("descending_triangle", lambda: _descending(end=90), True),
+    # the flat side is the furthest swing, not a line between two of them
+    ("ascending_triangle", lambda: _ascending(highs=(125, 133, 133, 125)), True),
+    ("descending_triangle", lambda: _descending(lows=(105, 97, 97, 105)), True),
+])
+def test_a_wedge_or_triangle_needs_its_sides(name, df, shown, monkeypatch):
+    monkeypatch.setattr(cp, "allowance", lambda df: 0.03)
+    df = df()
+    assert (name in [p["pattern_type"] for p in cp.detect_all_patterns(df)]) is shown
+
+
+def test_a_shorter_stretch_the_price_kept_to_is_still_found():
+    """The price went over the long wedge's ceiling (from 140), not over the one from the next high on."""
+    wedge = next(p for p in cp.detect_wedge(_falling_wedge(middle_high=138)) if p["pattern_type"] == "falling_wedge")
+    assert wedge["boundary_points"][0]["price"] != 140
+
+
 # ---- the real case: SNDK on 2026-12-18
 
 def test_sndk_broken_uptrend_lines_are_gone():
@@ -73,11 +401,16 @@ def test_sndk_broken_uptrend_lines_are_gone():
     assert all(tl.line_value(x, len(df) - 1) > 190 for x in every)  # the old $191 and $228 "targets"
 
 
-def test_sndk_fresh_break_of_its_downtrend_line():
+def test_sndk_broke_no_line_that_it_had_kept_to():
+    """The page said "Broke above a 3-touch downtrend line on Dec 17": a line
+    from June 22 that it had closed above 32 times before."""
     df = sndk()
-    (b,) = tl.analyze_trendlines(df)["recent_breaks"]
-    assert b["trend_type"] == "downtrend" and b["touches"] == 3
-    assert str(b["broken_time"])[:10] == "2026-12-17" and b["value_now"] == pytest.approx(90.29, abs=0.01)
+    a = tl.analyze_trendlines(df)
+    assert a["recent_breaks"] == []
+    said = [x for x in tl._candidates(df, "downtrend") if x["touches"] >= 3 and x["broken_idx"] == len(df) - 2]
+    assert said and all(x["crossed"] for x in said)
+    assert str(min(x["start_time"] for x in said))[:10] == "2026-06-22"
+    assert a["dominant_trend"] == "bearish"                          # its lower highs are still lower highs
 
 
 def test_sndk_levels():
@@ -85,8 +418,7 @@ def test_sndk_levels():
     levels = pp.project_price_zones(df, cp.detect_all_patterns(df), tl.analyze_trendlines(df))
     by_price = {lv["price"]: lv for lv in levels}
     assert 228.56 not in by_price and 191.68 not in by_price and 74.09 not in by_price
-    assert by_price[90.29]["kind"] == "support" and "often turns into support" in by_price[90.29]["reason"]
-    assert by_price[96.3]["kind"] == "resistance" and "would confirm it; target then $160.77" in by_price[96.3]["reason"]
+    assert 90.29 not in by_price and 96.3 not in by_price            # of a line and a wedge the price had crossed
     assert by_price[153.84]["kind"] == "resistance" and "possible resistance on a bounce" in by_price[153.84]["reason"]
     assert [lv["price"] for lv in levels] == sorted((lv["price"] for lv in levels), key=lambda p: abs(p - 92.32))
     assert all(46.16 <= lv["price"] <= 184.64 for lv in levels) and len(levels) <= pp.MAX_LEVELS
@@ -94,28 +426,46 @@ def test_sndk_levels():
     assert not any(lv["kind"] == "target" for lv in levels)          # nothing confirmed, nothing to aim at
 
 
-def test_sndk_wedge_waits_for_its_last_lower_high():
-    df = sndk()
-    wedge = next(p for p in cp.detect_all_patterns(df) if p["pattern_type"] == "falling_wedge")
-    assert wedge["trigger_price"] == 96.3 and wedge["confirmed"] is False and wedge["target_price"] == 160.77
-    up = df.copy()
-    up.iloc[-1, up.columns.get_loc("close")] = 97.0                  # a close above $96.30
+def test_sndk_after_ten_more_days():
+    """2026-12-28, what the owner saw: a falling wedge with a target of
+    $129.85 though five November closes were under its floor, one of them 19%
+    under; a symmetrical triangle with the price under its rising side; two
+    downtrend lines with the price above them for weeks in between."""
+    from src.api.routes import _compute_technical_analysis
+    ta = _compute_technical_analysis(sndk_ten_days_on())
+    assert ta.patterns == []
+    assert [(t.start_price, t.end_price, t.touches) for t in ta.trendlines] == [(294.3, 238.69, 2), (106.48, 98.44, 2)]
+    assert ta.trend_summary == ("Trend: Bearish. No major chart patterns detected. "
+                                "Key support at $82.11. Key resistance at $101.81.")
+    assert [(p.price, p.label) for p in ta.projections] == [
+        (93.08, "Downtrend line"), (120.66, "Fib 23.6%"), (153.84, "Fib 38.2%")]
+
+
+def _falling_wedge(middle_low=103, middle_high=128, end=((74, 95),)):
+    """Highs of 140, 128, 115 and 104, lows of 110, 103 and 96."""
+    return swings((0, 125), (28, 140), (34, 110), (41, middle_high), (48, middle_low), (55, 115), (62, 96), (68, 104), *end)
+
+
+def test_a_wedge_waits_for_its_last_lower_high():
+    """Not for the best-fit line, which runs through the swings and not along
+    them: SNDK's stood at $75 with its last lower high at $96."""
+    wedge = next(p for p in cp.detect_all_patterns(_falling_wedge()) if p["pattern_type"] == "falling_wedge")
+    assert wedge["trigger_price"] == 104.0 and wedge["confirmed"] is False
+    up = _falling_wedge(end=((71, 97), (74, 104.5)))                 # a close above $104
     wedge = next(p for p in cp.detect_all_patterns(up) if p["pattern_type"] == "falling_wedge")
-    assert wedge["confirmed"] is True
+    assert wedge["trigger_price"] == 104.0 and wedge["confirmed"] is True
     levels = pp.project_price_zones(up, [wedge], {"uptrends": [], "downtrends": [], "recent_breaks": []})
     target = next(lv for lv in levels if lv["kind"] == "target")
-    assert target["price"] == 160.77 and "confirmed, it closed above $96.30" in target["reason"]
+    assert target["price"] == wedge["target_price"] > 104 and "confirmed, it closed above $104.00" in target["reason"]
 
 
 def test_the_route_summary_mentions_the_break():
     from src.api.routes import _compute_technical_analysis
-    ta = _compute_technical_analysis(sndk())
-    assert "Broke above a 3-touch downtrend line on Dec 17." in ta.trend_summary
+    ta = _compute_technical_analysis(_kept_to("downtrend", dict.fromkeys(range(65, 70), 1.05)))
+    assert "Broke above a 3-touch downtrend line on Aug 31." in ta.trend_summary
     assert ta.projections and all(p.kind in ("target", "resistance", "support") and p.confidence is None
                                   for p in ta.projections)
-    assert not any(t.trend_type == "uptrend" for t in ta.trendlines)
-    wedge = next(p for p in ta.patterns if p.pattern_type == "falling_wedge")
-    assert wedge.trigger_price == 96.3 and wedge.confirmed is False
+    assert not any(t.trend_type == "downtrend" for t in ta.trendlines)
 
 
 # ---- patterns confirm before their targets count
