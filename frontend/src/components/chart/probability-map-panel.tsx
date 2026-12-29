@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  useProbabilityMap, useProbabilityMapGaveUp, type LiveRecord, type MapCheck, type ProbabilityMapOk,
+  useProbabilityMap, useProbabilityMapGaveUp, type LiveRecord, type MapCheck, type MapLastSession, type ProbabilityMapOk,
 } from "@/hooks/use-probability-map";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -29,8 +29,12 @@ function day(iso: string): string {
   });
 }
 
-
-
+// A move with as many decimals as it takes to stand on its own side of every level: 4.96 is not "+5.0%".
+function moveText(pct: number, levels: number[]): string {
+  const past = (x: number) => [x !== 0, ...levels.map((l) => Math.abs(x) >= Math.abs(l))].filter(Boolean).length;
+  const digits = [1, 2, 3, 4, 5, 6].find((n) => past(Number(pct.toFixed(n))) === past(pct)) ?? 7;
+  return `${pct > 0 ? "+" : ""}${pct.toFixed(digits)}%`;
+}
 
 // Cell shading: stronger for higher odds; green above the price, red below.
 function shade(p: number | null, up: boolean): React.CSSProperties {
@@ -140,6 +144,66 @@ function Grid({ d }: { d: ProbabilityMapOk }) {
           {below.map(row)}
         </TableBody>
       </Table>
+    </div>
+  );
+}
+
+// What the map said for the last finished session, and what that session did.
+function LastSession({ s, symbol }: { s: MapLastSession; symbol: string }) {
+  // Down to up, as on a scale. 20% and 30% in one day are rare: shown when they came.
+  const levels = [...s.rows].reverse().filter((r) => Math.abs(r.level_pct) <= 10 || r.came);
+  const big = s.big_day;
+  const move = (pct: number) => moveText(pct, s.rows.map((r) => r.level_pct));
+  return (
+    <div data-part="last-session" className="space-y-2 rounded border border-zinc-800 bg-zinc-950/40 p-3 text-xs">
+      <div className="font-medium text-zinc-300">What it said for {day(s.date)}, and what happened</div>
+      <Table>
+        <TableHeader>
+          <TableRow className="border-zinc-800">
+            <TableHead className="h-7 px-1 text-xs text-zinc-500">Reached</TableHead>
+            {levels.map((r) => (
+              <TableHead key={r.level_pct} className={cn("h-7 px-0.5 text-center text-xs", r.level_pct > 0 ? "text-emerald-400" : "text-red-400")}>
+                {r.level_pct > 0 ? "+" : ""}{r.level_pct}%
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow className="border-zinc-800/60">
+            <TableCell className="px-1 py-1.5 text-xs text-zinc-400">It said</TableCell>
+            {levels.map((r) => (
+              <TableCell
+                key={r.level_pct}
+                className="px-0.5 py-1.5 text-center tabular-nums text-zinc-100"
+                style={shade(r.said, r.level_pct > 0)}
+                title={`Usual for ${symbol}: ${odds(r.usual)}`}
+              >
+                {odds(r.said)}
+              </TableCell>
+            ))}
+          </TableRow>
+          <TableRow className="border-zinc-800/60">
+            <TableCell className="px-1 py-1.5 text-xs text-zinc-400">It happened</TableCell>
+            {levels.map((r) => (
+              <TableCell
+                key={r.level_pct}
+                className={cn("px-0.5 py-1.5 text-center", r.came ? (r.level_pct > 0 ? "font-semibold text-emerald-400" : "font-semibold text-red-400") : "text-zinc-500")}
+              >
+                {r.came ? "yes" : "no"}
+              </TableCell>
+            ))}
+          </TableRow>
+        </TableBody>
+      </Table>
+      <p className="text-zinc-400">
+        {symbol} closed {move(s.close_pct)} at {price(s.close)}. Its high was {move(s.high_pct)} and its low {move(s.low_pct)}, from the{" "}
+        {day(s.from)} close of {price(s.from_close)}. For a close 10% or more away the map said up {odds(big.up)}, down {odds(big.down)}:{" "}
+        {big.came ? `it closed ${big.came} that much` : "neither came"}.
+      </p>
+      <p className="text-zinc-500">
+        These odds were {s.saved ? "saved after" : "worked out later, from what was known at"} the {day(s.from)} close. One day cannot show
+        whether they are right.
+      </p>
     </div>
   );
 }
@@ -319,6 +383,7 @@ export function ProbabilityMapPanel({ symbol }: { symbol: string }) {
             </p>
           )}
 
+          {data.last_session && <LastSession s={data.last_session} symbol={data.symbol} />}
           {data.calibration && <Check c={data.calibration} symbol={data.symbol} />}
 
           <Live live={data.live} symbol={data.symbol} />
@@ -326,8 +391,8 @@ export function ProbabilityMapPanel({ symbol }: { symbol: string }) {
 
           <p className="text-xs text-zinc-500">
             Shares of past sessions, scaled to current volatility. Reaching a level means trading at or beyond it
-            during regular hours at some point in the window; hover a cell for the stock&apos;s usual odds. Not a
-            forecast of direction and not advice: news, earnings and halts are not modeled, and multi-day windows
+            during regular hours at some point in the window; hover a cell for the stock&apos;s usual odds. Past prices
+            are adjusted for splits and dividends. Not a forecast of direction and not advice: news, earnings and halts are not modeled, and multi-day windows
             overlap, so the check has fewer independent cases than its counts suggest.
           </p>
         </>

@@ -464,6 +464,24 @@ def live_for(symbol: str) -> dict | None:
     return {**out, **summarize(st, MIN_DAYS_STOCK)} if st else {**out, "days": None}
 
 
+def as_saved(symbol: str, last: dict | None) -> dict | None:
+    """A map's last session (probability_map.last_session) with the odds
+    saved after the close it counts from, when this stock is in that
+    session's tables; otherwise as it came. Raises when the tables cannot
+    be read."""
+    if not last:
+        return last
+    rec = ((_get(snap_key(last["from"])) or {}).get("symbols") or {}).get(symbol.upper())
+    if not rec:
+        return last
+    one = pm.HORIZONS.index(1)
+    share = lambda bp: None if bp is None else int(bp) / 1e4        # int() refuses a NaN
+    rows = [{**r, "said": share(o[one]), "usual": share(u[one])}
+            for r, o, u in zip(last["rows"], rec["o"], rec["u"], strict=True)]
+    big = {**last["big_day"], "up": share(rec["b"][0]), "down": share(rec["b"][1])}
+    return {**last, "rows": rows, "big_day": big, "saved": True}
+
+
 def report() -> dict:
     """The pooled record for the Scorecard page. Never raises."""
     global _report_cache

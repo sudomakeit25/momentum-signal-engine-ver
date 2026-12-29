@@ -72,6 +72,21 @@ export type LiveRecord =
   | ({ since: string; last_saved: string } & LiveSummary)
   | { since: string; last_saved: string; days: null };
 
+// The last finished session beside the odds given after the close before it.
+export interface MapLastSession {
+  date: string;
+  from: string; // the close the odds and the moves count from
+  from_close: number;
+  close: number;
+  high_pct: number;
+  low_pct: number;
+  close_pct: number;
+  // from +30% down to -30%, as in the grid; came: it traded at or beyond the level
+  rows: { level_pct: number; said: number | null; usual: number | null; came: boolean }[];
+  big_day: { up: number | null; down: number | null; came: "up" | "down" | null }; // a close that far away
+  saved: boolean; // the odds are the ones saved after that close; if not, worked out later from what was known then
+}
+
 export interface ProbabilityMapOk {
   symbol: string;
   data_ok: true;
@@ -101,6 +116,7 @@ export interface ProbabilityMapOk {
     down: number;
     cases: number;
   } | null;
+  last_session?: MapLastSession | null; // a server from before it existed does not send it
   calibration: MapCheck | null;
   earnings: { known: boolean; date: string | null; sessions_away: number | null };
   in_progress: boolean;

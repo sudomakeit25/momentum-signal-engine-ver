@@ -115,8 +115,9 @@ def probability_map_route(symbol: str):
     """How often the stock has traded through levels 5-30% either side of
     its last close within 1, 5, 10 and 20 sessions, scaled to its current
     volatility; the odds of a 10% close next session (redone from the open
-    once it is known); and a walk-forward check of how accurate those odds
-    were over the last 500 sessions. Past frequencies, not a forecast."""
+    once it is known); what it said for the last session and what came; and
+    a walk-forward check of how accurate those odds were over the last 500
+    sessions. Past frequencies, not a forecast."""
     from src.scanner import probability_map as pm
     return pm.probability_map(symbol)
 

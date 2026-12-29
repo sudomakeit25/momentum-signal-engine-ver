@@ -14,6 +14,9 @@ opening gap: the share of past sessions whose open-to-close move (in units
 of volatility, from sessions with a similar gap) would carry today's open to
 10% from the previous close.
 
+A map also shows its last session: the odds given after the close before it,
+beside what the session then did.
+
 Every map carries a walk-forward check: the same method run on each of the
 last CAL_SESSIONS sessions using only what was known then, scored (Brier)
 against what happened and against the stock's usual, unscaled odds.
@@ -265,6 +268,30 @@ def level_odds(p: dict, t: int, price: float) -> dict | None:
             "held5": float((touched & held).sum() / n) if n else None, "touches": n}
 
 
+def last_session(p: dict, t: int) -> dict | None:
+    """Session t beside the odds from the close before it, counted only from
+    what was known then: whether it traded at or beyond each level, and
+    whether it closed BIG_DAY_PCT up or down. None with too little history."""
+    g, big = grid_at(p, t - 1), big_day_at(p, t - 1)
+    if g is None or big is None:
+        return None
+    one = HORIZONS.index(1)
+    high, low, close = (math.exp(float(p["z"][1][k][t - 1])) - 1 for k in ("up", "dn", "cl"))
+    rows = [{"level_pct": lvl, "said": _r(g["up"][one][j]), "usual": _r(g["usual_up"][one][j]),
+             "came": high >= lvl / 100 - 1e-9} for j, lvl in reversed(list(enumerate(LEVELS)))]
+    rows += [{"level_pct": -lvl, "said": _r(g["dn"][one][j]), "usual": _r(g["usual_dn"][one][j]),
+              "came": low <= -lvl / 100 + 1e-9} for j, lvl in enumerate(LEVELS)]
+    return {"date": str(p["dates"][t]), "from": str(p["dates"][t - 1]),
+            "from_close": _r(p["close"][t - 1]), "close": _r(p["close"][t]),
+            # 7 decimals: a near miss of 4.99996 must not be sent as 5.0
+            "high_pct": _r(high * 100, 7), "low_pct": _r(low * 100, 7), "close_pct": _r(close * 100, 7),
+            "rows": rows,                               # in the order of the map's rows
+            "big_day": {"up": _r(big["up"]), "down": _r(big["down"]),
+                        "came": "up" if close >= BIG_DAY_PCT / 100 - 1e-9 else
+                                "down" if close <= -BIG_DAY_PCT / 100 + 1e-9 else None},
+            "saved": False}                             # True: the odds are the ones saved then (map_record.as_saved)
+
+
 # ---------------------------------------------------------------- walk-forward check
 
 def _bins(pred: np.ndarray, hit: np.ndarray) -> list[dict]:
@@ -393,7 +420,8 @@ def _r(v, n=4):
 def build(d: pd.DataFrame, today_open: float | None = None, today: date | None = None,
           check: bool = True) -> dict:
     """The map from cleaned daily bars whose last row is the last finished
-    session. `today_open` is the open of the session in progress, if any."""
+    session. `today_open` is the open of the session in progress, if any.
+    Without `check` it does not look back (last session, walk-forward check)."""
     d = clean_bars(d)
     need = WARMUP + MIN_ORIGINS + max(HORIZONS) + 1
     if len(d) < need:
@@ -430,6 +458,7 @@ def build(d: pd.DataFrame, today_open: float | None = None, today: date | None =
         "big_day": {"level_pct": BIG_DAY_PCT, **{k: _r(v) for k, v in big.items() if k != "cases"},
                     "cases": big["cases"]},
         "today": None,
+        "last_session": last_session(p, t) if check else None,
         "calibration": None,
     }
     if today_open is not None:
@@ -555,6 +584,7 @@ def _build_symbol(sym: str, base: dict, now: datetime | None, background: bool =
             if out["data_ok"]:
                 out["earnings"] = _earnings(sym, date.fromisoformat(out["as_of"]))
                 out["live"] = _live(sym)
+                out["last_session"] = _as_saved(sym, out["last_session"])
     except Exception as e:
         logger.warning("Probability map failed for %s: %s", sym, str(e)[:160])
         return {**base, "note": "Could not build the map right now.", "retry": True}   # not cached
@@ -570,6 +600,17 @@ def _live(sym: str) -> dict | None:
     except Exception as e:
         logger.warning("Map record lookup failed for %s: %s", sym, str(e)[:120])
         return None
+
+
+def _as_saved(sym: str, last: dict | None) -> dict | None:
+    """The last session with the odds that were saved for it, where they
+    were; as it is when they cannot be read."""
+    try:
+        from src.scanner import map_record
+        return map_record.as_saved(sym, last)
+    except Exception as e:
+        logger.warning("Saved odds lookup failed for %s: %s", sym, str(e)[:120])
+        return last
 
 
 def _earnings(sym: str, last: date) -> dict:

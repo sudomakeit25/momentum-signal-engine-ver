@@ -208,6 +208,108 @@ class TestBuild:
         assert pm.build(walk(np.full(700, 0.03)), today_open=None, check=False)["today"] is None
 
 
+class TestLastSession:
+    """The last session beside what the map had said for it."""
+
+    LEVELS = [30, 20, 10, 5, -5, -10, -20, -30]
+
+    def day(self, high, low, close, before=10.0, seed=1):
+        """A stock that closed at `before`, then had one more session."""
+        d = walk(np.full(600, 0.04), seed=seed)
+        d[["open", "high", "low", "close"]] *= before / d["close"].iloc[-1]
+        d.iloc[-1, d.columns.get_loc("close")] = before
+        nxt = d.index[-1] + pd.offsets.BDay(1)
+        return pd.concat([d, pd.DataFrame({"open": before, "high": high, "low": low, "close": close, "volume": 1e6}, index=[nxt])])
+
+    def came(self, *a, **kw):
+        s = pm.build(self.day(*a, **kw))["last_session"]
+        assert [r["level_pct"] for r in s["rows"]] == self.LEVELS
+        return [r["level_pct"] for r in s["rows"] if r["came"]], s["big_day"]["came"]
+
+    def test_the_odds_are_those_of_the_evening_before(self):
+        for seed in range(1, 6):
+            bars = walk(np.r_[np.full(500, 0.02), np.full(40, 0.02 * seed)], seed=seed)
+            before, s = pm.build(bars.iloc[:-1], check=False), pm.build(bars)["last_session"]
+            assert [r["level_pct"] for r in s["rows"]] == [r["level_pct"] for r in before["rows"]]
+            assert [(r["said"], r["usual"]) for r in s["rows"]] == [(r["odds"][0], r["usual"][0]) for r in before["rows"]]
+            assert {k: s["big_day"][k] for k in ("up", "down")} == {k: before["big_day"][k] for k in ("up", "down")}
+            assert (s["date"], s["from"], s["saved"]) == (str(bars.index[-1].date()), before["as_of"], False)
+            assert (s["from_close"], s["close"]) == (before["last_close"], round(bars["close"].iloc[-1], 4))
+
+    def test_the_day_itself_changes_nothing_that_was_said(self):
+        calm, wild = pm.build(self.day(10.1, 9.9, 10.0))["last_session"], pm.build(self.day(14.0, 6.0, 13.0))["last_session"]
+        assert [r["said"] for r in calm["rows"]] == [r["said"] for r in wild["rows"]]
+        assert (calm["big_day"]["up"], calm["big_day"]["down"]) == (wild["big_day"]["up"], wild["big_day"]["down"])
+        assert not any(r["came"] for r in calm["rows"]) and all(r["came"] for r in wild["rows"])
+
+    @pytest.mark.parametrize("high,low,close,levels,big", [
+        (10.49, 9.51, 10.0, [], None),
+        (10.50, 9.51, 10.0, [5], None),                             # exactly on a level is reached
+        (10.49, 9.50, 10.0, [-5], None),
+        (12.00, 9.90, 11.0, [20, 10, 5], "up"),
+        (11.99, 9.90, 10.99, [10, 5], None),
+        (10.10, 8.00, 9.0, [-5, -10, -20], "down"),
+        (10.10, 8.01, 9.01, [-5, -10], None),
+        (13.00, 7.00, 10.0, [30, 20, 10, 5, -5, -10, -20, -30], None),
+        (11.50, 10.80, 11.2, [10, 5], "up"),                        # it never came back to the close before
+        (9.40, 8.90, 8.95, [-5, -10], "down"),
+    ])
+    def test_what_came_by_hand(self, high, low, close, levels, big):
+        assert self.came(high, low, close) == (levels, big)
+        s = pm.build(self.day(high, low, close))["last_session"]
+        assert [s[k] for k in ("high_pct", "low_pct", "close_pct")] == [pytest.approx(x * 10 - 100, abs=1e-3) for x in (high, low, close)]
+
+    def test_exactly_on_a_level_is_reached_at_any_price(self):
+        # the logarithms the odds are counted with miss some of these by the last digit
+        for cents in (20, 140, 300, 520, 700, 1000, 3320, 9980, 48760):
+            p, at = cents / 100, lambda lvl: round(cents * (100 + lvl) / 10000, 4)
+            assert self.came(at(20), at(-20), at(10), before=p) == ([20, 10, 5, -5, -10, -20], "up"), p
+            assert self.came(at(5), at(-30), at(-10), before=p) == ([5, -5, -10, -20, -30], "down"), p
+            assert self.came(at(20) - 1e-4, at(-20) + 1e-4, at(10) - 1e-4, before=p) == ([10, 5, -5, -10], None), p
+
+    def test_a_near_miss_is_not_sent_as_the_level_itself(self):
+        # 262.4999 from 250.00 is +4.99996%: with 4 decimals it read +5.0% beside "no"
+        for before in (250.0, 487.6, 1234.5):
+            for miss in (0.0, 1e-4):
+                at = lambda lvl: round(before * (100 + lvl) / 100, 4) - math.copysign(miss, lvl)
+                s = pm.build(self.day(at(5), at(-10), at(-10), before=before))["last_session"]
+                came = {r["level_pct"]: r["came"] for r in s["rows"]}
+                assert (came[5], came[-10], s["big_day"]["came"] == "down") == (not miss,) * 3
+                assert (s["high_pct"] >= 5, s["low_pct"] <= -10, s["close_pct"] <= -10) == (not miss,) * 3, s
+
+    def test_against_a_recount_of_many_days(self):
+        d = pm.clean_bars(walk(np.full(700, 0.06), seed=8))
+        p, c = pm.prepare(d), d["close"].tolist()
+        reached = 0
+        for t in range(300, len(d)):
+            s, hi, lo = pm.last_session(p, t), d["high"].iloc[t], d["low"].iloc[t]
+            want = [hi >= c[t - 1] * (1 + x / 100) if x > 0 else lo <= c[t - 1] * (1 + x / 100) for x in self.LEVELS]
+            assert [r["came"] for r in s["rows"]] == want
+            assert s["big_day"]["came"] == ("up" if c[t] >= 1.1 * c[t - 1] else "down" if c[t] <= 0.9 * c[t - 1] else None)
+            assert (s["date"], s["from"]) == (str(d.index[t]), str(d.index[t - 1]))
+            reached += sum(want)
+        assert reached > 300
+
+    def test_order_and_doubled_rows_do_not_matter(self):
+        bars = self.day(11.0, 9.4, 10.2)
+        want = pm.build(bars)["last_session"]
+        assert want["rows"][2]["came"] and pm.build(bars.iloc[::-1])["last_session"] == want
+        assert pm.build(pd.concat([bars.iloc[300:], bars.iloc[:320]]))["last_session"] == want
+        assert pm.build(bars.sample(frac=1, random_state=4))["last_session"] == want
+
+    def test_none_without_the_history_for_it(self):
+        p = pm.prepare(pm.clean_bars(walk(np.full(700, 0.03))))
+        first = next(t for t in range(700) if pm.last_session(p, t))
+        assert pm.grid_at(p, first - 1) and not pm.grid_at(p, first - 2)
+        assert [pm.last_session(p, t) for t in (0, 1, 100, first - 1, 701, 5000)] == [None] * 6
+        assert "last_session" not in pm.build(None) and "last_session" not in pm.build(walk(np.full(120, 0.02)))
+        need = pm.WARMUP + pm.MIN_ORIGINS + max(pm.HORIZONS) + 1
+        assert pm.build(walk(np.full(need, 0.03)))["last_session"]["rows"]      # the shortest history that has a map
+
+    def test_a_map_that_does_not_look_back_has_none(self):
+        assert pm.build(walk(np.full(700, 0.03)), check=False)["last_session"] is None
+
+
 class TestProbabilityMap:
     @pytest.fixture
     def feed(self, monkeypatch):
@@ -229,6 +331,7 @@ class TestProbabilityMap:
         out = pm.probability_map("clsk", now=datetime(last.year, last.month, last.day, 17, 0, tzinfo=ET))
         assert out["symbol"] == "CLSK" and out["data_ok"] and out["in_progress"] is False
         assert out["as_of"] == str(last.date()) and out["today"] is None
+        assert (out["last_session"]["date"], out["last_session"]["from"]) == (str(last.date()), str(bars.index[-2].date()))
         assert calls == [(("CLSK",), pm.HISTORY_DAYS)]
 
     def test_during_the_session_the_open_updates_the_odds(self, feed):
@@ -237,6 +340,7 @@ class TestProbabilityMap:
         out = pm.probability_map("CLSK", now=datetime(last.year, last.month, last.day, 11, 0, tzinfo=ET))
         assert out["in_progress"] is True
         assert out["as_of"] == str(bars.index[-2].date())          # the session before today
+        assert out["last_session"]["date"] == out["as_of"] and out["last_session"]["from"] == str(bars.index[-3].date())
         assert out["today"]["open"] == pytest.approx(bars["open"].iloc[-1], rel=1e-4)
         assert out["last_close"] == pytest.approx(bars["close"].iloc[-2], rel=1e-4)
 
@@ -293,6 +397,7 @@ class TestProbabilityMap:
         assert r.status_code == 200
         body = r.json()
         assert body["symbol"] == "CLSK" and body["data_ok"] and len(body["rows"]) == 8
+        assert body["last_session"]["date"] == body["as_of"] and len(body["last_session"]["rows"]) == 8
 
 
 def _ewm_var(r2, hl, t):

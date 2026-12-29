@@ -342,6 +342,130 @@ class TestReading:
         assert body["ok"] and body["since"] == str(DAYS[I0]) and body["waiting"] == [str(DAYS[I0])]
 
 
+class TestSavedOdds:
+    """The map's last session shows the odds that were saved for it, where they were."""
+
+    @pytest.fixture(autouse=True)
+    def quiet(self, monkeypatch):
+        from src.data import fmp_client
+        monkeypatch.setattr(fmp_client, "get_symbol_next_earnings", lambda s, today=None: (False, None))
+        monkeypatch.setattr(pm, "calibrate", lambda p, sessions=0: None)
+        pm._cache.clear()
+        yield
+        pm._cache.clear()
+
+    def shown(self, market, i, sym="CLSK", hh=17):
+        """The last session of the map as the page has it at session i."""
+        market["bars"] = {s: b.iloc[: i + 1].copy() for s, b in BARS.items()}
+        pm._cache.clear()
+        return pm.probability_map(sym, now=evening(i, hh))["last_session"]
+
+    def change(self, i, sym="CLSK", **parts):
+        s = snap(i)
+        s["symbols"][sym].update(parts)
+        mr._mem[mr.snap_key(str(DAYS[i]))] = json.dumps(s)
+
+    ODDS = [[100 * r + w for w in (1, 2, 3, 4)] for r in range(8)]          # basis points nobody would work out
+
+    def test_the_odds_that_were_saved_are_the_ones_shown(self, market):
+        run(I0)
+        self.change(I0, o=self.ODDS, u=[[x + 5000 for x in row] for row in self.ODDS], b=[1111, 2222, 3333, 4444])
+        s = self.shown(market, I0 + 1)
+        assert (s["saved"], s["from"], s["date"]) == (True, str(DAYS[I0]), str(DAYS[I0 + 1]))
+        assert [r["level_pct"] for r in s["rows"]] == [30, 20, 10, 5, -5, -10, -20, -30]
+        assert [r["said"] for r in s["rows"]] == [(100 * r + 1) / 1e4 for r in range(8)]        # of the next session, not of 5, 10 or 20
+        assert [r["usual"] for r in s["rows"]] == [(100 * r + 5001) / 1e4 for r in range(8)]
+        assert (s["big_day"]["up"], s["big_day"]["down"]) == (0.1111, 0.2222)
+
+    def test_what_came_is_not_taken_from_the_save(self, market):
+        run(I0)
+        plain = mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
+        self.change(I0, o=self.ODDS, c=1.0)
+        s = self.shown(market, I0 + 1)
+        for k in ("date", "from", "from_close", "close", "high_pct", "low_pct", "close_pct"):
+            assert s[k] == plain[k], k
+        assert [r["came"] for r in s["rows"]] == [r["came"] for r in plain["rows"]] and s["big_day"]["came"] == plain["big_day"]["came"]
+
+    def test_saved_or_worked_out_they_are_the_same_odds(self, market):
+        run(I0)
+        for sym in SYMS:
+            saved, plain = self.shown(market, I0 + 1, sym), mr.pm.build(cut(sym, I0 + 1))["last_session"]
+            assert saved == {**plain, "saved": True}
+
+    def test_a_stock_that_was_not_saved_has_them_worked_out(self, market):
+        run(I0, symbols=["RIOT"])
+        self.change(I0, sym="RIOT", o=self.ODDS)
+        s = self.shown(market, I0 + 1)
+        assert s == mr.pm.build(cut("CLSK", I0 + 1))["last_session"] and s["saved"] is False
+
+    def test_only_the_save_of_the_evening_before_counts(self, market):
+        run(I0)
+        self.change(I0, o=self.ODDS)
+        assert self.shown(market, I0)["saved"] is False                       # it was made for the session after
+        assert self.shown(market, I0 + 2)["saved"] is False                   # and the evening between was missed
+        assert self.shown(market, I0 + 1)["saved"] is True
+        assert self.shown(market, I0 + 2, hh=11)["date"] == str(DAYS[I0 + 1])   # while the next one is under way
+        assert self.shown(market, I0 + 2, hh=11)["saved"] is True
+
+    def test_another_versions_save_is_not_used(self, market, monkeypatch):
+        run(I0)
+        monkeypatch.setattr(pm, "METHOD_VERSION", 2)
+        assert self.shown(market, I0 + 1)["saved"] is False
+
+    def test_a_store_that_does_not_answer_costs_nothing_else(self, market, monkeypatch):
+        run(I0)
+        with monkeypatch.context() as m:
+            m.setattr(mr, "_get", lambda key: (_ for _ in ()).throw(ConnectionError("redis down")))
+            s = self.shown(market, I0 + 1)
+        assert s == mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
+
+    @pytest.mark.parametrize("parts", [{"o": ODDS[:7]}, {"u": []}, {"o": None}, {"b": [1]}, {"o": [["x"]] * 8},
+                                       {"o": [[float("nan"), 2, 3, 4]] * 8}, {"b": [7, float("inf"), 8, 9]}])
+    def test_a_damaged_save_is_not_half_used(self, market, parts):
+        run(I0)
+        self.change(I0, **parts)
+        assert self.shown(market, I0 + 1) == mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
+
+    def test_odds_that_were_missing_stay_missing(self, market):
+        run(I0)
+        self.change(I0, o=[[None, 2, 3, 4]] * 8, b=[None, 7, 8, 9])
+        s = self.shown(market, I0 + 1)
+        assert s["saved"] is True and [r["said"] for r in s["rows"]] == [None] * 8
+        assert (s["big_day"]["up"], s["big_day"]["down"]) == (None, 0.0007)
+
+    def test_nothing_to_look_up(self, market):
+        run(I0)
+        last = mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
+        before = json.dumps(last)
+        assert mr.as_saved("CLSK", None) is None
+        assert mr.as_saved("clsk", last)["saved"] is True and json.dumps(last) == before       # the one given is left as it was
+
+    def test_the_tables_are_read_once_and_outside_the_calculation_slot(self, market, monkeypatch):
+        run(I0)
+        key, real, reads = mr.snap_key(str(DAYS[I0])), mr._get, []
+
+        def get(k):
+            free = pm._cpu_slot.acquire(blocking=False)
+            if free:
+                pm._cpu_slot.release()
+            reads.append((k, free))
+            return real(k)
+        monkeypatch.setattr(mr, "_get", get)
+        assert self.shown(market, I0 + 1)["saved"] is True
+        assert [r for r in reads if r[0] == key] == [(key, True)]
+
+    def test_the_evening_save_itself_does_not_look_back(self, market, monkeypatch):
+        for name in ("calibrate", "last_session"):
+            monkeypatch.setattr(pm, name, lambda *a, **kw: pytest.fail("the save must stay as cheap as it was"))
+        assert run(I0).startswith("saved 3 stocks")
+
+    def test_reading_it_writes_nothing(self, market):
+        run(I0)
+        before = dict(mr._mem)
+        self.shown(market, I0 + 1)
+        assert mr._mem == before
+
+
 class TestWiring:
     def test_universe(self):
         u = mr.universe()

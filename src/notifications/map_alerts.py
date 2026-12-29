@@ -213,7 +213,8 @@ def stock_info(sym: str, as_of: date) -> dict | None:
         for r in prev["rows"]:
             lvl = r["level_pct"]
             if lvl in DIGEST_LEVELS:
-                hit = session["high"] >= lvl if lvl > 0 else session["low"] <= lvl
+                # exactly on a level is reached, as on the page (pm.last_session)
+                hit = session["high"] >= lvl - 1e-7 if lvl > 0 else session["low"] <= lvl + 1e-7
                 levels.append({"level": lvl, "odds": r["odds"][0], "hit": bool(hit)})
     try:
         earnings = pm._earnings(sym, as_of)

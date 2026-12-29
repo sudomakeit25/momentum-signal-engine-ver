@@ -137,6 +137,22 @@ class TestDigest:
             expect = row["high"] / c0 - 1 >= lvl / 100 if lvl > 0 else row["low"] / c0 - 1 <= lvl / 100
             assert x["hit"] == bool(expect)
 
+    @pytest.mark.parametrize("before,high,low,reached", [
+        (14.0, 14.2, 12.6, [-5, -10]),         # CLSK on 2024-11-21: the message said "not reached: -10%"
+        (5.4, 5.67, 5.4, [5]),                 # in floating point these two stop short of 5% and 10%
+        (5.2, 5.72, 5.2, [10, 5]),
+        (14.0, 14.6999, 13.3001, []),
+    ])
+    def test_exactly_on_a_level_is_reached_as_on_the_page(self, market, monkeypatch, before, high, low, reached):
+        d = BARS["AAA"].copy()
+        d[["open", "high", "low", "close"]] *= before / d["close"].iloc[-2]
+        d.iloc[-2, d.columns.get_loc("close")] = before
+        d.iloc[-1] = [before, high, low, before, 1e6]
+        monkeypatch.setitem(BARS, "AAA", d)
+        assert [x["level"] for x in ma.stock_info("AAA", AS_OF)["levels"] if x["hit"]] == reached
+        page = pm.last_session(pm.prepare(pm.clean_bars(d)), len(d) - 1)
+        assert [r["level_pct"] for r in page["rows"] if r["came"]] == reached
+
     @pytest.mark.parametrize("now,fresh", [
         (lambda: at(AS_OF, 16, 30), True),                       # that evening
         (lambda: at(AS_OF + timedelta(days=1), 8, 0) if AS_OF.weekday() < 4 else at(AS_OF + timedelta(days=3), 8, 0), True),
