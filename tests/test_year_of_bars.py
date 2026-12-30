@@ -81,7 +81,56 @@ class TestMarketBreadth:
 
     def test_a_year_is_asked_for(self, breadth):
         market_breadth.compute_market_breadth()
-        assert {d for _, d in breadth["single"]} == {YEAR_OF_BARS_DAYS}
+        assert breadth["multi"] == [(("UP1", "UP2", "DOWN"), YEAR_OF_BARS_DAYS)] and not breadth["single"]
+
+    def test_the_whole_list_takes_a_few_requests(self, breadth, monkeypatch):
+        """It was one for each stock, in a row: 72 seconds for the page on 2026-12-29."""
+        names = [f"S{i:03d}" for i in range(150)]
+        monkeypatch.setattr(market_breadth, "get_default_universe", lambda: ["SPY", "BTC/USD", *names, "XLK"])
+        assert market_breadth.compute_market_breadth()["total_stocks"] == 150
+        assert [s for symbols, _ in breadth["multi"] for s in symbols] == names and not breadth["single"]
+        assert [len(symbols) for symbols, _ in breadth["multi"]] == [50, 50, 50]
+
+    @pytest.mark.parametrize("failing", [0, 1, 2])
+    def test_a_part_of_the_list_is_not_its_breadth(self, breadth, monkeypatch, failing):
+        from src.data import client
+        monkeypatch.setattr(market_breadth, "get_default_universe", lambda: [f"S{i:03d}" for i in range(101)])
+        kept, asked, whole = [], [], client.get_multi_bars
+        monkeypatch.setattr(market_breadth._cache, "set", lambda key, value: kept.append(value), raising=False)
+
+        def one_fails(symbols, **kw):
+            asked.append(symbols)
+            if len(asked) == failing + 1:
+                raise TimeoutError()
+            return whole(symbols, **kw)
+        monkeypatch.setattr(client, "get_multi_bars", one_fails)
+        assert market_breadth.compute_market_breadth() == {"error": "No data"} and kept == []
+        assert market_breadth.compute_market_breadth()["total_stocks"] == 101 and len(kept) == 1      # the next try has all
+
+    def test_the_figures(self, breadth, monkeypatch):
+        """Counted by hand, and the same in whatever order the stocks come. A stock without bars, or with too few, is left out."""
+        from src.data import client
+
+        def closes(*parts):
+            values = [v for value, n in parts for v in [value] * n]
+            f = frame(len(values))
+            return f.assign(close=values)
+        stocks = {
+            "HIGH": closes((10.0, 250), (20.0, 10)),                    # over all three averages, unchanged, at its high
+            "FELL": closes((10.0, 250), (20.0, 9), (9.0, 1)),           # under all three, down, at its low
+            "BACK": closes((30.0, 160), (10.0, 90), (12.0, 9), (13.0, 1)),     # over the 20 and 50, under the 200, up
+            "YOUNG": closes((10.0, 59), (11.0, 1)),                     # 60 sessions: no 200-day average, up, at its high
+            "SHORT": closes((10.0, 49)), "EMPTY": frame(0),
+        }
+        names = [*stocks, "GONE"]
+        monkeypatch.setattr(client, "get_multi_bars", lambda symbols, **kw: {s: stocks[s] for s in symbols if s in stocks})
+        wanted = {"total_stocks": 4, "advancing": 2, "declining": 1, "unchanged": 1, "ad_ratio": 2.0, "above_20sma_pct": 75.0, "above_50sma_pct": 75.0,
+                  "above_200sma_pct": 25.0, "new_52w_highs": 2, "new_52w_lows": 1, "breadth_signal": "bullish"}
+        for order in (names, names[::-1], sorted(names)):
+            monkeypatch.setattr(market_breadth, "get_default_universe", lambda order=order: list(order))
+            assert market_breadth.compute_market_breadth() == wanted, order
+        monkeypatch.setattr(market_breadth, "get_default_universe", lambda: ["SHORT", "EMPTY", "GONE"])
+        assert market_breadth.compute_market_breadth() == {"error": "No data"}
 
 
 class TestCompare:

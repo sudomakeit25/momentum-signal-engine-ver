@@ -16,6 +16,10 @@ from src.data.sessions import YEAR_OF_BARS_DAYS
 
 logger = logging.getLogger("mse.breadth")
 _cache = Cache()
+# The bars came one stock at a time: 144 requests in a row, 72 seconds for the
+# page (2026-12-29) and most of the 200 a minute Alpaca allows. All at once
+# would be 75 MB while they are read, 50 at a time 25 MB.
+BARS_CHUNK = 50
 
 
 # --- 61. Market Breadth Dashboard ---
@@ -37,9 +41,17 @@ def compute_market_breadth() -> dict:
     new_lows = 0
     total = 0
 
+    bars: dict = {}
+    try:                                        # the 200-day average and 52-week highs need a year
+        for i in range(0, len(symbols), BARS_CHUNK):
+            bars.update(alpaca_client.get_multi_bars(symbols[i:i + BARS_CHUNK], days=YEAR_OF_BARS_DAYS))
+    except Exception as e:                      # two thirds of the list is not its breadth
+        logger.warning("Market breadth: bars unavailable: %s", str(e)[:160])
+        return {"error": "No data"}
+
     for sym in symbols:
         try:
-            df = alpaca_client.get_bars(sym, days=YEAR_OF_BARS_DAYS)     # the 200-day average and 52-week highs need a year
+            df = bars.get(sym)
             if df is None or len(df) < 50:
                 continue
 

@@ -505,8 +505,8 @@ def scan_ema_crosses() -> list[dict]:
         try:
             # A year of bars: 250 calendar days were about 172 sessions, so
             # the "200" average was mostly its own starting value. The same
-            # window as Market Breadth, which sweeps the same list, so the
-            # two pages share one fetch per stock.
+            # window as Market Breadth, which reads the same list in a few
+            # requests: after a visit there each stock's bars are at hand.
             df = alpaca_client.get_bars(sym, days=YEAR_OF_BARS_DAYS)
             if df is None or len(df) < 210:
                 continue
