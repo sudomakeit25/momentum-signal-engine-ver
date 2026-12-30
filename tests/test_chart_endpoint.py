@@ -16,12 +16,12 @@ from src.signals.generator import generate_signals
 from src.signals.indicators import ema
 
 
-def history(n=900, seed=7):
-    """`n` daily bars ending on the last weekday: a slow climb with noise.
+def history(n=900, seed=7, end=None):
+    """`n` daily bars ending on the last weekday, or on `end`: a slow climb with noise.
     (Ending "today" gave n - 1 bars on a Saturday or Sunday, and the file
     could not even be collected at a weekend.)"""
     rng = np.random.default_rng(seed)
-    end = pd.offsets.BDay().rollback(pd.Timestamp.now(tz="UTC").normalize())
+    end = end or pd.offsets.BDay().rollback(pd.Timestamp.now(tz="UTC").normalize())
     idx = pd.bdate_range(end=end, periods=n) + pd.Timedelta(hours=5)
     assert len(idx) == n
     close = 50 + np.linspace(0, 40, n) + rng.normal(0, 1.0, n).cumsum() * 0.3
@@ -160,8 +160,10 @@ class TestAShortView:
 
 
 def ending(*closes):
-    """A stock flat at 100, then these closes."""
-    df = history()
+    """A stock flat at 100, then these closes, the last of them on a Tuesday. The signals
+    look at whole weeks too, so on another weekday the same closes can give other signals."""
+    today = pd.Timestamp.now(tz="UTC").normalize()
+    df = history(end=today - pd.Timedelta(days=(today.dayofweek - 1) % 7))
     df["close"] = [100.0] * (len(df) - len(closes)) + list(closes)
     df["open"], df["high"], df["low"] = df["close"], df["close"] * 1.01, df["close"] * 0.99
     return df
