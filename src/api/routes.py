@@ -62,6 +62,7 @@ def health_data(probe: bool = Query(default=False)):
     if probe and time.time() - _data_probe_at >= 60:
         _data_probe_at = time.time()
         asked = ["NVDA", "AAPL", "MU"]
+        earnings_calendar.ask_again()
         reporting, known = earnings_calendar.reporting_soon(asked)
         probed = {"asked": asked, "known": sorted(known), "reporting": sorted(reporting)}
     return {"probed": probed, "earnings": earnings_calendar.status(),

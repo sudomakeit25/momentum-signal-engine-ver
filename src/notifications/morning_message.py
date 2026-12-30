@@ -270,6 +270,7 @@ def _outlook() -> dict:
 
 def _calendar(day: date) -> list[dict] | None:
     from src.data import earnings_calendar
+    earnings_calendar.ask_again()
     return earnings_calendar.nasdaq_day(day)
 
 

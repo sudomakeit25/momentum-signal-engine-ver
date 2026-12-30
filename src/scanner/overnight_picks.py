@@ -200,6 +200,7 @@ def _reporting_through(symbols: list[str], today: date, last: date) -> tuple[set
     is known), from the Nasdaq calendar, or FMP when Nasdaq cannot be read."""
     from src.data import earnings_calendar as ec
     days = [today + timedelta(days=k) for k in range((last - today).days + 1)]
+    ec.ask_again()
     calendars = [ec.nasdaq_day(d) for d in days]
     if all(c is not None for c in calendars):
         listed = {r["symbol"] for c in calendars for r in c}

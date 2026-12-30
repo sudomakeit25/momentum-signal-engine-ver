@@ -283,6 +283,29 @@ class TestFailures:
         assert r["upcoming"] == [] and r["reacting"] == [] and r["data_ok"] is False
         assert len(r["notes"]) >= 1 and world["bar_calls"] == []
 
+    @pytest.mark.parametrize("days", [{}, {"days_ahead": 1, "days_back": 1}, {"days_ahead": 10, "days_back": 3}])
+    def test_with_no_day_of_the_calendar_nothing_else_is_asked(self, world, monkeypatch, days):
+        import src.data.finra_client as finra
+        world["fail"].add("nasdaq")
+        for where, name in ((finra, "get_short_interest"), (cw.client, "get_tradeable_assets"), (cw.client, "get_multi_bars")):
+            monkeypatch.setattr(where, name, lambda *a, **k: pytest.fail("asked for nothing"))
+        r = run(**days)
+        assert r["notes"] == ["Nasdaq's earnings calendar does not answer, so there is nothing to list."]
+        world["fail"].clear()
+        with monkeypatch.context() as m:                                # the same shape as an answer that found nobody
+            m.setattr(finra, "get_short_interest", lambda: {"ANY": si(1.0)})
+            m.setattr(cw.client, "get_tradeable_assets", lambda: [])
+            assert {k: type(v) for k, v in run(**days).items()} == {k: type(v) for k, v in r.items()}
+
+    @pytest.mark.parametrize("readable", ["2026-11-10", "2026-11-16", "2026-11-09", "2026-11-03"])
+    def test_one_day_of_the_calendar_is_enough_to_go_on(self, world, monkeypatch, readable):
+        """The first or the last of either list."""
+        monkeypatch.setattr(cw.ec, "nasdaq_day", lambda day: [cal("COIL")] if day.isoformat() == readable else None)
+        world["si"], world["bars"] = {"COIL": si(9.0)}, {"COIL": bars(FLAT[:-1] + [22.0], volumes=[1_000_000] * 69 + [5_000_000])}
+        r = run()
+        assert len(r["notes"]) == 9 and r["data_ok"] is False
+        assert [x["symbol"] for x in r["upcoming"] + r["reacting"]] == ["COIL"]
+
     def test_price_data_down(self, world):
         world["fail"].add("bars")
         world["cal"]["2026-11-10"] = [cal("COIL")]

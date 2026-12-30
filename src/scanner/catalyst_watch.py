@@ -273,7 +273,6 @@ def scan_catalyst_watch(
 
     today = (now or datetime.now(tz=ET)).astimezone(ET).date()
     notes: list[str] = []
-    tradeable = _tradeable()
 
     # ---- who reports, and who just did
     ahead: dict[str, dict] = {}
@@ -292,6 +291,17 @@ def scan_catalyst_watch(
             continue
         for r in rows:
             behind.setdefault(r["symbol"], {**r, "earnings_date": day.isoformat()})
+
+    if notes and len(notes) == days_ahead + days_back:
+        # Not one day could be read: both lists are empty whatever the rest
+        # says, so neither the short interest nor a price is asked for.
+        return {
+            "upcoming": [], "reacting": [], "data_ok": False,
+            "notes": ["Nasdaq's earnings calendar does not answer, so there is nothing to list."],
+            "as_of": datetime.now(tz=ET).isoformat(timespec="minutes"), "short_interest_date": "",
+            "calendar_symbols": {"upcoming": 0, "reported": 0},
+        }
+    tradeable = _tradeable()
 
     def big_enough(r: dict) -> bool:
         cap = r.get("market_cap")

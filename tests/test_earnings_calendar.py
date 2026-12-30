@@ -2,7 +2,7 @@
 (fallback), and the FMP stable-API migration. No network: requests.get is
 replaced in every test."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -55,6 +55,7 @@ def _clean(monkeypatch):
     ec._history_cache.clear()
     history.clear()
     ec._last.update(source="", nasdaq={}, at="")
+    ec._down.update(dates=set(), wait=0, until=0.0)
     fmp._outcomes.clear()
     fmp._symbol_refused.clear()
     monkeypatch.setattr(fmp, "_cache", NoCache())
@@ -153,6 +154,164 @@ class TestNasdaq:
         clock["t"] += ec._FAIL_TTL + 1
         ec.reporting_soon(["A"], now=TUE)
         assert calls["nasdaq"] == ["2026-11-10", "2026-11-11", "2026-11-11"]   # only the failed day
+
+
+DAYS = [date(2026, 11, 2 + n) for n in range(10)]
+
+
+class TestPause:
+    """Nasdaq has never answered the live server. Every date asked for waited out its 10 seconds, ten dates in every
+    round of the catalyst watch, while the alert checks stood in line behind it (2026-12-29)."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        clock = {"minute": 0}
+        monkeypatch.setattr(ec.time, "time", lambda: 1_000_000.0 + 60 * clock["minute"])
+        return clock
+
+    @pytest.mark.parametrize("bad", [Resp(500), TimeoutError("timed out")])
+    def test_two_failures_in_a_row_stop_the_asking(self, monkeypatch, clock, bad):
+        calls = route(monkeypatch, {d.isoformat(): bad for d in DAYS})
+        assert [ec.nasdaq_day(d) for d in DAYS] == [None] * 10
+        assert calls["nasdaq"] == ["2026-11-02", "2026-11-03"]
+
+    def test_it_is_tried_again_ever_later_and_then_every_hour(self, monkeypatch, clock):
+        calls, tried = route(monkeypatch), []
+        for clock["minute"] in range(400):
+            before = len(calls["nasdaq"])
+            for day in DAYS:
+                ec.nasdaq_day(day)
+            tried += [clock["minute"]] * (len(calls["nasdaq"]) - before)
+        assert tried == [m for m in (0, 10, 30, 70, 130, 190, 250, 310, 370) for _ in range(2)]
+
+    def test_an_answer_ends_it(self, monkeypatch, clock):
+        answers = {}
+        calls = route(monkeypatch, answers)
+        for clock["minute"] in range(200):                              # an hour between two tries by now
+            [ec.nasdaq_day(d) for d in DAYS]
+        answers.update({d.isoformat(): Resp(body=nasdaq_body(["ACM"])) for d in DAYS[:8]})
+        clock["minute"] = 260
+        calls["nasdaq"].clear()
+        assert [r and r[0]["symbol"] for r in (ec.nasdaq_day(d) for d in DAYS)] == ["ACM"] * 8 + [None] * 2
+        assert len(calls["nasdaq"]) == 10
+        clock["minute"] += 9
+        assert ec.nasdaq_day(date(2026, 11, 20)) is None and len(calls["nasdaq"]) == 10
+        clock["minute"] += 1                                            # counted from the start again: 10 minutes
+        assert ec.nasdaq_day(date(2026, 11, 20)) is None and len(calls["nasdaq"]) == 11
+
+    def test_an_answer_that_was_under_way_ends_it_too(self, monkeypatch, clock):
+        route(monkeypatch, {DAYS[9].isoformat(): Resp(body=nasdaq_body(["ACM"]))})
+        [ec.nasdaq_day(d) for d in DAYS[:2]]
+        assert ec.status()["nasdaq_paused_until"]
+        assert ec._nasdaq_fetch(DAYS[9]) and ec.status()["nasdaq_paused_until"] is None
+
+    @pytest.mark.parametrize("unusable", [
+        Resp(body={"data": None, "status": {"rCode": 400}}), Resp(body=["?"]), Resp(body={"data": {"rows": "?"}, "status": {"rCode": 200}}),
+        Resp(),
+    ], ids=["refused", "a list", "no rows", "not JSON"])
+    def test_an_answer_that_cannot_be_used_counts_neither_way(self, monkeypatch, clock, unusable):
+        """It costs no waiting, and may be this date's own: the others are asked for as ever. But it is no sign either that
+        the calendar is back: with some of them among the timeouts there was no pause to speak of."""
+        calls = route(monkeypatch, {d.isoformat(): Resp(body=nasdaq_body(["ACM"])) if d.day % 2 else unusable for d in DAYS})
+        for clock["minute"] in range(0, 24 * 60, 10):
+            assert [ec.nasdaq_day(d) is not None for d in DAYS] == [bool(d.day % 2) for d in DAYS]
+        assert ec.status()["nasdaq_paused_until"] is None and len(calls["nasdaq"]) == 5 * 24 * 6 + 5 * 4
+        clock["minute"] += 6 * 60
+        calls = route(monkeypatch, {DAYS[1].isoformat(): unusable, DAYS[3].isoformat(): unusable, **{d.isoformat(): TimeoutError() for d in (DAYS[0], DAYS[2])}})
+        assert [ec.nasdaq_day(d) for d in DAYS] == [None] * 10 and calls["nasdaq"] == [d.isoformat() for d in DAYS[:3]]
+        ec.ask_again()
+        assert ec.nasdaq_day(DAYS[3]) is None and ec._down["wait"] == 600        # the next pause is still the longer one
+
+    def test_a_day_on_which_nobody_reports_is_an_answer(self, monkeypatch, clock):
+        calls = route(monkeypatch, {DAYS[1].isoformat(): Resp(body=nasdaq_body(None)), DAYS[3].isoformat(): Resp(body=nasdaq_body([]))})
+        assert [ec.nasdaq_day(d) for d in DAYS[:5]] == [None, [], None, [], None] and len(calls["nasdaq"]) == 5
+        assert ec.status()["nasdaq_paused_until"] is None
+
+    def test_a_failure_between_answers_does_not_start_one(self, monkeypatch, clock):
+        good = {d.isoformat(): Resp(body=nasdaq_body(["ACM"])) for d in DAYS[::2]}
+        calls = route(monkeypatch, good)
+        assert [ec.nasdaq_day(d) is not None for d in DAYS] == [True, False] * 5
+        assert len(calls["nasdaq"]) == 10 and ec.status()["nasdaq_paused_until"] is None
+
+    def test_one_date_that_always_fails_holds_up_no_other(self, monkeypatch, clock):
+        """The others are kept six hours, so for long only this one is asked for, and fails again and again."""
+        answers = {d.isoformat(): Resp(body=nasdaq_body(["ACM"])) for d in DAYS if d != DAYS[3]}
+        calls = route(monkeypatch, answers)
+        for clock["minute"] in range(0, 48 * 60, 10):
+            assert [ec.nasdaq_day(d) is not None for d in DAYS] == [d != DAYS[3] for d in DAYS], clock["minute"]
+        assert calls["nasdaq"].count(DAYS[3].isoformat()) == 48 * 6 and ec.status()["nasdaq_paused_until"] is None
+        answers.clear()                                                 # and when all of it stops answering
+        calls["nasdaq"].clear()
+        for clock["minute"] in range(60 * 60, 72 * 60, 10):
+            assert [ec.nasdaq_day(d) for d in DAYS] == [None] * 10
+        assert len(calls["nasdaq"]) <= 2 * 14                           # at 0, 10, 30 and 70 minutes and then every hour
+
+    def test_with_such_a_date_another_that_fails_once_is_soon_back(self, monkeypatch, clock):
+        """The two started a pause, and after it the first asked for was the one that always fails, and started the next: the
+        good dates were gone for a day and longer."""
+        good, missing = Resp(body=nasdaq_body(["ACM"])), []
+        answers = {d.isoformat(): good for d in DAYS[1:]}
+        route(monkeypatch, answers)
+        for clock["minute"] in range(0, 48 * 60, 10):
+            answers[DAYS[1].isoformat()] = TimeoutError("timed out") if clock["minute"] == 12 * 60 else good
+            missing += [clock["minute"]] * [ec.nasdaq_day(d) for d in DAYS][1:].count(None)
+        assert missing == [12 * 60] * 9                                 # the round it failed in, when all were due, and no other
+
+    def test_a_clock_that_is_set_back_does_not_make_it_longer(self, monkeypatch, clock):
+        calls = route(monkeypatch)
+        clock["minute"] = 300
+        assert [ec.nasdaq_day(d) for d in DAYS[:3]] == [None] * 3 and len(calls["nasdaq"]) == 2
+        clock["minute"] = 120
+        ec.nasdaq_day(DAYS[5])
+        assert len(calls["nasdaq"]) == 3
+
+    def test_days_on_which_nobody_reports_are_answers(self, monkeypatch, clock):
+        calls = route(monkeypatch, {d.isoformat(): Resp(body=nasdaq_body(None if d.day % 2 else [])) for d in DAYS})
+        assert [ec.nasdaq_day(d) for d in DAYS] == [[]] * 10 and len(calls["nasdaq"]) == 10
+        assert ec.status()["nasdaq_paused_until"] is None
+
+    def test_what_was_read_is_still_given_meanwhile(self, monkeypatch, clock):
+        calls = route(monkeypatch, {"2026-11-02": Resp(body=nasdaq_body(["ACM"]))})
+        [ec.nasdaq_day(d) for d in DAYS]
+        assert len(calls["nasdaq"]) == 3
+        clock["minute"] = 5
+        assert ec.nasdaq_day(DAYS[0])[0]["symbol"] == "ACM" and ec.nasdaq_day(DAYS[5]) is None and len(calls["nasdaq"]) == 3
+
+    def test_the_health_page_says_until_when(self, monkeypatch, clock):
+        route(monkeypatch)
+        ec.nasdaq_day(DAYS[0])
+        assert ec.status()["nasdaq_paused_until"] is None
+        ec.nasdaq_day(DAYS[1])
+        assert ec.status()["nasdaq_paused_until"] == datetime.fromtimestamp(1_000_600, tz=ET).isoformat()
+        clock["minute"] = 10
+        assert ec.status()["nasdaq_paused_until"] is None and set(ec.status()["nasdaq"]) == {"2026-11-02", "2026-11-03"}
+
+    def test_the_catalyst_watch_waits_for_two_dates_and_not_for_ten(self, monkeypatch):
+        """Nothing else is asked for either: a request to FINRA or for a price would fail this test."""
+        from src.scanner import catalyst_watch
+        catalyst_watch._cache.clear()
+        calls = route(monkeypatch)
+        for _ in range(3):
+            r = catalyst_watch.scan_catalyst_watch()
+            assert (r["data_ok"], r["upcoming"], r["reacting"], len(r["notes"])) == (False, [], [], 1)
+        assert len(calls["nasdaq"]) == 2 and calls["fmp"] == []
+
+    @pytest.mark.parametrize("read", ["the morning message", "tonight's picks"])
+    def test_what_goes_out_once_a_day_asks_all_the_same(self, monkeypatch, read):
+        """With a calendar that came back during the pause they would otherwise go out without it."""
+        from src.notifications import morning_message
+        from src.scanner import overnight_picks
+        answers = {}
+        calls = route(monkeypatch, answers)
+        [ec.nasdaq_day(d) for d in DAYS]
+        answers.update({d.isoformat(): Resp(body=nasdaq_body(["ACM"])) for d in DAYS})
+        assert ec.nasdaq_day(DAYS[5]) is None
+        if read == "the morning message":
+            assert morning_message._calendar(DAYS[5])[0]["symbol"] == "ACM"
+        else:
+            assert overnight_picks._reporting_through(["ACM", "NVDA"], DAYS[5], DAYS[7]) == ({"ACM"}, {"ACM", "NVDA"})
+        assert ec.nasdaq_day(DAYS[9])[0]["symbol"] == "ACM"             # and it is over for everybody
+        assert calls["fmp"] == []
 
 
 # ------------------------------------------------------------- FMP fallback
@@ -378,6 +537,21 @@ class TestHealthRoute:
         assert first["earnings"]["source"] == "nasdaq"
         assert c.get("/health/data?probe=true").json()["probed"] is None    # throttled
         assert len(calls["nasdaq"]) == 2
+
+    def test_a_probe_asks_nasdaq_also_during_a_pause(self, monkeypatch):
+        """It is there to find out whether the calendar is back, and the live server is in a pause most of the time."""
+        today = datetime.now(tz=ET).date()
+        answers = {}
+        calls = route(monkeypatch, answers)
+        [ec.nasdaq_day(d) for d in DAYS]
+        assert ec.status()["nasdaq_paused_until"] and calls["nasdaq"]
+        calls["nasdaq"].clear()
+        assert self._client().get("/health/data").json()["probed"] is None and calls["nasdaq"] == []
+        assert ec.status()["nasdaq_paused_until"]                       # a look alone does not end it
+        answers.update({(today + timedelta(days=n)).isoformat(): Resp(body=nasdaq_body(["MU"])) for n in (0, 1)})
+        got = self._client().get("/health/data?probe=true").json()
+        assert got["probed"]["known"] == ["AAPL", "MU", "NVDA"] and got["earnings"]["source"] == "nasdaq"
+        assert len(calls["nasdaq"]) == 2 and calls["fmp"] == []
 
 
 class TestEarningsHistory:

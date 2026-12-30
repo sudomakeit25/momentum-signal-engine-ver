@@ -36,6 +36,17 @@ _HEADERS = {
 }
 _OK_TTL = 6 * 3600        # a day's calendar barely changes intraday
 _FAIL_TTL = 10 * 60       # do not hammer a source that is refusing us
+# Nasdaq has never answered the live server: each date asked for waited out its
+# 10 seconds. The catalyst watch asks for ten, 100 seconds in the one slot for
+# heavy work every time it ran, and the movers for two in the alert loop
+# (2026-12-29). So when DOWN_AFTER dates get no answer, none is asked for: 10
+# minutes, then twice as long each time, an hour at most. An answer ends it,
+# and so does ask_again. One that cannot be used counts neither way: it cost no
+# waiting and may be that date's own. After each pause it takes as many dates
+# again: one that never gets an answer must not keep the others away.
+DOWN_AFTER = 2
+_DOWN_MAX = 60 * 60
+_down: dict = {"dates": set(), "wait": 0, "until": 0.0}     # dates: without an answer since the last answer or pause
 _MAX_FMP_FALLBACK = 30    # symbols per lookup (FMP free tier is 250 calls/day)
 
 # date ISO -> (fetched_at, rows or None)
@@ -127,6 +138,13 @@ def _nasdaq_fetch(day: date) -> list[dict] | None:
         if not outcome["ok"]:
             logger.warning("Nasdaq earnings calendar unavailable for %s: %s",
                            day.isoformat(), outcome["message"])
+        if outcome["ok"]:
+            _down.update(dates=set(), wait=0, until=0.0)
+        elif outcome["status"] != 200:
+            _down["dates"] = _down["dates"] | {day}
+            if len(_down["dates"]) >= DOWN_AFTER:
+                wait = min(max(2 * _down["wait"], _FAIL_TTL), _DOWN_MAX)
+                _down.update(dates=set(), wait=wait, until=time.time() + wait)
 
 
 def nasdaq_day(day: date) -> list[dict] | None:
@@ -136,9 +154,17 @@ def nasdaq_day(day: date) -> list[dict] | None:
         fetched_at, rows = cached
         if time.time() - fetched_at < (_OK_TTL if rows is not None else _FAIL_TTL):
             return rows
+    if 0 < _down["until"] - time.time() <= _DOWN_MAX:       # longer than that: the clock was set back
+        return None
     rows = _nasdaq_fetch(day)
     _day_cache[key] = (time.time(), rows)
     return rows
+
+
+def ask_again() -> None:
+    """End the pause: for the morning message and tonight's picks, which must
+    not miss a calendar that is back, and for the health page's own try."""
+    _down["until"] = 0.0
 
 
 _HISTORY_URL = "https://api.nasdaq.com/api/company/{symbol}/earnings-surprise"
@@ -238,5 +264,8 @@ def reporting_soon(
 
 
 def status() -> dict:
-    """Which source answered last and what Nasdaq last said. No secrets."""
-    return dict(_last)
+    """Which source answered last, what Nasdaq last said, and until when it is
+    not asked again. No secrets."""
+    until = _down["until"]
+    return {**_last, "nasdaq_paused_until": datetime.fromtimestamp(until, tz=ET).isoformat(timespec="seconds")
+            if time.time() < until else None}
