@@ -1,8 +1,12 @@
 """Scorecard (src/scanner/scorecard.py): logging, outcomes, summary. No network."""
 
+import base64
+import json
+import random
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
 import pandas as pd
 import pytest
 
@@ -19,10 +23,13 @@ class FakeRedis:
         if self.fail_get:
             raise TimeoutError()
         return self.data.get(k)
-    def set(self, k, v):
+    def set(self, k, v, nx=None):
         if self.fail_set:
             raise TimeoutError()
+        if nx and k in self.data:
+            return False
         self.data[k] = v
+        return True
 
 
 @pytest.fixture(autouse=True)
@@ -425,8 +432,7 @@ class TestAnotherStore:
         assert sc.log_alerts([alert(symbol=f"O{i}") for i in range(3)], now=now, store=other) == 3
         assert [x["symbol"] for x in sc._load()] == ["MAIN"]
         assert [x["symbol"] for x in sc._load(other)] == ["O1", "O2"]            # its own cap
-        assert set(r.data) == {sc._KEY, "mse:test_other"}
-        assert ", " not in r.data["mse:test_other"] and '":' in r.data["mse:test_other"]   # stored compact
+        assert set(r.data) == {"mse:scorecard:packed", "mse:test_other:packed"}
         other.mem = None                                                          # a restart
         assert [x["symbol"] for x in sc._load(other)] == ["O1", "O2"]
 
@@ -479,11 +485,11 @@ class TestFreshCopy:
         clock = [1000.0]
         monkeypatch.setattr(sc.time, "time", lambda: clock[0])
         sc.log_alerts([alert(symbol="A")], now=datetime.now(tz=ET))      # reads once, then writes
-        assert len(gets) == 1
+        asked = len(gets)                                                  # (the packed list, and with none the plain one)
         sc._load(); sc._load()
-        assert len(gets) == 1                                              # what it wrote is current
+        assert len(gets) == asked == 2                                     # what it wrote is current
         clock[0] += sc.FRESH_SECONDS
-        assert [x["symbol"] for x in sc._load()] == ["A"] and len(gets) == 2
+        assert [x["symbol"] for x in sc._load()] == ["A"] and len(gets) == asked + 1
 
     def test_a_failed_read_is_not_treated_as_fresh(self, monkeypatch):
         r = FakeRedis()
@@ -514,7 +520,7 @@ class TestFreshCopy:
         monkeypatch.setattr(sc, "_loaded_at", 0.0)
         clock = [1000.0]
         monkeypatch.setattr(sc.time, "time", lambda: clock[0])
-        r.data[sc._KEY] = "[]"
+        r.data[sc._KEY + sc.PACKED] = sc._pack([])
         sc._load()
         sc._load()
         assert len(gets) == 1                                              # the read alone counts
@@ -522,3 +528,158 @@ class TestFreshCopy:
         sc.log_alerts([alert(symbol="B")], now=datetime.now(tz=ET))       # reuses the copy, then writes
         clock[0] += 50                                                     # 150 s after the read, 50 after the write
         assert [x["symbol"] for x in sc._load()] == ["B"] and len(gets) == 1
+
+
+def graded(n):
+    """Records as they look once they are graded: a few hundred symbols, prices and results of all sizes."""
+    draw = random.Random(4)
+    names = ["".join(draw.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZ", k=4)) for _ in range(400)]
+    out = []
+    for i in range(n):
+        when = datetime(2026, 11, 2, 9, 45, tzinfo=ET) + timedelta(minutes=9 * i + draw.randrange(9), seconds=draw.randrange(60))
+        kind, up, price = draw.choice(sc.PATTERN_KINDS + sc.BAR_TIMED_KINDS), draw.random() < 0.5, round(draw.uniform(1, 400), 4)
+        symbol, direction, day = draw.choice(names), "up" if up else "down", when.date().isoformat()
+        out.append({"id": f"{day}:{symbol}:{kind}:{direction}", "ts": when.isoformat(), "date": day, "symbol": symbol, "kind": kind,
+                    "direction": direction, "price": price, "stop": round(price * 0.97, 4), "target": None, "signal_price": round(price * 1.002, 4),
+                    "chop": draw.randrange(100), "choppy": draw.random() < 0.4,
+                    "outcome": {**{h: round(draw.gauss(0, 3), 2) for h in sc.HORIZONS},
+                                "spy": {"entry": round(draw.uniform(700, 750), 4), "beta": round(draw.uniform(0.5, 4), 2),
+                                        **{h: round(draw.gauss(0, 0.6), 2) for h in sc.HORIZONS}}},
+                    "final": True})
+    return out
+
+
+class TestPacked:
+    """The lists are stored packed: the whole of one goes out with every change
+    and comes back with most reads, and the free store has 10 GB a month."""
+
+    @pytest.fixture(autouse=True)
+    def r(self, monkeypatch):
+        r = FakeRedis()
+        for name, value in (("_get_redis", lambda: r), ("_loaded_at", 0.0), ("_read_ok", False)):
+            monkeypatch.setattr(sc, name, value)
+        return r
+
+    def restart(self, monkeypatch):
+        for name, value in (("_mem", None), ("_loaded_at", 0.0), ("_read_ok", False)):
+            monkeypatch.setattr(sc, name, value)
+
+    def test_a_month_of_sessions_takes_less_than_half_of_the_free_plan(self, r):
+        """On 2026-12-29 the list went out about 95 times and came back as often. Plain, a
+        month of that is past the limit once the list is full, and with the store
+        blocked the app sends no alerts after a restart."""
+        sc._load()
+        sc._save(graded(sc._MAX_RECORDS))
+        (packed,) = r.data.values()
+
+        def month(text):                        # the client asks for its answers in base64: a third more on the way back
+            return 21 * (95 * len(text) + 95 * len(text) * 4 / 3)
+        assert month(packed) < 10e9 / 2 < 10e9 < month(json.dumps(sc._load(), separators=(",", ":")))
+
+    @pytest.mark.parametrize("records", [
+        [], graded(3), graded(300)[::-1], random.Random(2).sample(graded(300), 300), graded(2) * 2,
+        [{"id": "x", "date": "2026-12-29", "why": "caf\u00e9 \u2192 \"quoted\"\n", "stop": None, "outcome": {"spy": {"beta": None}}, "price": 1e-9}],
+    ], ids=["none", "three", "newest first", "in no order", "twice the same", "odd content"])
+    def test_what_is_stored_comes_back_as_it_was(self, monkeypatch, records):
+        sc._load()
+        sc._save(records)
+        self.restart(monkeypatch)
+        assert sc._load() == records
+
+    def test_a_list_stored_earlier_can_still_be_read(self, r):
+        """The format itself. A _pack and an _unpack changed together would pass every other test
+        here, take the stored history for a broken one, and start again with nothing."""
+        r.data["mse:scorecard:packed"] = "eJyLrlbKTFGyUqpQ0lEqKMpMTlWyMtQz1VEqLskvULLKK83JqY0FAMPFCzQ="
+        assert sc._load() == [{"id": "x", "price": 1.5, "stop": None}]
+
+    def test_a_list_stored_plain_is_read_once_and_packed(self, r, monkeypatch, mse_logs):
+        """How every list was stored until 2026-12-29."""
+        before, gets, get = graded(500), [], r.get
+        monkeypatch.setattr(r, "get", lambda key: gets.append(key) or get(key))
+        plain = r.data[sc._KEY] = json.dumps(before)
+        assert sc._load() == before and sc._unpack(r.data["mse:scorecard:packed"]) == before
+        assert "read the plain one and packed it (500 records)" in mse_logs.text   # it would say so if the packed list were lost, too
+        self.restart(monkeypatch)
+        assert sc._load() == before and gets == ["mse:scorecard:packed", "mse:scorecard", "mse:scorecard:packed"]
+        assert sc.log_alerts([alert(symbol="NEW")], now=MON_10) == 1
+        self.restart(monkeypatch)
+        got = sc._load()
+        assert got[:500] == before and [x["symbol"] for x in got[500:]] == ["NEW"]
+        assert r.data[sc._KEY] == plain                                       # left as it was, for the code before this
+
+    def test_an_alert_logged_before_the_list_could_be_packed_is_packed_with_it(self, r):
+        """The store answers and takes nothing: a failed read, tried again at the next one."""
+        before = graded(500)
+        plain = r.data[sc._KEY] = json.dumps(before)
+        r.fail_set = True
+        assert sc.log_alerts([alert(symbol="NEW")], now=MON_10) == 1 and r.data == {sc._KEY: plain}
+        r.fail_set = False
+        got = sc._load()
+        assert got[:500] == before and [x["symbol"] for x in got[500:]] == ["NEW"]
+        assert sc._unpack(r.data["mse:scorecard:packed"]) == got and r.data[sc._KEY] == plain
+
+    @pytest.mark.parametrize("running", [False, True], ids=["after a start", "in a running server"])
+    def test_a_wrong_nothing_there_does_not_bring_the_old_list_back(self, r, monkeypatch, running):
+        """The plain list is as old as this change. A store that once says it has no packed one, though
+        it has, must not get the old one put over it: that would lose every day since."""
+        newer = graded(530)
+        r.data[sc._KEY], r.data[sc._KEY + sc.PACKED] = json.dumps(newer[:500]), sc._pack(newer)
+        packed, get = r.data[sc._KEY + sc.PACKED], r.get
+        if running:
+            sc._load()
+            monkeypatch.setattr(sc, "_loaded_at", 0.0)
+        with monkeypatch.context() as m:
+            m.setattr(r, "get", lambda key: None if key.endswith(sc.PACKED) else get(key))
+            assert sc._load() == (newer if running else [])                    # a failed read, not an old list
+            sc.log_alerts([alert(symbol="NEW")], now=MON_10)
+            assert r.data[sc._KEY + sc.PACKED] == packed or running
+        got = sc._load()
+        assert got[:530] == newer and [x["symbol"] for x in got[530:]] == ["NEW"]
+
+    def test_a_damaged_plain_list_is_not_packed_as_an_empty_one(self, r):
+        r.data[sc._KEY] = json.dumps(graded(50))[:-20]
+        assert sc._load() == [] and list(r.data) == [sc._KEY]
+
+    def test_another_lists_plain_copy_goes_to_its_own_key(self, r):
+        other = sc.Store("mse:test_other", 3, 400)
+        r.data[sc._KEY], r.data[other.key] = json.dumps(graded(2)), json.dumps(graded(9)[6:])
+        assert sc._load(other) == graded(9)[6:] and set(r.data) == {sc._KEY, other.key, "mse:test_other:packed"}
+        assert sc._unpack(r.data["mse:test_other:packed"]) == graded(9)[6:] and sc._load() == graded(2)
+
+    @pytest.mark.parametrize("newer", [graded(2), []], ids=["shorter", "empty"])
+    def test_the_plain_list_does_not_come_back(self, r, newer):
+        r.data[sc._KEY], r.data[sc._KEY + sc.PACKED] = json.dumps(graded(500)), sc._pack(newer)
+        assert sc._load() == newer
+
+    def test_through_the_client_the_server_uses(self, monkeypatch):
+        """upstash_redis against a stand-in for its server, which answers in base64 as asked."""
+        from upstash_redis import Redis
+        kept, sizes, changes = {}, [], []
+
+        def server(request):
+            command, key, *value = json.loads(request.content)
+            sizes.append(len(request.content))
+            if command != "GET":
+                changes.append((command, key))
+            if command == "SET":
+                if value[1:] == ["NX"] and key in kept:
+                    return httpx.Response(200, json={"result": None})
+                kept[key] = value[0]
+                return httpx.Response(200, json={"result": base64.b64encode(b"OK").decode()})
+            assert request.headers["Upstash-Encoding"] == "base64"
+            got = kept.get(key)
+            return httpx.Response(200, json={"result": None if got is None else base64.b64encode(got.encode()).decode()})
+        client = Redis(url="https://store.test", token="t")
+        client._http._client = httpx.Client(transport=httpx.MockTransport(server))
+        monkeypatch.setattr(sc, "_get_redis", lambda: client)
+        kept[sc._KEY] = json.dumps(graded(400))
+        assert sc.log_alerts([alert(symbol="NEW")], now=MON_10) == 1
+        assert max(sizes) < len(kept[sc._KEY]) / 4                            # what a write sends
+        assert set(changes) == {("SET", "mse:scorecard:packed")}               # and the plain list is neither changed nor deleted
+        self.restart(monkeypatch)
+        assert sc._load()[:400] == graded(400) and sc._load()[400]["symbol"] == "NEW"
+        self.restart(monkeypatch)
+        with monkeypatch.context() as m:                                       # its answer to a SET NX that was refused
+            m.setattr(client, "get", lambda key, ask=client.get: None if key.endswith(sc.PACKED) else ask(key))
+            assert sc._load() == []
+        assert len(sc._load()) == 401

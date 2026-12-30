@@ -20,10 +20,12 @@ import pandas as pd
 import pytest
 
 from src.scanner import breadth_thrust as bt
+from src.scanner import scorecard
 from tests.test_opening_trap import Redis, close_of, closes
 
 ROOT = Path(__file__).resolve().parent.parent
 ET = bt.ET
+KEPT = bt.KEY + scorecard.PACKED              # where its record is stored
 THURSDAY, MONDAY, TUESDAY, WEDNESDAY = (date(2026, 12, d) for d in (24, 28, 29, 30))       # Christmas Eve, a short day, and the next three
 N, LEAST = bt.SETTLE, bt.LEAST
 FLAT = [0.5] * N                                    # what the average needs before anything is read from it
@@ -340,10 +342,10 @@ def env(monkeypatch):
             assert 0 <= st.share[d] <= 1
     st.at, st.follow = at, follow
     st.run = lambda day, hour=16, minute=30: bt.run(at(day, hour, minute))
-    st.saved = lambda: json.loads(st.redis.data[bt.KEY])
+    st.saved = lambda: scorecard._unpack(st.redis.data[KEPT])
     st.restart = lambda: bt._mem.update(bt._start())
     st.view = lambda: bt.view(st.now)
-    st.days = lambda: [r["date"] for r in st.saved()] if bt.KEY in st.redis.data else []
+    st.days = lambda: [r["date"] for r in st.saved()] if KEPT in st.redis.data else []
     st.kinds = lambda: ["fired" if "it fired" in m else "close" if "too close to call" in m else m for m in st.sent]
     return st
 
@@ -427,7 +429,7 @@ def test_the_order_they_are_stored_in_does_not_matter(env):
     env.run(THURSDAY)
     kept, seen = env.saved(), env.view()
     for mixed in (kept[::-1], random.Random(5).sample(kept, len(kept))):
-        env.redis.data[bt.KEY] = json.dumps(mixed)
+        env.redis.data[KEPT] = scorecard._pack(mixed)
         env.restart()
         assert mixed != kept and env.view() == seen and bt._records() == kept
 
@@ -460,11 +462,11 @@ def test_issues_that_are_gone_for_good_stop_it_for_two_weeks_at_most(env):
 
 def test_a_session_with_too_few_prices_is_not_kept(env):
     env.run(THURSDAY)
-    kept = env.redis.data[bt.KEY]
+    kept = env.redis.data[KEPT]
     env.quiet[MONDAY] = 51                                                  # under eight in ten of those that rise or fall on other days
     with pytest.raises(RuntimeError, match="only 199 of 250 issues have a change on 2026-12-28"):
         env.run(MONDAY)
-    assert env.redis.data[bt.KEY] == kept and env.view()["waiting"] == ["2026-12-28"] and env.view()["now"]["day"] == "2026-12-24"
+    assert env.redis.data[KEPT] == kept and env.view()["waiting"] == ["2026-12-28"] and env.view()["now"]["day"] == "2026-12-24"
     env.clock += bt.RETRY_EVERY - 1
     assert not bt.due(env.at(MONDAY, 16, 39))
     env.clock += 1
@@ -557,12 +559,12 @@ def test_two_failures_in_a_row_end_the_run_and_nothing_is_kept(env):
 
 def test_a_record_that_cannot_be_read_is_not_written_over(env):
     env.run(THURSDAY)
-    kept, asked = env.redis.data[bt.KEY], len(env.asked)
+    kept, asked = env.redis.data[KEPT], len(env.asked)
     env.restart()
     env.redis.broken = {"get"}
     with pytest.raises(RuntimeError, match="could not be read"):
         env.run(MONDAY)
-    assert env.redis.data[bt.KEY] == kept and len(env.asked) == asked and env.view() == {**bt.view(env.now), "ok": False, "now": None, "days": []}
+    assert env.redis.data[KEPT] == kept and len(env.asked) == asked and env.view() == {**bt.view(env.now), "ok": False, "now": None, "days": []}
     env.redis.broken = set()
     assert env.run(MONDAY).startswith("1 counted") and env.view()["ok"]
 
@@ -852,7 +854,7 @@ def test_the_page_when_it_cannot(env):
 
 
 def test_a_spoiled_record_does_not_break_the_page(env):
-    env.redis.data[bt.KEY] = json.dumps([{"id": "2026-12-24", "date": "2026-12-24"}] * 40)
+    env.redis.data[KEPT] = scorecard._pack([{"id": "2026-12-24", "date": "2026-12-24"}] * 40)
     env.at(MONDAY)
     assert env.view()["ok"] is False and env.view()["record"] == bt.RECORD
 

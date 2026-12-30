@@ -19,10 +19,11 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from src.scanner import opening_trap as ot
+from src.scanner import opening_trap as ot, scorecard
 
 ROOT = Path(__file__).resolve().parent.parent
 ET = ot.ET
+KEPT = ot.KEY + scorecard.PACKED              # where its record is stored
 HOLIDAYS = {date(2026, 11, 26), date(2026, 12, 25), date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26)}
 MONDAY, TUESDAY, WEDNESDAY, THURSDAY = (date(2026, 12, d) for d in (28, 29, 30, 31))
 
@@ -309,10 +310,10 @@ def env(monkeypatch):
         return st.now
     st.at = at
     st.run = lambda day, hour=11, minute=30: ot.run(at(day, hour, minute))
-    st.saved = lambda: json.loads(st.redis.data[ot.KEY])
+    st.saved = lambda: scorecard._unpack(st.redis.data[KEPT])
     st.restart = lambda: ot._mem.update(ot._start())
     st.view = lambda: ot.view(st.now)
-    st.days = lambda: [r["date"] for r in st.saved()] if ot.KEY in st.redis.data else []
+    st.days = lambda: [r["date"] for r in st.saved()] if KEPT in st.redis.data else []
     return st
 
 
@@ -383,7 +384,7 @@ def test_a_hole_in_the_record_is_filled(env):
     for day in (MONDAY, TUESDAY, WEDNESDAY):
         env.run(day)
     whole = env.saved()
-    env.redis.data[ot.KEY] = json.dumps([whole[0], whole[2]])
+    env.redis.data[KEPT] = scorecard._pack([whole[0], whole[2]])
     env.restart()
     assert env.view()["waiting"] == ["2026-12-29"]
     assert env.run(WEDNESDAY, 13).endswith("on 2026-12-29") and sorted(env.saved(), key=lambda r: r["date"]) == whole != env.saved()
@@ -437,12 +438,12 @@ def test_without_daily_prices_nothing_is_kept_however_old_the_session(env):
 
 def test_a_record_that_cannot_be_read_is_not_written_over(env):
     env.run(MONDAY)
-    kept = env.redis.data[ot.KEY]
+    kept = env.redis.data[KEPT]
     env.restart()
     env.redis.broken = {"get"}
     with pytest.raises(RuntimeError, match="could not be read"):
         env.run(TUESDAY)
-    assert env.redis.data[ot.KEY] == kept and env.redis.sets == 1 and env.view()["ok"] is False
+    assert env.redis.data[KEPT] == kept and env.redis.sets == 1 and env.view()["ok"] is False
     env.redis.broken, env.clock = set(), env.clock + ot.RETRY_EVERY
     assert env.run(TUESDAY, 12) and env.days() == ["2026-12-28", "2026-12-29"]
 
@@ -577,7 +578,7 @@ def test_no_alert_and_nothing_in_the_main_record(env, monkeypatch):
             if inspect.isfunction(thing) and thing.__module__ == module.__name__:
                 monkeypatch.setattr(module, name, lambda *a, _n=name, **k: pytest.fail(f"{_n} was called"))
     assert env.run(MONDAY)
-    assert list(env.redis.data) == [ot.KEY] and scorecard._load() == [] and scorecard.went_out() == []
+    assert list(env.redis.data) == [KEPT] and scorecard._load() == [] and scorecard.went_out() == []
     assert "notifications" not in inspect.getsource(ot) and "trading" not in inspect.getsource(ot).replace("trading_client", "")
 
 
@@ -684,7 +685,7 @@ def test_the_page_after_sixty_sessions(env):
 
 
 def test_a_spoiled_record_does_not_break_the_page(env):
-    env.redis.data[ot.KEY] = json.dumps([{"id": "2026-12-28", "date": "2026-12-28"}])
+    env.redis.data[KEPT] = scorecard._pack([{"id": "2026-12-28", "date": "2026-12-28"}])
     assert ot.view()["ok"] is False and (ot.view()["tested"], ot.view()["long"]) == (ot.TESTED, ot.LONG)
 
 

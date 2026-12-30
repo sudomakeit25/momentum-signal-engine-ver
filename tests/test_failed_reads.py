@@ -42,8 +42,11 @@ class FlakyRedis:
     def set(self, key, value, **kwargs):
         if self.fail_set:
             raise TimeoutError("write timed out")
+        if kwargs.get("nx") and key in self.data:
+            return False
         self.sets.append(key)
         self.data[key] = value
+        return True
 
 
 @pytest.fixture
@@ -691,7 +694,9 @@ class TestScorecardStore:
         return scorecard
 
     def _stored(self, redis, sc, key=None):
-        return json.loads(redis.data[key or sc._KEY])
+        """The packed list, or before the first packed write the plain one (what these tests start from)."""
+        packed = redis.data.get((key or sc._KEY) + sc.PACKED)
+        return json.loads(redis.data[key or sc._KEY]) if packed is None else sc._unpack(packed)
 
     def test_a_failed_first_read_does_not_replace_the_history(self, sc, redis):
         """5,000 stored records became 1."""
@@ -730,6 +735,41 @@ class TestScorecardStore:
         sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
         assert [r["symbol"] for r in self._stored(redis, sc)] == ["NEW"]
         assert any("cannot be decoded" in r.getMessage() for r in mse_logs.records)
+
+    @pytest.mark.parametrize("stored", ["", "[]", "caf\u00e9", "bm90IHBhY2tlZA==", "cut short", "a dict", "a number"])
+    def test_so_is_a_packed_one(self, sc, redis, mse_logs, stored):
+        """The plain list from before is not brought back either: it is as old as the change."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        good = sc._pack([_rec(n) for n in range(50)])
+        redis.data[sc._KEY] = json.dumps([_rec(1)])
+        redis.data[sc._KEY + sc.PACKED] = {"cut short": good[:len(good) // 2 // 4 * 4], "a dict": sc._pack({"a": 1}), "a number": sc._pack(5)}.get(stored, stored)
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+        sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now)
+        assert [r["symbol"] for r in self._stored(redis, sc)] == ["NEW"]
+        assert any("cannot be decoded" in r.getMessage() for r in mse_logs.records)
+
+    @pytest.mark.parametrize("error", [TimeoutError("read timed out"), json.JSONDecodeError("Expecting value", "<html>", 0)], ids=["no answer", "an error page"])
+    @pytest.mark.parametrize("which", ["packed", "plain"])
+    def test_a_failed_read_of_either_list_writes_nothing(self, sc, redis, monkeypatch, which, error):
+        """No packed list yet, and the plain one does not answer: that is not "nothing stored". Nor is an
+        answer that is no JSON a damaged list, although the client raises the same kind of error for it."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        history, bad = [_rec(n) for n in range(500)], sc._KEY + (sc.PACKED if which == "packed" else "")
+        redis.data[bad] = sc._pack(history) if which == "packed" else json.dumps(history)
+        now, answer = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York")), redis.get
+
+        def failing(key):
+            if key == bad:
+                raise error
+            return answer(key)
+        with monkeypatch.context() as m:
+            m.setattr(redis, "get", failing)
+            assert sc.log_alerts([{"symbol": "NEW", "kind": "v_reversal", "direction": "up", "price": 5.0}], now=now) == 1
+        assert redis.sets == [] and sc._read_ok is False
+        assert sc.log_alerts([{"symbol": "NEXT", "kind": "v_reversal", "direction": "up", "price": 6.0}], now=now) == 1
+        assert [r["symbol"] for r in self._stored(redis, sc)] == [r["symbol"] for r in history] + ["NEW", "NEXT"]
 
     def test_nothing_stored_yet_is_a_good_read(self, sc, redis):
         from datetime import datetime

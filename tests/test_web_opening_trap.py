@@ -11,8 +11,8 @@ from datetime import date, timedelta
 import pytest
 
 from src.data import sessions as calendar
-from src.scanner import opening_trap as ot
-from tests.test_opening_trap import MONDAY, THURSDAY, TUESDAY, WEDNESDAY, env  # noqa: F401  (env is a fixture)
+from src.scanner import opening_trap as ot, scorecard
+from tests.test_opening_trap import KEPT, MONDAY, THURSDAY, TUESDAY, WEDNESDAY, env  # noqa: F401  (env is a fixture)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FRONTEND, CHECK = ROOT / "frontend", ROOT / "tests" / "web" / "opening_trap.check.cjs"
@@ -40,7 +40,7 @@ def answers(env):  # noqa: F811
         """A session for each of these, with one trade of that result; None: without one."""
         days = [str(ot.SINCE + timedelta(days=n)) for n in range(len(pcts))]
         one = {"symbol": "CLSK", "up": True, "in": "9:55", "price": 5.0, "stop": 4.9, "goal": 5.4, "out": "11:00", "exit": 5.0, "how": "time"}
-        env.redis.data[ot.KEY] = json.dumps([{"id": d, "date": d, "stocks": 14, "trades": [] if p is None else [{**one, "pct": p}]} for d, p in zip(days, pcts)])
+        env.redis.data[KEPT] = scorecard._pack([{"id": d, "date": d, "stocks": 14, "trades": [] if p is None else [{**one, "pct": p}]} for d, p in zip(days, pcts)])
         env.restart()
         env.at(ot.SINCE, 8)
         return env.view()

@@ -46,11 +46,13 @@ detectors deserve attention, alerts, or automation.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import math
 import threading
 import time
+import zlib
 from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -65,13 +67,23 @@ logger = logging.getLogger("mse.scorecard")
 ET = ZoneInfo("America/New_York")
 _KEY = "mse:scorecard"
 # About 190 alerts a day: 7,000 keeps the 30 days the mutes and records judge
-# (4,000 kept only about 21 by 2026-12-17). About 2 MB in Redis.
+# (4,000 kept only about 21 by 2026-12-17). About 3 MB, 0.5 MB packed.
 _MAX_RECORDS = 7000
 _KEEP_DAYS = 90
 # One server process writes these records, so a copy read from Redis or
 # just written is current: reads within this many seconds reuse it (the
-# alert loop logs up to four times a cycle, each a read of about 2 MB).
+# alert loop logs up to four times a cycle, each a read of the whole list).
 FRESH_SECONDS = 120
+# The whole list goes out with every change and comes back with most reads,
+# some 200 times a session. As plain JSON that was most of the 7 GB the store
+# had moved by 2026-12-29, and Upstash allows 10 GB a month on the free plan.
+# So it is kept packed (_pack), about a sixth of the size. Packed lists have
+# their own key. A plain one is read once, when there is no packed one yet,
+# and stays as it was, for a return to the code before this: that would take
+# a packed list for a broken one and start again with an empty one. Before
+# coming forward again after such a return, merge the two: what the older
+# code logged is only in the plain list, which is not read any more.
+PACKED = ":packed"
 HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
 # Optional fields an alert may carry into its record (the Buy now? verdicts
 # keep the setup they saw and the daily rating, for later study).
@@ -140,6 +152,19 @@ class Store:
         self.read_ok = False        # the stored records have been read at least once (see _load)
 
 
+def _pack(records: list[dict]) -> str:
+    text = json.dumps(records, separators=(",", ":"))
+    return base64.b64encode(zlib.compress(text.encode())).decode()
+
+
+def _unpack(packed: str) -> list[dict]:
+    """What _pack was given. ValueError when it cannot be decoded, as from json."""
+    try:
+        return json.loads(zlib.decompress(base64.b64decode(packed)))
+    except zlib.error as e:
+        raise ValueError(str(e)) from e
+
+
 def _load(store: Store | None = None) -> list[dict]:
     """The records: the copy in memory while it is fresh, otherwise read
     again from Redis.
@@ -161,9 +186,11 @@ def _load(store: Store | None = None) -> list[dict]:
         redis = _get_redis()
         if redis is not None:
             try:
-                raw = redis.get(_KEY if store is None else store.key)
+                key = _KEY if store is None else store.key
+                packed = redis.get(key + PACKED)
+                raw = redis.get(key) if packed is None else None        # plain, from before 2026-12-30
                 try:
-                    data = json.loads(raw) if isinstance(raw, str) else (raw or [])
+                    data = _unpack(packed) if packed is not None else json.loads(raw) if isinstance(raw, str) else (raw or [])
                     if not isinstance(data, list):
                         raise ValueError(f"a {type(data).__name__}, not a list")
                 except ValueError as e:
@@ -178,6 +205,12 @@ def _load(store: Store | None = None) -> list[dict]:
                     if unsaved:
                         logger.info("Scorecard: %d records not yet stored were kept on read", len(unsaved))
                         data = data + unsaved
+                if raw and data:
+                    # Only where nothing is packed yet: a wrong "nothing there"
+                    # must not put this older list over the packed one.
+                    if not redis.set(key + PACKED, _pack(data), nx=True):
+                        raise RuntimeError("there is a packed list after all")
+                    logger.info("Scorecard: %s had no packed list: read the plain one and packed it (%d records)", key, len(data))
                 cached = data
                 if store is None:
                     _loaded_at, _read_ok = time.time(), True
@@ -217,7 +250,7 @@ def _save(records: list[dict], store: Store | None = None) -> None:
                 store.loaded_at = time.time()
         if redis is not None:
             try:
-                redis.set(_KEY if store is None else store.key, json.dumps(records, separators=(",", ":")))
+                redis.set((_KEY if store is None else store.key) + PACKED, _pack(records))
             except Exception as e:
                 logger.warning("Scorecard write failed: %s", str(e)[:120])
 
