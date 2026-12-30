@@ -973,8 +973,14 @@ class Stop:
 
 
 def test_the_thread_waits_then_turns_every_minute_and_can_be_switched_off(env, monkeypatch):
-    turns = []
+    from src.notifications import morning_message
+    from src.scanner import next_green_record
+    turns, minutes = [], []
     monkeypatch.setattr(ev, "turn", lambda now=None: turns.append(1) or ["x"])
+    # The real ones go by the clock: run between 8:30 and 9:25 New York time,
+    # this test sent the morning message for real (2026-12-30).
+    monkeypatch.setattr(morning_message, "minute", lambda: minutes.append("morning"))
+    monkeypatch.setattr(next_green_record, "minute", lambda: minutes.append("forecasts"))
     monkeypatch.setattr(settings, "event_alerts_enabled", True)
     stop = Stop(3)
     ev.run(stop)
@@ -982,6 +988,7 @@ def test_the_thread_waits_then_turns_every_minute_and_can_be_switched_off(env, m
     monkeypatch.setattr(settings, "event_alerts_enabled", False)
     ev.run(Stop(3))
     assert len(turns) == 3
+    assert minutes == ["morning", "forecasts"] * 6      # theirs also while the event alerts are off
 
 
 def test_the_app_starts_the_thread():
