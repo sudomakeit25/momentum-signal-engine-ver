@@ -9,6 +9,7 @@ could satisfy: with the intraday wait disabled the whole suite still passed.
 import pytest
 
 import src.main as main
+from src.api import routes
 from src.data import redis_store
 
 FLOOR = 0.55
@@ -509,7 +510,7 @@ class TestEveryCycleOfTheDailyLoop:
         daily.run(2)
         assert [steps.count("universe") for steps in daily.ran] == [1, 1]
         fresh = main._BARS_MAX_AGE
-        assert fresh == main._REFRESH_INTERVAL - 60 == 540                         # no bars older than the cycle
+        assert fresh == 60                                                         # its own bars, or those of a page just now
         # 200 days: the scan's longest average
         assert daily.asks["bars"] == [(["AMD", "NVDA"], {"days": 200, "max_age": fresh})] * 2
         assert daily.asks["spy"] == [("SPY", {"days": 200, "max_age": fresh})] * 2
@@ -518,6 +519,8 @@ class TestEveryCycleOfTheDailyLoop:
         # default view's name states (scan_20_5.0_500.0_500000)
         assert daily.asks["scan"] == [(["AMD", "NVDA"], {"top_n": 2, "min_price": 5.0, "max_price": 10_000.0,
                                                          "min_volume": 500_000, "return_bars": True})] * 2
+        asked = daily.asks["scan"][0][1]                       # the limits of /scan without filters, which serves this ranking
+        assert routes._LOOP_SCAN_KEY == "scan_all_{min_price}_{max_price}_{min_volume}".format(**asked)
 
     def test_the_bars_and_the_scan_are_read_as_one_heavy_step(self, daily, monkeypatch):
         """Under the guard that lets one heavy step run at a time: the cycle's

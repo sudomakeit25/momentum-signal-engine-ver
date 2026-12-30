@@ -1,9 +1,11 @@
 """Endpoints the web polls from every page no longer recompute the whole
 universe for each caller (src/api/routes: /scan, /signals, /breadth).
 
-* /scan: the ticker bar (top 100), the heatmap and watchlist (76) and the
-  performance page (50) each had their own cache entry and their own full
-  scan every two minutes, for the same ranking.
+* /scan: the ticker bar (top 100, until 2026-12-29: tests/test_price_strip.py),
+  the heatmap and watchlist (76) and the performance page (50) each had their
+  own cache entry and their own full scan every two minutes, for the same
+  ranking. The daily loop makes that ranking too, every ten minutes: they get
+  that one, now that no strip keeps a scan of their own warm for them.
 * /signals (polled each minute) and /breadth (every 30 seconds) had no cache.
 No network.
 """
@@ -44,6 +46,7 @@ def api(monkeypatch):
         return dict(world["bars"])
 
     monkeypatch.setattr(routes, "scan_universe", scan_universe)
+    monkeypatch.setattr(routes, "get_default_universe", lambda: ["LOOP", *(f"{kind}{n:03d}" for kind in "LS" for n in range(120))])
     monkeypatch.setattr(routes.client, "get_multi_bars", multi)
     monkeypatch.setattr(routes, "_scan_cache", {})
     app = FastAPI()
@@ -58,7 +61,7 @@ def symbols(rows):
 class TestScan:
     def test_callers_that_differ_only_in_how_many_share_one_scan(self, api):
         client, world = api
-        hundred = client.get("/scan", params={"top": 100}).json()          # the ticker bar
+        hundred = client.get("/scan", params={"top": 100}).json()          # the most a caller may ask for
         seventy_six = client.get("/scan", params={"top": 76}).json()       # the heatmap and the watchlist
         fifty = client.get("/scan", params={"top": 50}).json()             # the performance page
         assert len(world["scans"]) == 1 and world["scans"][0][0] == 100
@@ -93,6 +96,37 @@ class TestScan:
         routes._scan_cache[routes._LEGACY_SCAN_KEY] = (time.time(), [result("LOOP", 99)])
         rows = client.get("/scan", params={"top": 20, "min_price": 5, "max_price": 500, "min_volume": 500000}).json()
         assert symbols(rows) == ["LOOP"]
+
+    @pytest.mark.parametrize("minutes, served", [(0, True), (14, True), (15, False), (600, False)])
+    def test_the_loops_ranking_is_served_while_it_is_no_older_than_the_bars_of_an_own_scan(self, api, minutes, served):
+        import time
+        client, world = api
+        routes._scan_cache["scan_full"] = (time.time() - 60 * minutes, [result(f"L{n:03d}", 150 - n) for n in range(120)])
+        for top in (100, 76, 50, 5):
+            rows = client.get("/scan", params={"top": top}).json()
+            assert symbols(rows) == [f"{'L' if served else 'S'}{n:03d}" for n in range(top)]
+        assert len(world["scans"]) == (0 if served else 1)
+        assert len(routes._scan_cache["scan_full"][1]) == 120           # the intraday scan takes its stocks from it
+
+    def test_of_the_loops_ranking_it_serves_the_stocks_of_its_own_list(self, api):
+        """The loop scans the watchlist as well: with a stock on it the pages changed from one list to the other and back."""
+        import time
+        client, world = api
+        ranking = [result("CLSK", 150), result("L001", 140), result("HOOD", 130), result("L002", 120)]
+        routes._scan_cache["scan_full"] = (time.time(), ranking)
+        assert symbols(client.get("/scan", params={"top": 2}).json()) == ["L001", "L002"] and world["scans"] == []
+        assert routes._scan_cache["scan_full"][1] is ranking and len(ranking) == 4
+        routes._scan_cache["scan_full"] = (time.time(), [result("CLSK", 150)])
+        assert symbols(client.get("/scan", params={"top": 2}).json()) == ["S000", "S001"]
+
+    def test_the_loops_ranking_is_not_served_for_other_limits_or_when_it_is_empty(self, api):
+        import time
+        client, world = api
+        routes._scan_cache["scan_full"] = (time.time(), [result("LOOP", 99)])
+        for other in ({"min_price": 20}, {"max_price": 500}, {"min_volume": 1_000_000}, {"top": 20, "max_price": 500}):
+            assert "LOOP" not in symbols(client.get("/scan", params={"top": 50, **other}).json()), other
+        routes._scan_cache["scan_full"] = (time.time(), [])             # a cycle that got no bars
+        assert len(client.get("/scan", params={"top": 50}).json()) == 50 and len(world["scans"]) == 5
 
     def test_a_shared_scan_does_not_touch_the_loops_slot(self, api):
         client, _ = api

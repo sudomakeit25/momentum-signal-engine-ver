@@ -45,7 +45,7 @@ logging.getLogger("curl_cffi").setLevel(logging.CRITICAL)
 logging.getLogger("peewee").setLevel(logging.CRITICAL)
 
 _REFRESH_INTERVAL = 600  # 10 min — dynamic universe is ~2k stocks, gives scan time to finish
-_BARS_MAX_AGE = _REFRESH_INTERVAL - 60   # the daily scan takes no bars older than its own cycle
+_BARS_MAX_AGE = 60      # the daily scan takes no bars older than this: /scan gives its ranking out for another quarter of an hour
 
 # Intraday-pattern scan runs on its own faster cadence and only during
 # regular US market hours. Universe is capped — see _intraday_universe().

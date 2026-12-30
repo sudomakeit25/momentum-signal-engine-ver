@@ -5,8 +5,6 @@ import { apiFetch } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { GlobalSearch } from "./global-search";
 
-const TICKER_SYMBOLS = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "TSLA", "AMZN", "META", "BTC/USD", "ETH/USD"];
-
 interface TickerItem {
   symbol: string;
   price: number;
@@ -16,21 +14,7 @@ interface TickerItem {
 function useTickerData() {
   return useQuery({
     queryKey: ["ticker-bar"],
-    queryFn: async () => {
-      const data = await apiFetch<Record<string, unknown>[]>("/scan", { top: 100 });
-      const items: TickerItem[] = [];
-      for (const sym of TICKER_SYMBOLS) {
-        const match = data?.find((d) => d.symbol === sym);
-        if (match) {
-          items.push({
-            symbol: sym,
-            price: Number(match.price),
-            change_pct: Number(match.change_pct),
-          });
-        }
-      }
-      return items;
-    },
+    queryFn: () => apiFetch<TickerItem[]>("/market/strip"), // the server has the list (src/scanner/price_strip.py)
     refetchInterval: 60_000,
   });
 }

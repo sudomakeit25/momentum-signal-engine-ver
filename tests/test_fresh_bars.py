@@ -138,8 +138,12 @@ class TestTheClient:
 
 
 class TestTheDailyScan:
-    def test_it_takes_no_bars_older_than_its_own_cycle(self):
+    def test_what_the_pages_show_of_it_is_no_older_than_a_scan_of_their_own(self):
+        """That one is made from bars of up to 15 minutes and kept for two. The loop took bars of up to nine minutes, which
+        a page's scan had fetched while the loop was late, and /scan then gave its ranking out for 15 more: 24."""
+        from src.api import routes
         assert 0 < main._BARS_MAX_AGE < main._REFRESH_INTERVAL
+        assert main._BARS_MAX_AGE + routes._LOOP_SCAN_AGE <= 15 * 60 + routes._SCAN_CACHE_TTL
 
     def test_the_loop_asks_for_its_own_bars(self):
         """The two fetches of the daily scan carry the limit (a cycle is too

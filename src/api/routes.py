@@ -396,6 +396,16 @@ def mobile_test_push():
                        "if none was sent in that time, the push service refused it or could not be reached."}
 
 
+@router.get("/market/strip")
+def market_strip():
+    """The prices in the strip at the top of every page (src/scanner/price_strip.py)."""
+    from src.scanner import price_strip
+    rows = price_strip.view()
+    if not rows:                    # an error, so that a page keeps the prices it has
+        raise HTTPException(503, "No prices just now")
+    return rows
+
+
 @router.get("/scan", response_model=list[ScanResult])
 def scan(
     top: int = Query(default=20, ge=1, le=100, description="Number of top results"),
@@ -406,15 +416,22 @@ def scan(
     """Run momentum scanner on the default universe.
 
     Requests that differ only in `top` share one scan of the 100 best, cut to
-    each caller's number. Each `top` used to be its own scan: the ticker bar
-    (100), the heatmap and watchlist (76) and the performance page (50) each
-    ran the whole universe every two minutes for the same ranking. The
-    Scanner page's own request (_LEGACY_SCAN_KEY, the slot the daily loop
-    also writes) is left exactly as it was."""
+    each caller's number. Each `top` used to be its own scan: the heatmap and
+    watchlist (76) and the performance page (50) each ran the whole universe
+    every two minutes for the same ranking. With the limits left as they are
+    (_LOOP_SCAN_KEY) it is the daily loop's ranking, while that is fresh. The
+    Scanner page's own request (_LEGACY_SCAN_KEY, the slot the daily loop also
+    writes) is left exactly as it was."""
     cache_key = f"scan_{top}_{min_price}_{max_price}_{min_volume}"
     shared = cache_key != _LEGACY_SCAN_KEY
     if shared:
         cache_key = f"scan_all_{min_price}_{max_price}_{min_volume}"
+    if cache_key == _LOOP_SCAN_KEY:
+        made, ranking = _scan_cache.get("scan_full") or (0.0, [])
+        listed = set(get_default_universe())            # the loop ranks the watchlist too, and what FMP's screener finds
+        ranking = [r for r in ranking if r.symbol in listed]
+        if ranking and time.time() - made < _LOOP_SCAN_AGE:
+            return ranking[:top]
     cached = _scan_cache.get(cache_key)
     if cached and time.time() - cached[0] < _SCAN_CACHE_TTL:
         return cached[1][:top] if shared else cached[1]
@@ -490,6 +507,8 @@ def _keep(cache_key: str, result, ttl: float, ok: bool | None = None):
 
 _LEGACY_SCAN_KEY = "scan_20_5.0_500.0_500000"   # the Scanner page's request; the daily loop writes this slot too
 _SCAN_SHARED_TOP = 100                          # the most a caller may ask for
+_LOOP_SCAN_KEY = "scan_all_5.0_10000.0_500000"  # /scan without filters: the daily loop makes that ranking every ten minutes ("scan_full")
+_LOOP_SCAN_AGE = 15 * 60                        # as old as the bars under a scan of its own may be (client.get_multi_bars)
 
 
 @router.get("/company/{symbol}")
