@@ -105,8 +105,8 @@ export function ChartToolbar({
         ))}
       </div>
 
-      {/* Indicator toggles */}
-      <div className="flex items-center gap-3">
+      {/* Indicator toggles: on two lines on a phone, where one made the whole page wider than the screen */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {[
           { key: "ema9", label: "EMA9", color: "text-cyan-400" },
           { key: "ema21", label: "EMA21", color: "text-yellow-400" },

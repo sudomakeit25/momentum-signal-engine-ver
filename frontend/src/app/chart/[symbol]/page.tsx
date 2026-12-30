@@ -72,7 +72,7 @@ export default function ChartPage() {
         </div>
       ) : isLoading || !chartData ? (
         <div className="space-y-2">
-          <Skeleton className="h-8 w-96 bg-zinc-800" />
+          <Skeleton className="h-8 w-96 max-w-full bg-zinc-800" />
           <Skeleton className="h-[420px] w-full bg-zinc-800" />
           <Skeleton className="h-[120px] w-full bg-zinc-800" />
           <Skeleton className="h-[80px] w-full bg-zinc-800" />
