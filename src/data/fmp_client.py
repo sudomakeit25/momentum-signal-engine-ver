@@ -110,6 +110,13 @@ def _get_stable(endpoint: str, params: dict | None = None, cache_key: str | None
 
 _universe_cache: tuple[float, list[str]] | None = None
 _UNIVERSE_TTL_SECONDS = 86400  # 24h
+# (when the list was last asked for in vain, for how many seconds it is not
+# asked for again). The free plan refuses it, and three requests in each of
+# the server's ten-minute rounds made up to 375 a day of the 250 it has: the
+# company pages went without.
+_universe_failed: tuple[float, float] = (0.0, 0.0)
+_UNIVERSE_RETRY_SECONDS = 3600
+_PLAN_REFUSES = (401, 402, 403)
 
 
 def _get(endpoint: str, params: dict | None = None, cache_key: str | None = None, cache_ttl: int | None = None) -> list | dict | None:
@@ -325,17 +332,22 @@ def get_liquid_universe(
 
     Filters by market cap, average volume, price, and US exchanges. Result is
     cached in-process for 24 hours. On cache miss or failure, returns the last
-    cached list (or an empty list if none).
+    cached list (or an empty list if none). A refusal by the plan is
+    remembered for as long, any other failure for an hour.
     """
-    global _universe_cache
+    global _universe_cache, _universe_failed
     now = time.time()
-    if not force_refresh and _universe_cache is not None:
-        if now - _universe_cache[0] < _UNIVERSE_TTL_SECONDS:
-            return _universe_cache[1]
+    last_list = _universe_cache[1] if _universe_cache else []
+    if not force_refresh:
+        if _universe_cache is not None and now - _universe_cache[0] < _UNIVERSE_TTL_SECONDS:
+            return last_list
+        failed_at, wait = _universe_failed
+        if 0 <= now - failed_at < wait:         # below 0: the clock was set back
+            return last_list
 
     if not settings.fmp_api_key:
         logger.warning("FMP API key not configured; liquid universe unavailable")
-        return _universe_cache[1] if _universe_cache else []
+        return last_list
 
     # One request per exchange: the stable screener documents a single
     # exchange per call, where v3 took a comma-separated list.
@@ -357,7 +369,9 @@ def get_liquid_universe(
     if not data:
         # Refused or empty: keep whatever universe we had (callers fall back
         # to the hardcoded list when this is empty).
-        return _universe_cache[1] if _universe_cache else []
+        refused = _outcomes.get("/company-screener", {}).get("status") in _PLAN_REFUSES
+        _universe_failed = (now, _UNIVERSE_TTL_SECONDS if refused else _UNIVERSE_RETRY_SECONDS)
+        return last_list
 
     symbols: list[str] = []
     for row in data:

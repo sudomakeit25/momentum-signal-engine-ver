@@ -58,6 +58,8 @@ def _clean(monkeypatch):
     ec._down.update(dates=set(), wait=0, until=0.0)
     fmp._outcomes.clear()
     fmp._symbol_refused.clear()
+    monkeypatch.setattr(fmp, "_universe_cache", None)
+    monkeypatch.setattr(fmp, "_universe_failed", (0.0, 0.0), raising=False)
     monkeypatch.setattr(fmp, "_cache", NoCache())
     monkeypatch.setattr(fmp, "_limiter", Limiter())
     monkeypatch.setattr(settings, "fmp_api_key", "test-key-123")
@@ -507,6 +509,130 @@ class TestFmpStable:
             body=[{"symbol": s} for s in by_exchange[p["exchange"]]] if p["page"] == 0 else []))
         monkeypatch.setattr(fmp, "_universe_cache", None)
         assert fmp.get_liquid_universe(force_refresh=True) == ["AAPL", "JPM", "NVDA", "SPY"]
+
+
+# ------------------------------------------------- a list the plan refuses
+REFUSED = Resp(402, body={"Error Message": "Restricted Endpoint: This endpoint is not available under your current subscription"})
+ROUND = 11 * 60         # seconds from one round of the server's loop to the next
+DAY = 24 * 3600
+
+
+class TestRefusedList:
+    """Found on 2026-12-30: the server asked for the list of liquid stocks three
+    times in every round, the free plan refused it every time, and that made up
+    to 375 requests a day of the 250 it has, which the company pages then lacked."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        now = [1_798_600_000.0]
+        monkeypatch.setattr(fmp.time, "time", lambda: now[0])
+        return now
+
+    def rounds(self, clock, seconds):
+        """What the loop gets in each round of so many seconds."""
+        end, got = clock[0] + seconds, []
+        while clock[0] < end:
+            got.append(fmp.get_liquid_universe())
+            clock[0] += ROUND
+        return got
+
+    @pytest.mark.parametrize("status", [401, 402, 403])
+    def test_it_is_asked_for_again_a_day_later(self, monkeypatch, clock, status):
+        calls = route(monkeypatch, fmp_handler=lambda u, p: Resp(status, body={"Error Message": "no"}))
+        start = clock[0]
+        assert self.rounds(clock, DAY) == [[]] * 131 and len(calls["fmp"]) == 3      # one per exchange, 393 before
+        clock[0] = start + DAY
+        assert fmp.get_liquid_universe() == [] and len(calls["fmp"]) == 6
+        assert self.rounds(clock, DAY - 60) and len(calls["fmp"]) == 6
+
+    @pytest.mark.parametrize("answer", [
+        Resp(500, text="bad gateway"), Resp(429, body={"Error Message": "Limit Reach"}), ConnectionError("dns"),
+        Resp(200, body={"Error Message": "something"}), Resp(200, body=[]),
+    ], ids=["server error", "limit used up", "no connection", "error with 200", "empty"])
+    def test_what_may_be_over_soon_is_tried_again_in_an_hour(self, monkeypatch, clock, answer):
+        def handler(url, params):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        calls, start = route(monkeypatch, fmp_handler=handler), clock[0]
+        assert self.rounds(clock, 3600) == [[]] * 6 and len(calls["fmp"]) == 3
+        clock[0] = start + 3600
+        assert fmp.get_liquid_universe() == [] and len(calls["fmp"]) == 6
+
+    def test_a_day_on_which_nothing_answers_stays_within_the_free_plan(self, monkeypatch, clock):
+        calls = route(monkeypatch, fmp_handler=lambda u, p: Resp(429, body={"Error Message": "Limit Reach"}))
+        self.rounds(clock, DAY)
+        assert len(calls["fmp"]) <= 72                                      # of 250
+
+    def test_our_own_limit_counts_as_no_answer(self, monkeypatch, clock):
+        calls, limiter = route(monkeypatch), Limiter(allow=False)
+        monkeypatch.setattr(fmp, "_limiter", limiter)
+        assert self.rounds(clock, 3600) == [[]] * 6 and calls["fmp"] == [] and limiter.used == 3
+
+    def test_the_last_list_is_used_meanwhile(self, monkeypatch, clock):
+        answer = [Resp(body=[{"symbol": "NVDA"}, {"symbol": "JPM"}])]
+        calls = route(monkeypatch, fmp_handler=lambda u, p: answer[0])
+        assert fmp.get_liquid_universe() == ["JPM", "NVDA"]
+        asked, answer[0] = len(calls["fmp"]), REFUSED
+        clock[0] += DAY
+        assert self.rounds(clock, DAY - 60) == [["JPM", "NVDA"]] * 131 and len(calls["fmp"]) == asked + 3
+
+    def test_a_plan_that_covers_it_later_is_noticed_within_the_day(self, monkeypatch, clock):
+        answer = [REFUSED]
+        calls = route(monkeypatch, fmp_handler=lambda u, p: answer[0])
+        assert fmp.get_liquid_universe() == []
+        answer[0] = Resp(body=[{"symbol": "NVDA"}])
+        clock[0] += DAY - 60
+        assert fmp.get_liquid_universe() == []
+        clock[0] += 60
+        assert fmp.get_liquid_universe() == ["NVDA"]
+        asked = len(calls["fmp"])
+        assert self.rounds(clock, DAY - 60) == [["NVDA"]] * 131 and len(calls["fmp"]) == asked        # kept as before
+
+    def test_one_exchange_without_an_answer_does_not_hide_the_others(self, monkeypatch, clock):
+        route(monkeypatch, fmp_handler=lambda u, p: REFUSED if p["exchange"] in ("NYSE", "AMEX") else Resp(body=[{"symbol": "NVDA"}]))
+        assert fmp.get_liquid_universe() == ["NVDA"]
+        clock[0] += ROUND
+        assert fmp.get_liquid_universe() == ["NVDA"]
+
+    def test_a_forced_refresh_asks_all_the_same(self, monkeypatch, clock):
+        calls = route(monkeypatch, fmp_handler=lambda u, p: REFUSED)
+        fmp.get_liquid_universe()
+        fmp.get_liquid_universe(force_refresh=True)
+        assert len(calls["fmp"]) == 6
+
+    def test_a_clock_that_is_set_back_does_not_make_it_longer(self, monkeypatch, clock):
+        calls = route(monkeypatch, fmp_handler=lambda u, p: REFUSED)
+        fmp.get_liquid_universe()
+        clock[0] -= 30 * DAY
+        fmp.get_liquid_universe()
+        assert len(calls["fmp"]) == 6
+        assert self.rounds(clock, DAY - 60) and len(calls["fmp"]) == 6
+
+    def test_another_question_that_is_refused_says_nothing_about_the_list(self, monkeypatch, clock):
+        calls = route(monkeypatch, fmp_handler=lambda u, p: REFUSED if u.endswith("/earnings") else Resp(500))
+        fmp.get_liquid_universe()
+        fmp.get_symbol_next_earnings("ASTS")
+        clock[0] += 3600
+        fmp.get_liquid_universe()
+        assert sum(u.endswith("/company-screener") for u, _ in calls["fmp"]) == 6
+
+    def test_the_server_ranks_the_same_stocks_in_every_round(self, monkeypatch, clock):
+        from src import main
+        from src.data import redis_store
+        from src.scanner.screener import get_default_universe
+        monkeypatch.setattr(redis_store, "get_watchlist", lambda *a, **k: ["CLSK", "ZZZZ"])
+        calls = route(monkeypatch, fmp_handler=lambda u, p: REFUSED)
+        for _ in range(132):
+            assert main._build_scan_universe() == sorted(set(get_default_universe()) | {"CLSK", "ZZZZ"})
+            clock[0] += ROUND
+        assert len(calls["fmp"]) == 6                                       # a day and a minute: twice
+
+    def test_the_industry_page_still_asks_and_says_why(self, monkeypatch, clock):
+        calls = route(monkeypatch, fmp_handler=lambda u, p: REFUSED)
+        fmp.get_liquid_universe()
+        assert fmp.screen_companies({"industry": "Semiconductors"}, max_rows=500) is None and len(calls["fmp"]) == 4
+        assert "Restricted" in fmp.status()["endpoints"]["/company-screener"]["message"]
 
 
 class TestHealthRoute:
