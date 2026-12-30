@@ -131,13 +131,13 @@ class TestSectorFlow:
 
 class FakeDisk:
     def __init__(self):
-        self.kept = {}
+        self.kept, self.age = {}, 0             # and the seconds since anything was kept
 
-    def get(self, key, *a, **k):
-        return self.kept.get(key)
+    def get(self, key, max_age=None):
+        return None if max_age is not None and self.age > max_age else self.kept.get(key)
 
     def set(self, key, value):
-        self.kept[key] = value
+        self.kept[key], self.age = value, 0
 
 
 class TestSectorRotationOnDisk:
@@ -231,6 +231,17 @@ class TestNewsTagsBelongToTheCaller:
         ]
         assert tags(news_sentiment.fetch_news(["AAPL"])) == {"AAPL": ["AAPL"], "NVDA": [], "Markets": []}
         assert feeds["fetches"] == 0
+
+    def test_a_caller_may_ask_for_newer_ones_and_leaves_them_for_the_others(self, feeds):
+        news_sentiment.fetch_news()
+        feeds["articles"] = [{**ARTICLES[0], "title": "GOOG splits"}]
+        feeds["disk"].age = 200
+        assert len(news_sentiment.fetch_news()) == len(news_sentiment.fetch_news(max_age=300)) == 3 and feeds["fetches"] == 1
+        assert [a["title"] for a in news_sentiment.fetch_news(max_age=150)] == ["GOOG splits"] and feeds["fetches"] == 2
+        assert [a["title"] for a in news_sentiment.fetch_news()] == ["GOOG splits"] and feeds["fetches"] == 2
+
+    def test_the_feeds_asked_for(self):
+        assert [name for name, _ in news_sentiment.RSS_FEEDS] == ["MarketWatch", "CNBC"]
 
     def test_every_feed_failing_is_nothing_and_is_asked_again(self, feeds):
         feeds["articles"] = []

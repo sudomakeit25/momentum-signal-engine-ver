@@ -5,6 +5,7 @@ import { Sidebar } from "@/components/layout/sidebar";
 import { Providers } from "@/components/layout/providers";
 import { CommandPalette } from "@/components/layout/command-palette";
 import { TickerBar } from "@/components/layout/ticker-bar";
+import { NewsLine } from "@/components/layout/news-line";
 import { FeedbackWidget } from "@/components/layout/feedback-widget";
 
 const geistSans = localFont({
@@ -39,6 +40,7 @@ export default function RootLayout({
           <Sidebar />
           <main className="min-h-screen p-4 pt-[4.5rem] md:ml-60 md:p-6 md:pt-6">
             <TickerBar />
+            <NewsLine />
             {children}
           </main>
           <FeedbackWidget />

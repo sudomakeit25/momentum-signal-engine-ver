@@ -58,6 +58,12 @@ const config: Config = {
   		},
   		fontFamily: {
   			mono: ['ui-monospace', 'SFMono-Regular', 'monospace']
+  		},
+  		keyframes: {
+  			'news-line': { to: { transform: 'translateX(-100%)' } }
+  		},
+  		animation: {
+  			'news-line': 'news-line linear infinite'
   		}
   	}
   },

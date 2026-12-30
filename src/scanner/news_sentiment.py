@@ -1,6 +1,7 @@
 """News Sentiment Scanner - scrape financial RSS feeds and score sentiment.
 
-Uses free RSS feeds from Yahoo Finance, MarketWatch, and Google News.
+Uses the free RSS feeds of MarketWatch and CNBC. (Yahoo Finance's answers 404
+since 2026; its feeds of single tickers are mostly tips.)
 Simple keyword-based NLP scoring (no external API needed).
 """
 
@@ -18,7 +19,6 @@ logger = logging.getLogger("mse.news")
 _cache = Cache()
 
 RSS_FEEDS = [
-    ("Yahoo Finance", "https://finance.yahoo.com/news/rssindex"),
     ("MarketWatch", "https://feeds.marketwatch.com/marketwatch/topstories/"),
     ("CNBC", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114"),
 ]
@@ -111,10 +111,11 @@ def _find_symbols(text: str, symbols: set[str]) -> list[str]:
     return [w for w in words if w in symbols]
 
 
-def fetch_news(symbols: list[str] | None = None) -> list[dict]:
+def fetch_news(symbols: list[str] | None = None, max_age: float | None = None) -> list[dict]:
     """Fetch news from all RSS feeds with sentiment scoring.
 
-    If symbols provided, tags articles with mentioned symbols.
+    If symbols provided, tags articles with mentioned symbols. `max_age`
+    (seconds) is for a caller that needs newer ones than the usual keep time.
     """
     # The articles are kept; the tags are worked out for each caller. They used
     # to be kept with the tags of whoever asked first, so for 15 minutes every
@@ -122,7 +123,7 @@ def fetch_news(symbols: list[str] | None = None) -> list[dict]:
     # news mentioning it" after the feed page had loaded, and the feed showed
     # one stock's tags after that stock's page had.
     cache_key = "news_sentiment_all"
-    all_articles = _cache.get(cache_key)
+    all_articles = _cache.get(cache_key, max_age)
     if all_articles is None:
         all_articles = []
         for source_name, url in RSS_FEEDS:

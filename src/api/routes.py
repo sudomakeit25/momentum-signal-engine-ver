@@ -410,6 +410,13 @@ def market_strip():
     return rows
 
 
+@router.get("/market/news-line")
+def market_news_line():
+    """The line of important news at the top of every page (src/scanner/news_line.py)."""
+    from src.scanner import news_line
+    return news_line.view()
+
+
 @router.get("/scan", response_model=list[ScanResult])
 def scan(
     top: int = Query(default=20, ge=1, le=100, description="Number of top results"),
