@@ -31,11 +31,47 @@ REDIS_CONNECT_SECONDS = 5.0
 REDIS_READ_SECONDS = 10.0      # the longest gap between bytes, not the whole transfer
 _warned_no_limit = False
 
+# What the requests have moved since the start, for /health/memory. The free
+# plan allows 10 GB a month, and when 7 were gone by 2026-12-29 nothing here
+# could say what had used them. By the first two parts of the key only: the
+# page is public, and the rest can be a person's email address.
+_KIND = re.compile(rb'\["\w+", ?"(mse:[a-z0-9_]+)[:"]')      # ["SET","mse:scorecard:packed","eJy...
+_started = datetime.now(timezone.utc).isoformat(timespec="minutes")
+_moved: dict[str, list[int]] = {}      # "mse:scorecard": [requests, bytes sent, bytes received]
+_moved_lock = threading.Lock()
+
+
+def _count(response) -> None:
+    """httpx calls this with every answer, before its body has been read."""
+    response.read()
+    try:
+        sent = response.request.content
+        kind = _KIND.match(sent)
+        with _moved_lock:
+            row = _moved.setdefault(kind[1].decode() if kind else "other", [0, 0, 0])
+            for i, n in enumerate((1, len(sent), response.num_bytes_downloaded)):
+                row[i] += n
+    except Exception as e:                                                # counting must not cost a request
+        logger.debug("Redis request not counted: %s", e)
+
+
+def traffic() -> dict:
+    """The answered requests to Redis since the start, the MB they sent and
+    received (their headers, about half a KB each, left out), and the five
+    kinds of key that moved most."""
+    with _moved_lock:
+        rows = sorted(([k, *v] for k, v in _moved.items()), key=lambda r: -(r[2] + r[3]))
+
+    def total(some: list) -> dict:
+        requests, sent, received = (sum(r[i] for r in some) for i in (1, 2, 3))
+        return {"requests": requests, "sent_mb": round(sent / 1e6, 2), "received_mb": round(received / 1e6, 2)}
+    return {"since": _started, **total(rows), "most": {r[0]: total([r]) for r in rows[:5]}}
+
 
 def _limit(client):
-    """Put the time limit on a new client's requests and return the client.
-    If a later version of the library is built differently, say so once and
-    carry on without a limit, as before."""
+    """Put the time limit on a new client's requests, count what they move
+    (traffic), and return the client. If a later version of the library is
+    built differently, say so once and carry on without either, as before."""
     global _warned_no_limit
     try:
         import httpx
@@ -43,6 +79,7 @@ def _limit(client):
         if not isinstance(http, httpx.Client):
             raise TypeError(f"unexpected HTTP client {type(http).__name__}")
         http.timeout = httpx.Timeout(REDIS_READ_SECONDS, connect=REDIS_CONNECT_SECONDS)
+        http.event_hooks = {"response": [_count]}
     except Exception as e:
         if not _warned_no_limit:
             _warned_no_limit = True

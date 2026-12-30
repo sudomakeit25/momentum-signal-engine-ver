@@ -80,9 +80,11 @@ def health_keepalive():
 def health_memory():
     """Memory in use now and at its peak since the last restart, against the
     host's limit, with how long each background step last took and what it
-    left in memory, and which optional steps were skipped for lack of room."""
+    left in memory, and which optional steps were skipped for lack of room.
+    `redis`: what the requests to the store have moved since the start."""
     from src import heavy
-    return heavy.status()
+    from src.data import redis_store
+    return {**heavy.status(), "redis": redis_store.traffic()}
 
 
 @router.get("/what-followed/{symbol}")

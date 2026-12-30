@@ -241,7 +241,7 @@ class TestWiring:
         app.include_router(router)
         r = TestClient(app).get("/health/memory")
         assert r.status_code == 200
-        assert {"rss_mb", "peak_mb", "limit_mb", "steps", "skipped"} <= set(r.json())
+        assert {"rss_mb", "peak_mb", "limit_mb", "steps", "skipped", "redis"} <= set(r.json())
 
 
 # ------------------------------------------------------------ volume profile
