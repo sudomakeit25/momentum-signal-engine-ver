@@ -57,7 +57,7 @@ def ask(monkeypatch):
     return ask
 
 
-def test_the_page_says_how_the_failed_breaks_have_done(ask, tmp_path):
+def test_the_page_says_how_the_failed_breaks_have_done(ask, tmp_path, monkeypatch):
     if not shutil.which("node") or not all(p.exists() for p in NEEDED):
         pytest.skip("node or the web app's packages are not installed")
     n = 400
@@ -76,10 +76,15 @@ def test_the_page_says_how_the_failed_breaks_have_done(ask, tmp_path):
         "empty": [], "no_closes": [{**r, "outcome": {}} for r in records(**LIVE)],
     }
     given = tmp_path / "cards.json"
-    given.write_text(json.dumps({"asked": ASKED, "cards": {name: ask(rows) for name, rows in cards.items()}}))
+    answers = {name: ask(rows) for name, rows in cards.items()}
+    monkeypatch.setattr(sc, "_older", lambda: 1 / 0)
+    answers["unread"] = ask(cards["live"])                  # the alerts put away cannot be read
+    answers["none_read"] = ask([])
+    assert answers["unread"]["whole"] is answers["none_read"]["whole"] is False and answers["unread"]["total_alerts"] > answers["none_read"]["total_alerts"] == 0
+    given.write_text(json.dumps({"asked": ASKED, "cards": answers}))
     r = subprocess.run(["node", str(CHECK), str(FRONTEND), str(given)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
-    assert "12 checks passed" in r.stdout
+    assert "13 checks passed" in r.stdout
 
 
 def test_opening_the_page_does_not_make_the_server_fetch_prices(ask):

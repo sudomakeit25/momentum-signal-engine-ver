@@ -39,12 +39,12 @@ def view(days: int = 30) -> dict:
     from src.notifications.dispatcher import load_config
     from src.scanner import scorecard, v_bottoms
     try:
-        cutoff = (datetime.now(tz=scorecard.ET).date() - timedelta(days=days)).isoformat()
-        records = [r for r in scorecard._load() if r.get("kind") in KINDS and r.get("date", "") >= cutoff]
+        records, whole = scorecard.history(days)
+        records = [r for r in records if r.get("kind") in KINDS]
         intraday = [r for r in records if r["kind"] in INTRADAY]
         day = max((r["date"] for r in intraday), default=None)
         latest = sorted((r for r in intraday if r["date"] == day), key=lambda r: r.get("ts", ""), reverse=True)
-        record = {row["kind"]: row for row in scorecard.summarize(records)}
+        record = {row["kind"]: row for row in scorecard.summarize(records)} if whole else {}
     except Exception as e:
         logger.warning("V page: scorecard unreadable: %s", str(e)[:120])
         day, latest, record = None, [], {}

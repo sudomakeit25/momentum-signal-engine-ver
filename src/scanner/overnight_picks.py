@@ -368,7 +368,10 @@ def record(kind: str = KIND) -> dict:
     "avg_after_costs"} from the scorecard's "night" results."""
     try:
         from src.scanner import scorecard
-        vals = [r["outcome"]["night"] for r in scorecard._load()
+        records, whole = scorecard.history()
+        if not whole:
+            raise RuntimeError("not all alerts could be read")
+        vals = [r["outcome"]["night"] for r in records
                 if r.get("kind") == kind and "night" in (r.get("outcome") or {})]
     except Exception:
         return {"nights": 0, "up": 0, "avg": None, "avg_after_costs": None}

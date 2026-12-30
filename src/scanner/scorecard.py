@@ -66,10 +66,18 @@ logger = logging.getLogger("mse.scorecard")
 
 ET = ZoneInfo("America/New_York")
 _KEY = "mse:scorecard"
-# About 190 alerts a day: 7,000 keeps the 30 days the mutes and records judge
-# (4,000 kept only about 21 by 2026-12-17). About 3 MB, 0.5 MB packed.
-_MAX_RECORDS = 7000
 _KEEP_DAYS = 90
+# This list goes back and forth some 200 times a session, so alerts older than
+# RECENT_DAYS leave it for a second one (OLDER, _put_away): no refresh changes
+# them any more (REGRADE_DAYS, SPY_DAYS), and the mutes and the Buy now? gate
+# judge the last 30 days. The second is written once a day and read when
+# somebody asks for more than RECENT_DAYS (history, went_out).
+RECENT_DAYS = 40
+# About 217 alerts a day (2026-12): RECENT_DAYS are some 6,000, 0.4 MB packed.
+# A guard against a flood, not a limit to reach: what it cuts off is lost. At
+# 7,000 for all 90 days the list was full after about 32 sessions; this holds
+# RECENT_DAYS of 460 alerts a day, and full it still fits the store's month.
+_MAX_RECORDS = 14_000
 # One server process writes these records, so a copy read from Redis or
 # just written is current: reads within this many seconds reuse it (the
 # alert loop logs up to four times a cycle, each a read of the whole list).
@@ -82,8 +90,10 @@ FRESH_SECONDS = 120
 # and stays as it was, for a return to the code before this: that would take
 # a packed list for a broken one and start again with an empty one. Before
 # coming forward again after such a return, merge the two: what the older
-# code logged is only in the plain list, which is not read any more.
+# code logged is only in the plain list, which is not read any more. The code
+# of 2026-12-29 reads packed lists but not OLDER, and cuts this one at 7,000.
 PACKED = ":packed"
+OLDER = "mse:scorecard_older" + PACKED      # not in the plain form: it is younger than the packing
 HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
 # Optional fields an alert may carry into its record (the Buy now? verdicts
 # keep the setup they saw and the daily rating, for later study).
@@ -104,6 +114,7 @@ _lock = threading.RLock()
 _loaded_at = 0.0                # when the main store was last read from (or written to) Redis
 _read_ok = False                # the main store's records have been read at least once (see _load)
 _mem: list[dict] | None = None      # in-process copy; the store when Redis is absent
+_older_packed: str | None = None    # OLDER as last read or written: under 1 MB, unpacked for each use (16 MB)
 _last_refresh = 0.0
 _BARS5_CHUNK = 10   # symbols per five-minute-bar request when measuring outcomes
 SPY = "SPY"
@@ -231,7 +242,10 @@ def _save(records: list[dict], store: Store | None = None) -> None:
         keep_days = _KEEP_DAYS if store is None else store.keep_days
         most = _MAX_RECORDS if store is None else store.max_records
         cutoff = (datetime.now(tz=ET).date() - timedelta(days=keep_days)).isoformat()
-        records = [r for r in records if r.get("date", "") >= cutoff][-most:]
+        records = [r for r in records if r.get("date", "") >= cutoff]
+        if store is None and len(records) > most:
+            logger.error("Scorecard: over its limit of %d, the %d oldest alerts are lost", most, len(records) - most)
+        records = records[-most:]
         if store is None:
             _mem = records
         else:
@@ -253,6 +267,73 @@ def _save(records: list[dict], store: Store | None = None) -> None:
                 redis.set((_KEY if store is None else store.key) + PACKED, _pack(records))
             except Exception as e:
                 logger.warning("Scorecard write failed: %s", str(e)[:120])
+
+
+def _older(fresh: bool = False) -> list[dict]:
+    """The alerts _put_away has moved, oldest first. Raises when they cannot
+    be read: a page would show too few, a writer would lose them. `fresh`:
+    from the store, not the copy in memory."""
+    global _older_packed
+    with _lock:
+        packed = None if fresh else _older_packed
+        if packed is None:
+            redis = _get_redis()
+            packed = redis.get(OLDER) if redis is not None else None
+            _older_packed = packed              # "nothing there" is asked again each time
+    records = _unpack(packed) if packed else []
+    if not isinstance(records, list):
+        raise ValueError(f"a {type(records).__name__}, not a list")
+    return records
+
+
+def _put_away(today: date) -> int:
+    """Move the alerts older than RECENT_DAYS from the main list to the older
+    one; returns how many left. The older list is written first: a run cut
+    short leaves an alert in both lists, never in neither, and the next one
+    finishes. An older list that cannot be read, or that turns up where the
+    store said there was none, is not written over: the alerts stay in the
+    main list, and every pass tries again."""
+    global _older_packed
+    cutoff = (today - timedelta(days=RECENT_DAYS)).isoformat()
+    with _lock:
+        records = _load()
+        old = [r for r in records if r.get("date", "") < cutoff]
+        redis = _get_redis()
+        if not old or redis is None:
+            return 0
+        try:
+            both = {r["id"]: r for r in _older(fresh=True) + old}
+            first = (today - timedelta(days=_KEEP_DAYS)).isoformat()
+            packed = _pack([r for r in both.values() if r.get("date", "") >= first])
+            if not redis.set(OLDER, packed, **({"nx": True} if _older_packed is None else {})):
+                raise RuntimeError("there is an older list after all")
+        except Exception as e:
+            logger.warning("Scorecard: %d older alerts not put away: %s", len(old), str(e)[:120])
+            return 0
+        _older_packed = packed
+        _save([r for r in records if r.get("date", "") >= cutoff])
+        logger.info("Scorecard: %d alerts from before %s put away", len(old), cutoff)
+        return len(old)
+
+
+def history(days: int | None = None) -> tuple[list[dict], bool]:
+    """(the alerts of the last `days` days, or all of them, oldest first, those
+    put away included; whether these are all). Not all: the older ones could
+    not be read, or the main list not once since the start, when _load has
+    only what was logged since."""
+    with _lock:                                 # this list first: what is moved meanwhile is then in both, not in neither
+        records, whole = _load(), _read_ok or _get_redis() is None
+    if whole and (days is None or days > RECENT_DAYS):
+        try:
+            have = {r.get("id") for r in records}
+            records = [r for r in _older() if r.get("id") not in have] + records
+        except Exception as e:
+            logger.warning("Scorecard: the older alerts could not be read: %s", str(e)[:120])
+            whole = False
+    if days is not None:
+        cutoff = (datetime.now(tz=ET).date() - timedelta(days=days)).isoformat()
+        records = [r for r in records if r.get("date", "") >= cutoff]
+    return records, whole
 
 
 def _read(store: Store | None) -> list[dict]:
@@ -382,9 +463,14 @@ def went_out() -> list[list]:
     every record of the TELEGRAM_KINDS, oldest first. Whether that one did go
     out is not on record: one muted or on a choppy tape is here too. The time
     is when it was logged where that is kept (a V bottom of the day is stamped
-    with the close, and goes out hours later). A spoiled record is left out."""
+    with the close, and goes out hours later). A spoiled record is left out.
+    Raises when not all can be read: a trade would be taken for one without
+    an alert."""
+    records, whole = history()
+    if not whole:
+        raise RuntimeError("not all alerts could be read")
     rows = []
-    for r in _load():
+    for r in records:
         try:
             if r["kind"] not in TELEGRAM_KINDS:
                 continue
@@ -813,6 +899,8 @@ def refresh_outcomes(now: datetime | None = None, min_interval: float = 300.0,
     else:
         store.last_refresh = time.time()
     today = (now or datetime.now(tz=ET)).astimezone(ET).date()
+    if store is None:
+        _put_away(today)
 
     # Results are written once and kept. Until the exchange calendar has been
     # read, a half-day's close would be the fallback's 16:00 and its
@@ -1026,11 +1114,11 @@ def report(days: int = 30, refresh: bool = True) -> dict:
             refresh_outcomes()
         except Exception as e:
             logger.warning("Scorecard refresh failed: %s", str(e)[:160])
-    cutoff = (datetime.now(tz=ET).date() - timedelta(days=days)).isoformat()
-    records = [r for r in _load() if r.get("date", "") >= cutoff]
+    records, whole = history(days)
     recent = sorted(records, key=lambda r: r["ts"], reverse=True)[:150]
     return {
         "days": days,
+        "whole": whole,             # False: some alerts could not be read (history)
         "total_alerts": len(records),
         "first_date": min((r["date"] for r in records), default=""),
         "summary": summarize(records),

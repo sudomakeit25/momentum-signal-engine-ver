@@ -259,8 +259,9 @@ def scorecard_records(days: int = Query(default=30, ge=1, le=90)):
     """Every scored alert of the last `days` days as stored (newest first),
     for studying which conditions make alerts work. Read only."""
     from src.scanner import scorecard
-    cutoff = (datetime.now(tz=scorecard.ET).date() - timedelta(days=days)).isoformat()
-    records = [r for r in scorecard._load() if r.get("date", "") >= cutoff]
+    records, whole = scorecard.history(days)
+    if not whole:
+        raise HTTPException(503, "Not all alerts could be read just now")
     return sorted(records, key=lambda r: r.get("ts", ""), reverse=True)
 
 
@@ -271,7 +272,10 @@ def scorecard_alerts():
     first. For matching somebody's own trades in their browser, so that the
     trades are not sent here (frontend/src/lib/my-trades.ts)."""
     from src.scanner import scorecard
-    return {"alerts": scorecard.went_out()}
+    try:
+        return {"alerts": scorecard.went_out()}
+    except RuntimeError as e:
+        raise HTTPException(503, "Not all alerts could be read just now") from e
 
 
 @router.get("/scorecard/opening-trap")

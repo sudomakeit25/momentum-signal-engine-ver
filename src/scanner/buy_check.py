@@ -23,11 +23,11 @@ This is a fixed rule set, not a forecast, and it is measured like the alerts:
 every BUY and AVOID during the session is logged to the scorecard as kind
 "buy_check" (up for BUY, down for AVOID; one per stock, direction and day),
 so its record shows on the scorecard and next to each verdict. Because a page
-view writes to the shared scorecard (it keeps the newest 4,000 records), at
-most MAX_LOGGED_PER_DAY stocks a day are logged for each of BUY and AVOID, and
-only at a live or chart price, never at the daily bar's price. When today's chart cannot be read the
-answer is WAIT and nothing is logged. The bars are about 15 minutes behind on
-the data plan; the live price is not.
+view writes to the shared scorecard, at most MAX_LOGGED_PER_DAY stocks a day
+are logged for each of BUY and AVOID, and only at a live or chart price, never
+at the daily bar's price. When today's chart cannot be read the answer is WAIT
+and nothing is logged. The bars are about 15 minutes behind on the data plan;
+the live price is not.
 """
 
 from __future__ import annotations

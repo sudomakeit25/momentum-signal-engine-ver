@@ -549,6 +549,27 @@ def graded(n):
     return out
 
 
+def upstash(kept: dict, seen: list):
+    """upstash_redis's own client against a stand-in for its server, which holds `kept` and answers in base64
+    as asked. `seen` gets (command, key, bytes) of every request."""
+    from upstash_redis import Redis
+
+    def server(request):
+        command, key, *value = json.loads(request.content)
+        seen.append((command, key, len(request.content)))
+        if command == "SET":
+            if value[1:] == ["NX"] and key in kept:
+                return httpx.Response(200, json={"result": None})
+            kept[key] = value[0]
+            return httpx.Response(200, json={"result": base64.b64encode(b"OK").decode()})
+        assert request.headers["Upstash-Encoding"] == "base64"
+        got = kept.get(key)
+        return httpx.Response(200, json={"result": None if got is None else base64.b64encode(got.encode()).decode()})
+    client = Redis(url="https://store.test", token="t")
+    client._http._client = httpx.Client(transport=httpx.MockTransport(server))
+    return client
+
+
 class TestPacked:
     """The lists are stored packed: the whole of one goes out with every change
     and comes back with most reads, and the free store has 10 GB a month."""
@@ -566,15 +587,18 @@ class TestPacked:
 
     def test_a_month_of_sessions_takes_less_than_half_of_the_free_plan(self, r):
         """On 2026-12-29 the list went out about 95 times and came back as often. Plain, a
-        month of that is past the limit once the list is full, and with the store
-        blocked the app sends no alerts after a restart."""
-        sc._load()
-        sc._save(graded(sc._MAX_RECORDS))
-        (packed,) = r.data.values()
-
+        month of that is past the limit, and with the store blocked the app sends no
+        alerts after a restart. Packed, even a list that is full stays under it."""
         def month(text):                        # the client asks for its answers in base64: a third more on the way back
             return 21 * (95 * len(text) + 95 * len(text) * 4 / 3)
+        sessions = len([d for d in weekdays(date(2026, 11, 19), 40) if d <= date(2026, 11, 19) + timedelta(days=sc.RECENT_DAYS)])
+        sc._load()
+        sc._save(graded(217 * sessions))
+        (packed,) = r.data.values()
         assert month(packed) < 10e9 / 2 < 10e9 < month(json.dumps(sc._load(), separators=(",", ":")))
+        sc._save(graded(sc._MAX_RECORDS))
+        (packed,) = r.data.values()
+        assert month(packed) < 0.75 * 10e9
 
     @pytest.mark.parametrize("records", [
         [], graded(3), graded(300)[::-1], random.Random(2).sample(graded(300), 300), graded(2) * 2,
@@ -652,30 +676,13 @@ class TestPacked:
         assert sc._load() == newer
 
     def test_through_the_client_the_server_uses(self, monkeypatch):
-        """upstash_redis against a stand-in for its server, which answers in base64 as asked."""
-        from upstash_redis import Redis
-        kept, sizes, changes = {}, [], []
-
-        def server(request):
-            command, key, *value = json.loads(request.content)
-            sizes.append(len(request.content))
-            if command != "GET":
-                changes.append((command, key))
-            if command == "SET":
-                if value[1:] == ["NX"] and key in kept:
-                    return httpx.Response(200, json={"result": None})
-                kept[key] = value[0]
-                return httpx.Response(200, json={"result": base64.b64encode(b"OK").decode()})
-            assert request.headers["Upstash-Encoding"] == "base64"
-            got = kept.get(key)
-            return httpx.Response(200, json={"result": None if got is None else base64.b64encode(got.encode()).decode()})
-        client = Redis(url="https://store.test", token="t")
-        client._http._client = httpx.Client(transport=httpx.MockTransport(server))
+        kept, seen = {}, []
+        client = upstash(kept, seen)
         monkeypatch.setattr(sc, "_get_redis", lambda: client)
         kept[sc._KEY] = json.dumps(graded(400))
         assert sc.log_alerts([alert(symbol="NEW")], now=MON_10) == 1
-        assert max(sizes) < len(kept[sc._KEY]) / 4                            # what a write sends
-        assert set(changes) == {("SET", "mse:scorecard:packed")}               # and the plain list is neither changed nor deleted
+        assert max(size for *_, size in seen) < len(kept[sc._KEY]) / 4         # what a write sends
+        assert {(c, key) for c, key, _ in seen if c != "GET"} == {("SET", "mse:scorecard:packed")}     # and the plain list is neither changed nor deleted
         self.restart(monkeypatch)
         assert sc._load()[:400] == graded(400) and sc._load()[400]["symbol"] == "NEW"
         self.restart(monkeypatch)

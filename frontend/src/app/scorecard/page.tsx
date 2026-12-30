@@ -18,6 +18,7 @@ import { MapRecordSection } from "@/components/scorecard/map-record-section";
 import { OpeningTrapSection } from "@/components/scorecard/opening-trap-section";
 
 const HORIZONS = ["m15", "h1", "eod", "d1", "d5"] as const;
+const NOT_ALL = "Some alerts could not be read just now, so they are missing here. Try again in a minute.";
 const MIN_SAMPLE = 20;
 
 function label(kind: string): string {
@@ -128,8 +129,8 @@ export default function ScorecardPage() {
         </div>
       ) : data && data.total_alerts === 0 ? (
         <div className="rounded-lg border border-dashed p-10 text-center text-sm text-zinc-500">
-          No alerts logged yet. Logging starts with the first market session after this
-          feature was deployed; results fill in over the following days.
+          {data.whole === false ? NOT_ALL : "No alerts logged yet. Logging starts with the first market session after this "
+            + "feature was deployed; results fill in over the following days."}
         </div>
       ) : data ? (
         <>
@@ -138,6 +139,7 @@ export default function ScorecardPage() {
             went the alert&apos;s way and the average move in the alert&apos;s direction.
             Faded cells have fewer than {MIN_SAMPLE} measurements and should not be trusted.
           </p>
+          {data.whole === false && <p className="text-xs text-amber-300/90" role="alert">{NOT_ALL}</p>}
           <Table>
             <TableHeader>
               <TableRow>

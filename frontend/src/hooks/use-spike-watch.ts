@@ -134,6 +134,7 @@ export interface ScorecardRecord {
 
 export interface Scorecard {
   days: number;
+  whole?: boolean; // false: some alerts could not be read just now
   total_alerts: number;
   first_date: string;
   summary: ScorecardRow[];

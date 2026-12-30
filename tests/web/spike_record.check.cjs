@@ -70,6 +70,15 @@ check("the Scorecard page asks for new results too, and each request has its own
   assert.strictEqual(new Set(all.map((q) => JSON.stringify(q.queryKey))).size, 3);
   for (const { address: _, queryFn, queryKey, ...rest } of all) assert.deepStrictEqual(rest, { staleTime: 300000 });
 });
+check("the Scorecard page says so when some alerts could not be read, and only then", () => {
+  const page = (card) => { answers["/scorecard"] = card; return plain(kit.draw(React.createElement(ScorecardPage))); };
+  const sentence = "Some alerts could not be read just now, so they are missing here. Try again in a minute.", none = "No alerts logged yet.";
+  assert.ok(page(cards.unread).includes(sentence));
+  assert.deepStrictEqual(kit.made.filter((p) => p.role === "alert").map((p) => p.className), ["text-xs text-amber-300/90"]);
+  assert.ok(page(cards.none_read).includes(sentence) && !page(cards.none_read).includes(none));
+  assert.ok(page(cards.empty).includes(`${none} Logging starts with the first market session after this feature was deployed; results fill in over the following days.`) && !page(cards.empty).includes(sentence));
+  for (const card of [cards.live, { ...cards.live, whole: undefined }]) assert.ok(page(card).includes("alerts since 2026-11-10") && !kit.made.some((p) => p.role === "alert"));
+});
 check("on the page it stands in the part that lists them, above the list, for all to see", () => {
   const text = draw(cards.live);
   const [title, record, listed, next] = ["Reversals (1)", live, "back above yesterday's low", "Sympathy (0)"].map((part) => { assert.strictEqual(text.split(part).length, 2, part); return text.indexOf(part); });
