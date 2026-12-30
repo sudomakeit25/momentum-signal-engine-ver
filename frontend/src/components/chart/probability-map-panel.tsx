@@ -16,6 +16,7 @@ function odds(p: number | null | undefined): string {
   if (p == null) return "--";
   if (p > 0 && p < 0.01) return "<1%";
   if (p > 0.99 && p < 1) return ">99%";
+  if (p > 0.5 && p < 0.505) return ">50%"; // "50%" would read as if it were not among the moves with odds over 50%
   return `${(p * 100).toFixed(0)}%`;
 }
 
@@ -118,6 +119,18 @@ function Grid({ d }: { d: ProbabilityMapOk }) {
       </TableRow>
     );
   };
+  // The largest move each way with odds over 50%, window by window: next to the price, as every nearer move has them too.
+  const half = (moves: number[] | undefined, up: boolean) => moves && (
+    <TableRow data-part="over-half" className="border-zinc-800/60">
+      <TableCell colSpan={2} className={cn("py-1.5 text-xs", up ? "text-emerald-400" : "text-red-400")}>odds over 50%</TableCell>
+      {moves.map((m, i) => (
+        <TableCell key={i} className="py-1.5 text-center tabular-nums text-zinc-100" style={shade(0.5, up)}>
+          {m === 0 ? "under 0.1%" : `${up ? "+" : ""}${m}%`}
+          {m !== 0 && <span className="block text-[11px] text-zinc-300">{price(d.last_close * (1 + m / 100))}</span>}
+        </TableCell>
+      ))}
+    </TableRow>
+  );
   return (
     <div className="overflow-x-auto">
       <Table>
@@ -134,6 +147,7 @@ function Grid({ d }: { d: ProbabilityMapOk }) {
         </TableHeader>
         <TableBody>
           {above.map(row)}
+          {half(d.over_half?.up, true)}
           <TableRow className="border-zinc-800/60 bg-zinc-800/40">
             <TableCell className="py-1 text-xs text-zinc-400">now</TableCell>
             <TableCell className="py-1 text-xs tabular-nums text-zinc-200">{price(d.last_close)}</TableCell>
@@ -141,6 +155,7 @@ function Grid({ d }: { d: ProbabilityMapOk }) {
               {day(d.as_of)} close
             </TableCell>
           </TableRow>
+          {half(d.over_half?.down, false)}
           {below.map(row)}
         </TableBody>
       </Table>
@@ -150,10 +165,16 @@ function Grid({ d }: { d: ProbabilityMapOk }) {
 
 // What the map said for the last finished session, and what that session did.
 function LastSession({ s, symbol }: { s: MapLastSession; symbol: string }) {
+  // The largest move each way with odds over 50%: a column of its own, unless it is one of the levels.
+  const moves = s.over_half ?? [];
+  const own = moves.filter((m) => s.rows.every((r) => r.level_pct !== m.level_pct));
+  const half = (pct: number) => moves.some((m) => m.level_pct === pct);
   // Down to up, as on a scale. 20% and 30% in one day are rare: shown when they came.
-  const levels = [...s.rows].reverse().filter((r) => Math.abs(r.level_pct) <= 10 || r.came);
+  const levels = [...s.rows, ...own.map((m) => ({ ...m, said: 0.5, usual: null }))]
+    .sort((a, b) => a.level_pct - b.level_pct)
+    .filter((r) => Math.abs(r.level_pct) <= 10 || r.came || half(r.level_pct));
   const big = s.big_day;
-  const move = (pct: number) => moveText(pct, s.rows.map((r) => r.level_pct));
+  const move = (pct: number) => moveText(pct, [...s.rows, ...moves].map((r) => r.level_pct));
   return (
     <div data-part="last-session" className="space-y-2 rounded border border-zinc-800 bg-zinc-950/40 p-3 text-xs">
       <div className="font-medium text-zinc-300">What it said for {day(s.date)}, and what happened</div>
@@ -176,9 +197,9 @@ function LastSession({ s, symbol }: { s: MapLastSession; symbol: string }) {
                 key={r.level_pct}
                 className="px-0.5 py-1.5 text-center tabular-nums text-zinc-100"
                 style={shade(r.said, r.level_pct > 0)}
-                title={`Usual for ${symbol}: ${odds(r.usual)}`}
+                title={half(r.level_pct) ? `The largest move ${r.level_pct > 0 ? "up" : "down"} with odds over 50%: ${price(s.from_close * (1 + r.level_pct / 100))}` : `Usual for ${symbol}: ${odds(r.usual)}`}
               >
-                {odds(r.said)}
+                {half(r.level_pct) ? ">50%" : odds(r.said)}
               </TableCell>
             ))}
           </TableRow>
@@ -201,8 +222,10 @@ function LastSession({ s, symbol }: { s: MapLastSession; symbol: string }) {
         {big.came ? `it closed ${big.came} that much` : "neither came"}.
       </p>
       <p className="text-zinc-500">
-        These odds were {s.saved ? "saved after" : "worked out later, from what was known at"} the {day(s.from)} close. One day cannot show
-        whether they are right.
+        {moves.length > 0 && <>&gt;50% stands under the largest move {moves.length === 2 ? "each way" : moves[0].level_pct > 0 ? "up" : "down"} that was more likely than not{moves.length === 2 && ": one day can reach both"}. </>}
+        These odds were {s.saved ? "saved after" : "worked out later, from what was known at"} the {day(s.from)} close
+        {s.saved && moves.length > 0 && !s.over_half_saved && "; the >50% moves were worked out later, from what was known then"}. One day
+        cannot show whether they are right.
       </p>
     </div>
   );
@@ -391,7 +414,7 @@ export function ProbabilityMapPanel({ symbol }: { symbol: string }) {
 
           <p className="text-xs text-zinc-500">
             Shares of past sessions, scaled to current volatility. Reaching a level means trading at or beyond it
-            during regular hours at some point in the window; hover a cell for the stock&apos;s usual odds. Past prices
+            during regular hours at some point in the window; hover a level&apos;s odds for the stock&apos;s usual ones. {data.over_half && "Odds over 50%: the largest move each way that is more likely than not; a stock can reach both. "}Past prices
             are adjusted for splits and dividends. Not a forecast of direction and not advice: news, earnings and halts are not modeled, and multi-day windows
             overlap, so the check has fewer independent cases than its counts suggest.
           </p>

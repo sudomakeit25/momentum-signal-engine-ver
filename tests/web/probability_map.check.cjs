@@ -15,14 +15,15 @@ const { ProbabilityMapPanel } = load(src("components", "chart", "probability-map
   "next/link": { __esModule: true, default: ({ children }) => children },
 });
 /** The whole panel, drawn from the server's answer `name` with `extra` in place of parts of its last session. */
-const draw = (name, extra = {}) => {
+const draw = (name, extra = {}, map = {}) => {
   const d = answers[name];
-  page.data = { ...d, last_session: d.last_session && { ...d.last_session, ...extra } };
+  page.data = { ...d, ...map, last_session: d.last_session && { ...d.last_session, ...extra } };
   return kit.draw(React.createElement(ProbabilityMapPanel, { symbol: d.symbol }));
 };
-/** What stands in the strip: its title, the table line by line, and the sentences under it. */
+/** What stands in the strip: its title, the table line by line, and the sentences under it. Without the moves with odds
+ * over 50% unless they are given, as from a server that does not send them yet. */
 const strip = (name, extra) => {
-  const html = draw(name, extra);
+  const html = draw(name, { over_half: undefined, over_half_saved: undefined, ...extra });
   assert.strictEqual(kit.texts("last-session").length, 1);
   assert.deepStrictEqual(kit.unseen(), []);
   const own = html.slice(html.indexOf('data-part="last-session"'));
@@ -70,6 +71,7 @@ check("the odds stand under their own level, shaded like the grid, with the usua
 check("odds at the ends, and none", () => {
   assert.deepStrictEqual(strip("calm", odds("calm", [0, 0, 0.996, 1, 0, 0.004, 0, 0])).lines[1], ["It said", "<1%", "0%", "100%", ">99%"]);
   assert.deepStrictEqual(strip("calm", odds("calm", Array(8).fill(null))).lines[1], ["It said", "--", "--", "--", "--"]);
+  assert.deepStrictEqual(strip("calm", odds("calm", [0, 0, 0.5, 0.5001, 0.5049, 0.505, 0, 0])).lines[1], ["It said", "51%", ">50%", ">50%", "50%"]);
 });
 check("the day in words", () => {
   const big = { up: 0.0819, down: 0.047, came: null };
@@ -94,6 +96,65 @@ check("whether the odds were saved then or worked out later, by the day they cou
   assert.strictEqual(strip("calm", { saved: true }).said[1], `These odds were saved after ${end}`);
   assert.strictEqual(strip("calm", { saved: false }).said[1], `These odds were worked out later, from what was known at ${end}`);
   assert.ok(plain(strip("calm").html).includes("Past prices are adjusted for splits and dividends."));
+});
+const half = (...moves) => ({ over_half: moves.map(([level_pct, came]) => ({ level_pct, came })), over_half_saved: true });
+check("the largest moves with odds over 50%: a column each, at their place on the scale", () => {
+  const said = [0.001, 0.02, 0.166, 0.426, 0.422, 0.104, 0.005, 0];
+  const s = strip("calm", { ...odds("calm", said), ...half([3.8, false], [-4, true]) });
+  assert.deepStrictEqual(s.lines, [["Reached", "-10%", "-5%", "-4%", "+3.8%", "+5%", "+10%"], ["It said", "10%", "42%", ">50%", ">50%", "43%", "17%"],
+    ["It happened", "no", "no", "yes", "no", "no", "no"]]);
+  assert.deepStrictEqual([0, 2].map((i) => s.cells[i].slice(3, 5).map(tone)), [["red", "emerald"], ["red", "zinc"]]);
+  const [down, five, up] = [3, 2, 4].map((i) => ground(s.cells[1][i]));
+  assert.ok(down[0] === 239 && up[0] === 16 && down[1] === up[1] && down[1] > five[1], JSON.stringify([down, five, up]));   // over half: stronger than 42%
+  assert.deepStrictEqual(s.cells[1].slice(3, 5).map((c) => /title="([^"]*)"/.exec(c.of)[1]),
+    ["The largest move down with odds over 50%: $5.08", "The largest move up with odds over 50%: $5.49"]);                  // from $5.29
+  assert.ok(s.cells.every(([first, ...of]) => /[" ]px-1[" ]/.test(first.of) && of.every((c) => /[" ]px-0\.5[" ]/.test(c.of))));
+});
+check("such a move past a level, on a level, and only one way", () => {
+  const heads = (...moves) => strip("calm", { ...odds("calm", Array(8).fill(0.3)), ...half(...moves) }).lines.map((l) => l.slice(1));
+  assert.deepStrictEqual(heads([6.2, true], [-12.3, true]).slice(0, 2), [["-12.3%", "-10%", "-5%", "+5%", "+6.2%", "+10%"], [">50%", "30%", "30%", "30%", ">50%", "30%"]]);
+  assert.deepStrictEqual(heads([5, true], [-10, false]).slice(0, 2), [["-10%", "-5%", "+5%", "+10%"], [">50%", "30%", ">50%", "30%"]]);   // not twice
+  assert.deepStrictEqual(heads([20, false])[0], ["-10%", "-5%", "+5%", "+10%", "+20%"]);       // its own column, reached or not
+  assert.deepStrictEqual(heads([0.6, false])[0], ["-10%", "-5%", "+0.6%", "+5%", "+10%"]);
+  assert.deepStrictEqual(heads()[0], ["-10%", "-5%", "+5%", "+10%"]);
+});
+check("a high just short of such a move does not read as if it had got there", () => {
+  const high = (high_pct) => /high was (\S+) /.exec(strip("calm", { high_pct, ...half([3.8, high_pct >= 3.8], [-4, true]) }).said[0])[1];
+  assert.deepStrictEqual([3.796, 3.8, 3.84, 3.74].map(high), ["+3.796%", "+3.8%", "+3.8%", "+3.7%"]);
+});
+check("what is said about them, and whether they were saved", () => {
+  const end = "One day cannot show whether they are right.", close = "the Thu, Dec 24 close", both = half([3.8, false], [-4, true]);
+  const each = ">50% stands under the largest move each way that was more likely than not: one day can reach both.";
+  assert.strictEqual(strip("calm", { saved: true, ...both }).said[1], `${each} These odds were saved after ${close}. ${end}`);
+  assert.strictEqual(strip("calm", { saved: true, ...both, over_half_saved: false }).said[1],
+    `${each} These odds were saved after ${close}; the >50% moves were worked out later, from what was known then. ${end}`);
+  assert.strictEqual(strip("calm", { saved: false, ...both, over_half_saved: false }).said[1], `${each} These odds were worked out later, from what was known at ${close}. ${end}`);
+  for (const [pct, way] of [[3.8, "up"], [-4, "down"]]) {
+    assert.ok(strip("calm", { saved: true, ...half([pct, false]) }).said[1].startsWith(`>50% stands under the largest move ${way} that was more likely than not. These`));
+  }
+  assert.strictEqual(strip("calm", { saved: true, ...half(), over_half_saved: false }).said[1], `These odds were saved after ${close}. ${end}`);
+});
+check("the server's own answer, in the strip and in the map above it", () => {
+  const signed = (m) => `${m > 0 ? "+" : ""}${m}%`, dollars = (m, from) => `$${(from * (1 + m / 100)).toFixed(from * (1 + m / 100) >= 1 ? 2 : 4)}`;
+  for (const [name, d] of Object.entries(answers)) {
+    const { over_half, over_half_saved } = d.last_session, s = strip(name, { over_half, over_half_saved });
+    assert.strictEqual(over_half.length, 2);
+    for (const m of over_half) {
+      const i = s.lines[0].indexOf(signed(m.level_pct));
+      assert.deepStrictEqual([s.lines[1][i], s.lines[2][i]], [">50%", m.came ? "yes" : "no"], `${name} ${m.level_pct}`);
+    }
+    const html = draw(name), rows = [...html.slice(0, html.indexOf("What it said for")).matchAll(/<tr.*?<\/tr>/gs)].map(([tr]) => plain(tr)), now = rows.findIndex((r) => r.startsWith("now "));
+    assert.deepStrictEqual([rows[now - 1], rows[now + 1]], [d.over_half.up, d.over_half.down].map((moves) => ["odds over 50%", ...moves.map((m) => `${signed(m)} ${dollars(m, d.last_close)}`)].join(" ")));
+    assert.ok(rows[now - 2].startsWith("+5% ") && rows[now + 2].startsWith("-5% ") && rows.length === 12, rows.join("\n"));
+    assert.ok(plain(html).includes("hover a level's odds for the stock's usual ones. Odds over 50%: the largest move each way that is more likely than not; a stock can reach both. Past prices are adjusted"));
+  }
+});
+check("a stock that hardly moves, and a server that does not send them yet", () => {
+  const quiet = plain(draw("calm", {}, { over_half: { up: [0, 0.2, 0.3, 0.5], down: [0, 0, -0.1, -0.2] } }));
+  assert.ok(quiet.includes("odds over 50% under 0.1% +0.2% $5.35 +0.3% $5.36 +0.5% $5.37 now $5.34"), quiet.slice(0, 900));
+  assert.ok(quiet.includes("odds over 50% under 0.1% under 0.1% -0.1% $5.33 -0.2% $5.33 -5%"));
+  const before = plain(draw("calm", { over_half: undefined, over_half_saved: undefined }, { over_half: undefined }));
+  assert.ok(!/over 50%|>50%/i.test(before) && before.includes("the stock's usual ones. Past prices are adjusted") && before.includes("What it said for"));
 });
 check("its place: after the grid, before the check; and a panel without it", () => {
   const html = draw("calm"), at = (text) => { const i = html.indexOf(text); assert.ok(i >= 0, text); return i; };

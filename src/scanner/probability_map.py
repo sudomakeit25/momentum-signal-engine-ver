@@ -190,6 +190,35 @@ def grid_at(p: dict, t: int) -> dict | None:
     return out
 
 
+def _over_half(sample: np.ndarray, sig: float, up: bool) -> float:
+    """The largest move, in percent and steps of 0.1, that more than half of
+    a sample of moves in units of volatility reached, at volatility `sig`.
+    0.0 when not even 0.1% was. (It comes about every second time: over 500
+    sessions of 24 stocks 50.1% up and 50.2% down for the next session.)"""
+    s = sample[np.isfinite(sample)] * (1 if up else -1)
+    if s.size == 0:
+        return 0.0
+    k = (s.size - 1) // 2                                # size - k of them, more than half, are at or beyond the k-th
+    move = math.expm1((1 if up else -1) * float(np.partition(s, k)[k]) * sig) * 100
+    steps = math.floor(move * (10 if up else -10) + 1e-9)
+    return (steps if up else -steps) / 10 if steps > 0 else 0.0
+
+
+def over_half_at(p: dict, t: int) -> dict:
+    """The largest move up and down with odds over 50% in grid_at(p, t), one
+    per horizon: {"up": [2.9, ...], "dn": [-3.1, ...]}. For a t that has a
+    grid."""
+    end = t - max(HORIZONS) + 1
+    ok = np.isfinite(p["sig"][:end])
+    return {k: [_over_half(p["z"][h]["z" + k][:end][ok], p["sig"][t], k == "up") for h in HORIZONS] for k in ("up", "dn")}
+
+
+def over_half_rows(moves, high: float, low: float) -> list[dict]:
+    """The next session's two moves with odds over 50%, up and then down, and
+    whether a session with this high and low (in percent) got there."""
+    return [{"level_pct": m, "came": high >= m - 1e-7 if m > 0 else low <= m + 1e-7} for m in moves if m]
+
+
 def big_day_at(p: dict, t: int) -> dict | None:
     """Odds the session after t closes BIG_DAY_PCT or more up or down from
     t's close, from the sessions before t."""
@@ -281,11 +310,14 @@ def last_session(p: dict, t: int) -> dict | None:
              "came": high >= lvl / 100 - 1e-9} for j, lvl in reversed(list(enumerate(LEVELS)))]
     rows += [{"level_pct": -lvl, "said": _r(g["dn"][one][j]), "usual": _r(g["usual_dn"][one][j]),
               "came": low <= -lvl / 100 + 1e-9} for j, lvl in enumerate(LEVELS)]
+    half = over_half_at(p, t - 1)
     return {"date": str(p["dates"][t]), "from": str(p["dates"][t - 1]),
             "from_close": _r(p["close"][t - 1]), "close": _r(p["close"][t]),
             # 7 decimals: a near miss of 4.99996 must not be sent as 5.0
             "high_pct": _r(high * 100, 7), "low_pct": _r(low * 100, 7), "close_pct": _r(close * 100, 7),
             "rows": rows,                               # in the order of the map's rows
+            "over_half": over_half_rows([half["up"][one], half["dn"][one]], high * 100, low * 100),
+            "over_half_saved": False,
             "big_day": {"up": _r(big["up"]), "down": _r(big["down"]),
                         "came": "up" if close >= BIG_DAY_PCT / 100 - 1e-9 else
                                 "down" if close <= -BIG_DAY_PCT / 100 + 1e-9 else None},
@@ -446,6 +478,7 @@ def build(d: pd.DataFrame, today_open: float | None = None, today: date | None =
                      "odds": [_r(g["dn"][i][j]) for i in range(len(HORIZONS))],
                      "usual": [_r(g["usual_dn"][i][j]) for i in range(len(HORIZONS))]})
     sig_hist = p["sig"][np.isfinite(p["sig"])]
+    half = over_half_at(p, t)
     out = {
         "data_ok": True, "note": None,
         "as_of": str(p["dates"][t]), "last_close": _r(close, 4),
@@ -455,6 +488,7 @@ def build(d: pd.DataFrame, today_open: float | None = None, today: date | None =
         "vol_usual_pct": _r(float(np.median(sig_hist)) * 100, 3),
         "levels": list(LEVELS), "horizons": list(HORIZONS),
         "rows": rows,
+        "over_half": {"up": half["up"], "down": half["dn"]},     # percent, one per horizon; 0.0: under 0.1%
         "big_day": {"level_pct": BIG_DAY_PCT, **{k: _r(v) for k, v in big.items() if k != "cases"},
                     "cases": big["cases"]},
         "today": None,

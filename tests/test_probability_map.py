@@ -1,6 +1,7 @@
 """Probability map: volatility-scaled odds of reaching levels around the
 price, the next-session 10% odds, and the walk-forward check. No network."""
 
+import json
 import math
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -129,6 +130,7 @@ class TestOdds:
             assert np.array_equal(ga[k], gb[k], equal_nan=True)
         assert pm.big_day_at(a, t) == pm.big_day_at(b, t)
         assert pm.open_odds_at(a, t, 30.0) == pm.open_odds_at(b, t, 30.0)
+        assert pm.over_half_at(a, t) == pm.over_half_at(b, t)
 
     def test_the_open_moves_the_odds_the_right_way(self):
         p = pm.prepare(pm.clean_bars(walk(np.full(900, 0.04), seed=4)))
@@ -139,6 +141,60 @@ class TestOdds:
         assert pm.open_odds_at(p, t, c * 1.12)["up"] > 0.5      # opened past the level already
         assert up_gap["gap_pct"] == pytest.approx(8.0, abs=1e-9)
         assert pm.open_odds_at(p, t, 0) is None and pm.open_odds_at(p, t, -3) is None
+
+
+class TestOverHalf:
+    """The largest move each way, in tenths of a percent, with odds over 50%."""
+
+    @pytest.mark.parametrize("sample,up,want", [
+        ([1, 2, 3], True, 2.0),                 # two of three got to 2: more than half
+        ([1, 2, 3, 4], True, 2.0),              # 3 was reached by two of four: that is not more than half
+        ([4, 1, 3, 2], True, 2.0),              # in any order
+        ([1, 5], True, 1.0),
+        ([5], True, 5.1),
+        ([math.nan, 3, 1, math.nan, 2], True, 2.0),
+        ([-1, -2, -3], False, -1.9),            # e^-0.02 is -1.98%: rounded towards the price, or it had 50% or less
+        ([-1, -2, -3, -4], False, -1.9),
+        ([-3, -2, 1], True, 0.0),               # most days stayed under the close before
+        ([3, 2, -1], False, 0.0),
+        ([0.05] * 5, True, 0.0),                # less than a tenth of a percent
+        ([math.log1p(0.001) / 0.01] * 3, True, 0.1),
+        ([math.log1p(-0.001) / 0.01] * 3, False, -0.1),
+        ([math.log1p(0.05) / 0.01] * 3, True, 5.0),
+        ([], True, 0.0),
+        ([math.nan], False, 0.0),
+    ])
+    def test_by_hand(self, sample, up, want):
+        assert pm._over_half(np.array(sample, dtype=float), 0.01, up) == want
+
+    def test_its_odds_are_over_half_and_a_tenth_further_they_are_not(self):
+        for seed, sig in ((3, 0.004), (4, 0.03), (5, 0.07)):
+            p = pm.prepare(pm.clean_bars(walk(np.r_[np.full(500, sig), np.full(60, sig * 1.8)], seed=seed)))
+            for t in (420, 559):
+                moves = pm.over_half_at(p, t)
+                for side, sign in (("up", 1), ("dn", -1)):
+                    for h, m in zip(pm.HORIZONS, moves[side], strict=True):
+                        odds = lambda pct: pm.level_odds(p, t, p["close"][t] * (1 + pct / 100))["within"][h]
+                        assert m * sign >= 0.1 and odds(m) > 0.5 >= odds(m + sign * 0.1), (seed, t, side, h, m)
+                    assert moves[side] == sorted(moves[side], key=abs)      # a longer window never has a smaller one
+
+    def test_as_good_as_it_says(self):
+        p = pm.prepare(pm.clean_bars(walk(np.full(2600, 0.03), seed=12)))
+        came = [r["came"] for t in range(400, 2600) for r in pm.last_session(p, t)["over_half"]]
+        assert len(came) == 4400 and np.mean(came) == pytest.approx(0.5, abs=0.03)
+
+    def test_the_map_has_one_for_each_window(self):
+        out = pm.build(walk(np.full(700, 0.04), seed=6), check=False)
+        p = pm.prepare(pm.clean_bars(walk(np.full(700, 0.04), seed=6)))
+        assert out["over_half"] == {"up": pm.over_half_at(p, 699)["up"], "down": pm.over_half_at(p, 699)["dn"]}
+        assert [len(v) for v in out["over_half"].values()] == [len(pm.HORIZONS)] * 2
+        assert min(out["over_half"]["up"]) > 0 > max(out["over_half"]["down"])
+        assert json.loads(json.dumps(out["over_half"], allow_nan=False)) == out["over_half"]
+
+    def test_a_stock_that_hardly_moves(self):
+        out = pm.build(walk(np.full(700, 0.0002), seed=6))
+        assert out["over_half"]["up"][0] == 0 == out["over_half"]["down"][0]
+        assert out["last_session"]["over_half"] == []
 
 
 class TestCheck:
@@ -235,10 +291,14 @@ class TestLastSession:
             assert {k: s["big_day"][k] for k in ("up", "down")} == {k: before["big_day"][k] for k in ("up", "down")}
             assert (s["date"], s["from"], s["saved"]) == (str(bars.index[-1].date()), before["as_of"], False)
             assert (s["from_close"], s["close"]) == (before["last_close"], round(bars["close"].iloc[-1], 4))
+            assert [r["level_pct"] for r in s["over_half"]] == [before["over_half"][k][0] for k in ("up", "down")]
+            assert s["over_half_saved"] is False
 
     def test_the_day_itself_changes_nothing_that_was_said(self):
         calm, wild = pm.build(self.day(10.1, 9.9, 10.0))["last_session"], pm.build(self.day(14.0, 6.0, 13.0))["last_session"]
         assert [r["said"] for r in calm["rows"]] == [r["said"] for r in wild["rows"]]
+        assert [r["level_pct"] for r in calm["over_half"]] == [r["level_pct"] for r in wild["over_half"]]
+        assert [r["came"] for r in calm["over_half"] + wild["over_half"]] == [False, False, True, True]
         assert (calm["big_day"]["up"], calm["big_day"]["down"]) == (wild["big_day"]["up"], wild["big_day"]["down"])
         assert not any(r["came"] for r in calm["rows"]) and all(r["came"] for r in wild["rows"])
 
@@ -258,6 +318,15 @@ class TestLastSession:
         assert self.came(high, low, close) == (levels, big)
         s = pm.build(self.day(high, low, close))["last_session"]
         assert [s[k] for k in ("high_pct", "low_pct", "close_pct")] == [pytest.approx(x * 10 - 100, abs=1e-3) for x in (high, low, close)]
+
+    def test_the_moves_with_odds_over_half_by_hand(self):
+        up, down = (r["level_pct"] for r in pm.build(self.day(10.0, 10.0, 10.0))["last_session"]["over_half"])
+        assert 1 < up < 5 and -5 < down < -1
+        at = lambda pct: 10 * (1 + pct / 100)
+        for high, low, want in ((at(up), at(down), [True, True]), (at(up) - 1e-6, at(down) + 1e-6, [False, False]),
+                                (at(up) + 1e-6, 9.999, [True, False]), (10.001, at(down) - 1e-6, [False, True])):
+            s = pm.build(self.day(high, low, 10.0))["last_session"]
+            assert s["over_half"] == [{"level_pct": up, "came": want[0]}, {"level_pct": down, "came": want[1]}], (high, low)
 
     def test_exactly_on_a_level_is_reached_at_any_price(self):
         # the logarithms the odds are counted with miss some of these by the last digit

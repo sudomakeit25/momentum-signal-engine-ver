@@ -85,6 +85,9 @@ export interface MapLastSession {
   rows: { level_pct: number; said: number | null; usual: number | null; came: boolean }[];
   big_day: { up: number | null; down: number | null; came: "up" | "down" | null }; // a close that far away
   saved: boolean; // the odds are the ones saved after that close; if not, worked out later from what was known then
+  // the largest move up and down with odds over 50%, where there is one; a server from before them does not send it
+  over_half?: { level_pct: number; came: boolean }[];
+  over_half_saved?: boolean; // as `saved`, for these moves
 }
 
 export interface ProbabilityMapOk {
@@ -100,6 +103,7 @@ export interface ProbabilityMapOk {
   levels: number[];
   horizons: number[];
   rows: MapRow[];
+  over_half?: { up: number[]; down: number[] }; // the largest move with odds over 50%, one per horizon; 0: under 0.1%
   big_day: {
     level_pct: number;
     up: number;

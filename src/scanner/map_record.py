@@ -145,7 +145,8 @@ def _bp(x) -> int | None:
 
 def record(d) -> dict | None:
     """One stock's table as the map shows it from the last row's close,
-    compacted: odds and usual odds per row and window, in basis points."""
+    compacted: odds and usual odds per row and window, in basis points, and
+    the next session's moves with odds over 50%, in percent."""
     out = pm.build(d, check=False)
     if not out.get("data_ok"):
         return None
@@ -153,6 +154,7 @@ def record(d) -> dict | None:
     return {"c": out["last_close"], "v": out["vol_pct"],
             "o": [[_bp(x) for x in r["odds"]] for r in out["rows"]],
             "u": [[_bp(x) for x in r["usual"]] for r in out["rows"]],
+            "m": [out["over_half"][k][pm.HORIZONS.index(1)] for k in ("up", "down")],
             "b": [_bp(b["up"]), _bp(b["down"]), _bp(b["usual_up"]), _bp(b["usual_down"])]}
 
 
@@ -479,7 +481,13 @@ def as_saved(symbol: str, last: dict | None) -> dict | None:
     rows = [{**r, "said": share(o[one]), "usual": share(u[one])}
             for r, o, u in zip(last["rows"], rec["o"], rec["u"], strict=True)]
     big = {**last["big_day"], "up": share(rec["b"][0]), "down": share(rec["b"][1])}
-    return {**last, "rows": rows, "big_day": big, "saved": True}
+    out = {**last, "rows": rows, "big_day": big, "saved": True}
+    if "m" not in rec:                     # saved before those moves were: they stay worked out
+        return out
+    up, down = rec["m"]
+    if not (0 <= up < math.inf and -math.inf < down <= 0):
+        raise ValueError(f"not two moves: {rec['m']}")
+    return {**out, "over_half": pm.over_half_rows([up, down], last["high_pct"], last["low_pct"]), "over_half_saved": True}
 
 
 def report() -> dict:

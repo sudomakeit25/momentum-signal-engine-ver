@@ -107,6 +107,7 @@ class TestSaving:
         assert rec["c"] == shown["last_close"]
         assert rec["o"] == [[round(x * 10000) for x in r["odds"]] for r in shown["rows"]]
         assert rec["u"] == [[round(x * 10000) for x in r["usual"]] for r in shown["rows"]]
+        assert rec["m"] == [shown["over_half"]["up"][0], shown["over_half"]["down"][0]] and rec["m"][0] > 0 > rec["m"][1]
 
     def test_later_bars_are_not_used(self, market):
         run(I0)
@@ -390,7 +391,37 @@ class TestSavedOdds:
         run(I0)
         for sym in SYMS:
             saved, plain = self.shown(market, I0 + 1, sym), mr.pm.build(cut(sym, I0 + 1))["last_session"]
-            assert saved == {**plain, "saved": True}
+            assert saved == {**plain, "saved": True, "over_half_saved": True} and len(saved["over_half"]) == 2
+
+    def test_the_moves_with_odds_over_half_are_the_saved_ones(self, market):
+        run(I0)
+        plain = mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
+        high, low = plain["high_pct"], plain["low_pct"]
+        for m, want in (([round(high, 7), round(low, 7)], [True, True]), ([high + 1e-5, low - 1e-5], [False, False]), ([77.7, -0.0001], [False, low < 0])):
+            self.change(I0, m=m)
+            s = self.shown(market, I0 + 1)
+            assert s["over_half"] == [{"level_pct": x, "came": came} for x, came in zip(m, want)] and s["over_half_saved"] is True, m
+            assert s["rows"] == plain["rows"]
+        self.change(I0, m=[0.0, -3.3])                                         # that evening not even 0.1% up had them
+        assert [r["level_pct"] for r in self.shown(market, I0 + 1)["over_half"]] == [-3.3]
+
+    @pytest.mark.parametrize("m", [[-3.1, 2.9], [3.8, 4.0], [-3.8, -4.0], [3.8], [3.8, -4.0, 1.0], None, [None, -4.0], ["a", -4.0], [float("inf"), -4.0], [3.8, float("nan")]])
+    def test_moves_that_were_saved_wrong_are_not_shown(self, market, m):
+        run(I0)
+        self.change(I0, m=m)
+        assert self.shown(market, I0 + 1) == mr.pm.build(cut("CLSK", I0 + 1))["last_session"]       # all of it worked out, as without a save
+
+    def test_an_evening_saved_before_those_moves_were(self, market):
+        run(I0)
+        s = snap(I0)
+        for rec in s["symbols"].values():
+            del rec["m"]
+        mr._mem[mr.snap_key(str(DAYS[I0]))] = json.dumps(s)
+        self.change(I0, o=self.ODDS)
+        got, plain = self.shown(market, I0 + 1), mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
+        assert got["saved"] is True and [r["said"] for r in got["rows"]] == [(100 * r + 1) / 1e4 for r in range(8)]
+        assert got["over_half"] == plain["over_half"] != [] and got["over_half_saved"] is False
+        assert run(I0 + 1).startswith("saved 3 stocks") and score()["days"]["1"] == 1       # and it is scored like any other
 
     def test_a_stock_that_was_not_saved_has_them_worked_out(self, market):
         run(I0, symbols=["RIOT"])
@@ -420,7 +451,9 @@ class TestSavedOdds:
         assert s == mr.pm.build(cut("CLSK", I0 + 1))["last_session"]
 
     @pytest.mark.parametrize("parts", [{"o": ODDS[:7]}, {"u": []}, {"o": None}, {"b": [1]}, {"o": [["x"]] * 8},
-                                       {"o": [[float("nan"), 2, 3, 4]] * 8}, {"b": [7, float("inf"), 8, 9]}])
+                                       {"o": [[float("nan"), 2, 3, 4]] * 8}, {"b": [7, float("inf"), 8, 9]},
+                                       {"m": []}, {"m": [1.5]}, {"m": ["x", -2.0]}, {"m": [float("nan"), -2.0]}, {"m": [2.0, None]},
+                                       {"m": 3.0}, {"m": [2.0, float("-inf")]}])
     def test_a_damaged_save_is_not_half_used(self, market, parts):
         run(I0)
         self.change(I0, **parts)
