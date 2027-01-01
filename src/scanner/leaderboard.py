@@ -15,7 +15,7 @@ from src.data import client as alpaca_client
 from src.risk.rr_calculator import has_levels
 from src.data.redis_store import (
     get_leaderboard_signals,
-    record_signal,
+    record_signals,
     update_leaderboard_signals,
 )
 
@@ -54,27 +54,20 @@ def track_signals(signals: list) -> int:
     Called from the background refresh loop after signal generation.
     Returns number of signals recorded.
     """
-    count = 0
     now = datetime.now(timezone.utc).isoformat()
-
-    for s in signals:
-        data = {
-            "symbol": s.symbol,
-            "action": s.action.value,
-            "setup_type": s.setup_type.value if hasattr(s.setup_type, 'value') else str(s.setup_type),
-            "entry": s.entry,
-            "target": s.target,
-            "stop_loss": s.stop_loss,
-            "confidence": s.confidence,
-            "recorded_at": now,
-            "outcome": None,  # pending
-            "exit_price": None,
-            "resolved_at": None,
-        }
-        if record_signal(data):
-            count += 1
-
-    return count
+    return record_signals([{
+        "symbol": s.symbol,
+        "action": s.action.value,
+        "setup_type": s.setup_type.value if hasattr(s.setup_type, 'value') else str(s.setup_type),
+        "entry": s.entry,
+        "target": s.target,
+        "stop_loss": s.stop_loss,
+        "confidence": s.confidence,
+        "recorded_at": now,
+        "outcome": None,  # pending
+        "exit_price": None,
+        "resolved_at": None,
+    } for s in signals])
 
 
 def check_outcomes(lookback_days: int = 10) -> int:

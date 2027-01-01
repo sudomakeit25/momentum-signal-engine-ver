@@ -4,10 +4,12 @@ Uses Upstash Redis for data that must survive Render restarts.
 Falls back gracefully if Redis is not configured.
 """
 
+import base64
 import json
 import logging
 import re
 import threading
+import zlib
 from datetime import datetime, timezone
 
 logger = logging.getLogger("mse.redis_store")
@@ -140,6 +142,24 @@ def _read_for_update(redis, key: str, default, heal: bool = False):
             return default
         raise ReadFailed(f"{key}: {str(e)[:120]}") from e
     return data
+
+
+# A list that goes back and forth whole is kept packed, about a sixth of the
+# size, under its own key: the name of the plain one it replaces, and this.
+PACKED = ":packed"
+
+
+def pack(records: list[dict]) -> str:
+    text = json.dumps(records, separators=(",", ":"))
+    return base64.b64encode(zlib.compress(text.encode())).decode()
+
+
+def unpack(packed: str) -> list[dict]:
+    """What pack was given. ValueError when it cannot be decoded, as from json."""
+    try:
+        return json.loads(zlib.decompress(base64.b64decode(packed)))
+    except zlib.error as e:
+        raise ValueError(str(e)) from e
 
 
 # --- Trade Journal ---
@@ -395,23 +415,88 @@ def set_user_data(user_id: str, key: str, data) -> bool:
 
 # --- Signal Leaderboard ---
 
-def record_signal(signal_data: dict) -> bool:
-    """Record a generated signal for leaderboard tracking."""
+# The whole list, 0.6 MB as plain JSON, moves with every read and every write.
+# Until 2027-01-01 each new signal took one of both: with the outcome checks
+# some 40 MB on an ordinary day of 20 signals, and one week had 695. So a
+# round's signals go in together, and the list is packed: some 4 MB. The plain
+# list from before stays as it was, for a return to the code before this;
+# src/scanner/scorecard.py says what to do before coming forward again.
+# One thread adds and grades signals: the ten-minute loop.
+LEADERBOARD_MAX = 2000
+_unsaved: list[dict] = []       # signals a failed read or write left over: they go in with the next round
+
+
+def _read_signals(redis) -> list[dict]:
+    """The stored signals, oldest first. Raises when they cannot be read.
+
+    Where nothing is packed yet the plain list is packed first, and only if
+    there is still nothing then: a wrong "nothing there" must not put that
+    older list, or an empty one, over the packed one. So once this has
+    answered there is a packed list, and it may be written over."""
+    key = _LEADERBOARD_KEY + PACKED
+    packed = redis.get(key)
+    if packed is None:
+        plain = []
+        for _ in range(2):              # an empty answer is asked for twice: once packed, it would stand for good
+            plain = plain or _read_for_update(redis, _LEADERBOARD_KEY, [], heal=True)
+        if redis.set(key, pack(plain), nx=True):
+            logger.info("Leaderboard: no packed list, packed the plain one (%d signals)", len(plain))
+            return plain
+        packed = redis.get(key)         # another thread has just packed it, or it was there all along
+        if packed is None:
+            raise ReadFailed(f"{key}: neither there nor to be made")
+    try:
+        signals = unpack(packed)
+        if not isinstance(signals, list):
+            raise ValueError(f"holds a {type(signals).__name__}, not a list")
+        return signals
+    except ValueError as e:             # as with `heal` in _read_for_update
+        logger.error("Stored %s cannot be decoded (%s); starting it again", key, str(e)[:120])
+        return []
+
+
+def record_signals(new: list[dict]) -> int:
+    """Add a round's signals to the Leaderboard, with one read and one write
+    however many they are. Returns how many of them are stored now: all, or
+    none when the store failed. Then they wait (signals_waiting), and go in
+    with the next round, also one that has no new signals of its own."""
+    global _unsaved
     redis = _get_redis()
     if not redis:
-        return False
+        return 0
+    good = []
+    for s in new:
+        try:                            # by itself: one that cannot be stored must not hold up the others, now and in every later round
+            json.dumps(s)
+            good.append(s)
+        except (TypeError, ValueError) as e:
+            logger.warning("Signal not recorded: %s", str(e)[:120])
+    waiting = _unsaved + good
+    if not waiting:
+        return 0
     try:
-        existing = redis.get(_LEADERBOARD_KEY)
-        signals = json.loads(existing) if existing else []
-        signals.append(signal_data)
-        # Keep last 2000 signals
-        if len(signals) > 2000:
-            signals = signals[-2000:]
-        redis.set(_LEADERBOARD_KEY, json.dumps(signals))
-        return True
+        signals = _read_signals(redis)
+        if _unsaved:                    # a write can arrive although its answer does not
+            have = {_which(s) for s in signals}
+            waiting = [s for s in waiting if _which(s) not in have]
+        redis.set(_LEADERBOARD_KEY + PACKED, pack((signals + waiting)[-LEADERBOARD_MAX:]))
     except Exception as e:
-        logger.warning("Failed to record signal: %s", e)
-        return False
+        _unsaved = waiting[-LEADERBOARD_MAX:]
+        logger.warning("Leaderboard: %d signals not saved, kept for the next round: %s", len(_unsaved), str(e)[:120])
+        return 0
+    if _unsaved:
+        logger.info("Leaderboard: the signals kept from earlier rounds are saved")
+    _unsaved = []
+    return len(good)
+
+
+def signals_waiting() -> bool:
+    """Whether record_signals has some left over from a round it could not save."""
+    return bool(_unsaved)
+
+
+def _which(signal: dict) -> tuple:
+    return tuple(signal.get(k) for k in ("recorded_at", "symbol", "action", "setup_type"))
 
 
 def get_leaderboard_signals() -> list[dict]:
@@ -420,22 +505,19 @@ def get_leaderboard_signals() -> list[dict]:
     if not redis:
         return []
     try:
-        data = redis.get(_LEADERBOARD_KEY)
-        if data:
-            return json.loads(data) if isinstance(data, str) else data
-        return []
+        return _read_signals(redis)
     except Exception as e:
         logger.warning("Failed to load leaderboard: %s", e)
         return []
 
 
 def update_leaderboard_signals(signals: list[dict]) -> bool:
-    """Bulk update leaderboard signals (for outcome checks)."""
+    """Write back what get_leaderboard_signals returned, with new outcomes."""
     redis = _get_redis()
     if not redis:
         return False
     try:
-        redis.set(_LEADERBOARD_KEY, json.dumps(signals))
+        redis.set(_LEADERBOARD_KEY + PACKED, pack(signals))
         return True
     except Exception as e:
         logger.warning("Failed to update leaderboard: %s", e)

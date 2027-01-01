@@ -46,20 +46,18 @@ detectors deserve attention, alerts, or automation.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import math
 import threading
 import time
-import zlib
 from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from src.data import client
-from src.data.redis_store import _get_redis
+from src.data.redis_store import PACKED, _get_redis, pack as _pack, unpack as _unpack
 from src.scanner.trade_plan import MAX_RISK_PCT
 
 logger = logging.getLogger("mse.scorecard")
@@ -92,7 +90,6 @@ FRESH_SECONDS = 120
 # coming forward again after such a return, merge the two: what the older
 # code logged is only in the plain list, which is not read any more. The code
 # of 2026-12-29 reads packed lists but not OLDER, and cuts this one at 7,000.
-PACKED = ":packed"
 OLDER = "mse:scorecard_older" + PACKED      # not in the plain form: it is younger than the packing
 HORIZONS = ("m15", "h1", "eod", "d1", "d5", "night")
 # Optional fields an alert may carry into its record (the Buy now? verdicts
@@ -161,19 +158,6 @@ class Store:
         self.last_refresh = 0.0
         self.loaded_at = 0.0
         self.read_ok = False        # the stored records have been read at least once (see _load)
-
-
-def _pack(records: list[dict]) -> str:
-    text = json.dumps(records, separators=(",", ":"))
-    return base64.b64encode(zlib.compress(text.encode())).decode()
-
-
-def _unpack(packed: str) -> list[dict]:
-    """What _pack was given. ValueError when it cannot be decoded, as from json."""
-    try:
-        return json.loads(zlib.decompress(base64.b64decode(packed)))
-    except zlib.error as e:
-        raise ValueError(str(e)) from e
 
 
 def _load(store: Store | None = None) -> list[dict]:

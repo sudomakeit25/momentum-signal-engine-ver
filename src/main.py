@@ -256,7 +256,7 @@ def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
     is not caught up from (several days of changes would go out at once); the day
     then starts from the live keys, as on a first start. While the record
     cannot be read nothing is sent and nothing is saved."""
-    from src.data.redis_store import save_seen_signals
+    from src.data.redis_store import save_seen_signals, signals_waiting
     from src.notifications import alert_rules
     from src.notifications.dispatcher import dispatch_alerts
 
@@ -293,7 +293,7 @@ def _daily_alerts(all_signals: list, seen: _SeenRecord, today: str) -> list:
         save_seen_signals(seen.keys, today)
 
     # --- Track signals for leaderboard ---
-    if to_track:
+    if to_track or signals_waiting():
         try:
             from src.scanner.leaderboard import track_signals, check_outcomes
             tracked = track_signals(to_track)
