@@ -46,4 +46,4 @@ def test_the_strip_says_what_the_server_sends(tmp_path):
     given.write_text(json.dumps(answers(), allow_nan=False))
     r = subprocess.run(["node", str(CHECK), str(FRONTEND), str(given)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
-    assert "15 checks passed" in r.stdout
+    assert "16 checks passed" in r.stdout

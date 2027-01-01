@@ -43,10 +43,11 @@ const check = (name, fn) => { try { fn(); } catch (e) { console.error(`FAILED: $
 check("a day that reached nothing: the odds on one line, what came on the next, in the order of a scale", () => {
   const s = strip("calm", odds("calm", [0.001, 0.02, 0.166, 0.426, 0.422, 0.104, 0.005, 0]));
   assert.strictEqual(s.title, "What it said for Mon, Dec 28, and what happened");
-  assert.deepStrictEqual(s.lines, [["Reached", "-10%", "-5%", "+5%", "+10%"], ["It said", "10%", "42%", "43%", "17%"], ["It happened", "no", "no", "no", "no"]]);
+  assert.deepStrictEqual(s.lines, [["Touched during the day", "-10%", "-5%", "+5%", "+10%"], ["It said", "10%", "42%", "43%", "17%"], ["It happened", "no", "no", "no", "no"]]);
   assert.deepStrictEqual(s.cells[0].slice(1).map(tone), ["red", "red", "emerald", "emerald"]);
   assert.deepStrictEqual(s.cells[2].slice(1).map(tone), ["zinc", "zinc", "zinc", "zinc"]);
-  // A phone has 298 px for up to six levels: with 4 px of padding the sixth was cut off.
+  // A phone has 298 px for up to six levels: with 4 px of padding the sixth was cut off, and so it is if the label stays on one line.
+  assert.ok(!/nowrap|whitespace-pre|[" ]min-w-/.test(s.cells[0][0].of), s.cells[0][0].of);
   assert.ok(s.cells.every(([first, ...of]) => /[" ]px-1[" ]/.test(first.of) && of.every((c) => /[" ]px-0\.5[" ]/.test(c.of))));
 });
 check("what came: yes, in the color of its side", () => {
@@ -101,7 +102,7 @@ const half = (...moves) => ({ over_half: moves.map(([level_pct, came]) => ({ lev
 check("the largest moves with odds over 50%: a column each, at their place on the scale", () => {
   const said = [0.001, 0.02, 0.166, 0.426, 0.422, 0.104, 0.005, 0];
   const s = strip("calm", { ...odds("calm", said), ...half([3.8, false], [-4, true]) });
-  assert.deepStrictEqual(s.lines, [["Reached", "-10%", "-5%", "-4%", "+3.8%", "+5%", "+10%"], ["It said", "10%", "42%", ">50%", ">50%", "43%", "17%"],
+  assert.deepStrictEqual(s.lines, [["Touched during the day", "-10%", "-5%", "-4%", "+3.8%", "+5%", "+10%"], ["It said", "10%", "42%", ">50%", ">50%", "43%", "17%"],
     ["It happened", "no", "no", "yes", "no", "no", "no"]]);
   assert.deepStrictEqual([0, 2].map((i) => s.cells[i].slice(3, 5).map(tone)), [["red", "emerald"], ["red", "zinc"]]);
   const [down, five, up] = [3, 2, 4].map((i) => ground(s.cells[1][i]));
@@ -122,9 +123,18 @@ check("a high just short of such a move does not read as if it had got there", (
   const high = (high_pct) => /high was (\S+) /.exec(strip("calm", { high_pct, ...half([3.8, high_pct >= 3.8], [-4, true]) }).said[0])[1];
   assert.deepStrictEqual([3.796, 3.8, 3.84, 3.74].map(high), ["+3.796%", "+3.8%", "+3.8%", "+3.7%"]);
 });
+check("a move is measured on the levels of its own side: these two are not the same distance away", () => {
+  const read = (high_pct, low_pct) => /high was (\S+) and its low (\S+), /.exec(strip("calm", { high_pct, low_pct, ...half([3.8, high_pct >= 3.8], [-4, low_pct <= -4]) }).said[0]).slice(1);
+  assert.deepStrictEqual(read(2.742616, -3.7974684), ["+2.7%", "-3.8%"]);            // CLSK on Dec 31: it read "-3.797%"
+  assert.deepStrictEqual(read(3.96, -3.96), ["+4.0%", "-3.96%"]);
+  assert.deepStrictEqual(read(3.796, -4.04), ["+3.796%", "-4.0%"]);
+  assert.deepStrictEqual(read(-3.96, -4.96), ["-3.96%", "-4.96%"]);                  // a high under the close before, a low over it
+  assert.deepStrictEqual(read(4.96, 3.796), ["+4.96%", "+3.796%"]);
+  assert.deepStrictEqual(read(0.04, -0.04), ["+0.04%", "-0.04%"]);
+});
 check("what is said about them, and whether they were saved", () => {
   const end = "One day cannot show whether they are right.", close = "the Thu, Dec 24 close", both = half([3.8, false], [-4, true]);
-  const each = ">50% stands under the largest move each way that was more likely than not: one day can reach both.";
+  const each = ">50% stands under the largest move each way that was more likely than not: one day can touch both.";
   assert.strictEqual(strip("calm", { saved: true, ...both }).said[1], `${each} These odds were saved after ${close}. ${end}`);
   assert.strictEqual(strip("calm", { saved: true, ...both, over_half_saved: false }).said[1],
     `${each} These odds were saved after ${close}; the >50% moves were worked out later, from what was known then. ${end}`);

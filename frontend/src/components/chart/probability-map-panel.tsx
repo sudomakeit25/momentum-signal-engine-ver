@@ -30,9 +30,10 @@ function day(iso: string): string {
   });
 }
 
-// A move with as many decimals as it takes to stand on its own side of every level: 4.96 is not "+5.0%".
+// A move with as many decimals as it takes to stand on its own side of every level: 4.96 is not "+5.0%". Up is
+// measured on the levels up and down on those down: with +3.8% and -4%, a low of -3.797 is "-3.8%".
 function moveText(pct: number, levels: number[]): string {
-  const past = (x: number) => [x !== 0, ...levels.map((l) => Math.abs(x) >= Math.abs(l))].filter(Boolean).length;
+  const past = (x: number) => [x !== 0, ...levels.map((l) => (l > 0 ? x >= l : x <= l))].join();
   const digits = [1, 2, 3, 4, 5, 6].find((n) => past(Number(pct.toFixed(n))) === past(pct)) ?? 7;
   return `${pct > 0 ? "+" : ""}${pct.toFixed(digits)}%`;
 }
@@ -181,7 +182,7 @@ function LastSession({ s, symbol }: { s: MapLastSession; symbol: string }) {
       <Table>
         <TableHeader>
           <TableRow className="border-zinc-800">
-            <TableHead className="h-7 px-1 text-xs text-zinc-500">Reached</TableHead>
+            <TableHead className="h-7 px-1 text-xs text-zinc-500">Touched during the day</TableHead>
             {levels.map((r) => (
               <TableHead key={r.level_pct} className={cn("h-7 px-0.5 text-center text-xs", r.level_pct > 0 ? "text-emerald-400" : "text-red-400")}>
                 {r.level_pct > 0 ? "+" : ""}{r.level_pct}%
@@ -222,7 +223,7 @@ function LastSession({ s, symbol }: { s: MapLastSession; symbol: string }) {
         {big.came ? `it closed ${big.came} that much` : "neither came"}.
       </p>
       <p className="text-zinc-500">
-        {moves.length > 0 && <>&gt;50% stands under the largest move {moves.length === 2 ? "each way" : moves[0].level_pct > 0 ? "up" : "down"} that was more likely than not{moves.length === 2 && ": one day can reach both"}. </>}
+        {moves.length > 0 && <>&gt;50% stands under the largest move {moves.length === 2 ? "each way" : moves[0].level_pct > 0 ? "up" : "down"} that was more likely than not{moves.length === 2 && ": one day can touch both"}. </>}
         These odds were {s.saved ? "saved after" : "worked out later, from what was known at"} the {day(s.from)} close
         {s.saved && moves.length > 0 && !s.over_half_saved && "; the >50% moves were worked out later, from what was known then"}. One day
         cannot show whether they are right.
